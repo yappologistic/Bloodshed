@@ -1,0 +1,252 @@
+/// Clipboard history. The same content copied again moves to the top instead of repeating.
+///
+/// A record whose flags carry [[SECRET]] is dropped before anything looks at it: it is not kept,
+/// searched, logged or written to disk.
+namespace bloodshed.clip
+
+pub const FILE: str = "clips.json"
+/// Set by the shell when the source marked the copy as concealed, as password managers do.
+pub const SECRET: u32 = 0x80000000
+/// One copy longer than this is a document in transit, not something to look up later.
+pub const LONGEST: u64 = 1 << 20
+/// All text together. The oldest unpinned clips go first.
+pub const MOST_TEXT: u64 = 8 << 20
+priv const DAY_MS: u64 = 86400000
+
+@derive(Eq, std.Json)
+pub struct Clip {
+    pub key: str
+    /// text, link, color, image or files.
+    pub kind: str
+    /// The text, or one path on each line for files.
+    pub text: str = ""
+    /// Where the picture is, for images.
+    pub path: str = ""
+    /// The app it was copied from.
+    pub source: str = ""
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub stamp: u64 = 0
+    pub pinned: bool = false
+}
+
+@derive(std.Json)
+priv struct File {
+    version: u64 = 1
+    clips: Vec<Clip> = []
+}
+
+pub struct Opened {
+    /// Newest first.
+    pub clips: Vec<Clip>
+    pub problems: Vec<str>
+    pub writable: bool
+}
+
+pub fn open(dir: str) -> Opened needs { std.sys.Fs } {
+    let file = bloodshed.store.open<File>(dir, FILE, "clipboard history")
+    let out = Opened { clips: [], problems: file.problems.clone(), writable: file.writable }
+    let seen: Set<str> = Set.new()
+    if file.found is .Some(f) { for c in f.clips { if !c.key.is_empty() && !(c.text.trim().is_empty() && c.kind != "image") && seen.insert(c.key.clone()) { out.clips.push(c.clone()) } } }
+    out
+}
+
+pub fn save(dir: str, clips: Vec<Clip>) needs { std.sys.Fs } fails { bloodshed.store.Failed } { bloodshed.store.save(dir, FILE, std.json.encode(File { version: 1, clips: clips.clone() }))? }
+
+/// Whether the whole text is one web or mail address.
+priv fn is_link(s: str) -> bool {
+    if s.len() < 8 || s.len() > 4096 || std.text.split_whitespace(s).len() != 1 { return false }
+    let low = std.text.ascii_lower_str(s)
+    for scheme in ["https://", "http://", "mailto:", "ftp://"] { if low.starts_with(scheme) && low.len() > scheme.len() + 2 { return true } }
+    false
+}
+
+/// `#1234` and `#123` are more often a ticket than a colour, unless a letter says otherwise.
+priv fn is_color(s: str) -> bool { (s.starts_with("#") && s.len() != 5 && (s.len() != 4 || std.text.find_byte_from(s, 1, { b => std.text.is_ascii_alpha(b) }) is .Some(_)) || s.ends_with(")")) && s.len() <= 64 && bloodshed.colour.parse(s) is .Some(_) }
+
+/// Turns what the shell sent into a clip. `.None` for secrets, for nothing, and for the oversized.
+pub fn from_record(r: bloodshed.wire.Record) -> Option<Clip> {
+    if r.flags & SECRET != 0 || r.key.is_empty() { return .None }
+    let image = r.keywords == "image"
+    if r.title.len() > LONGEST || image && r.icon.is_empty() || !image && r.title.trim().is_empty() { return .None }
+    let short = if r.title.len() <= 4096 { r.title.trim() } else { "" }
+    let kind = if image { "image" } else if r.keywords == "files" { "files" } else if is_link(short) { "link" } else if is_color(short) { "color" } else { "text" }
+    .Some(Clip {
+        key: r.key.clone(),
+        kind,
+        text: if image { "" } else { r.title.clone() },
+        path: if image { r.icon.clone() } else { "" },
+        source: r.subtitle.clone(),
+        width: if image { r.flags >> 16 } else { 0 },
+        height: if image { r.flags & 0xffff } else { 0 },
+        stamp: r.stamp,
+    })
+}
+
+/// Puts a copy at the top. A repeat keeps its pin.
+pub fn add(mut clips: Vec<Clip>, clip: Clip) {
+    let out: Vec<Clip> = [clip.clone()]
+    for c in clips { if c.key == clip.key { out[0].pinned = c.pinned } else { out.push(c.clone()) } }
+    clips = out
+}
+
+/// Whether the copy is more than `days` old. One stamped later than now is not.
+priv fn past(c: Clip, days: u64, now_ms: u64) -> bool { now_ms > c.stamp && now_ms - c.stamp > days * DAY_MS }
+
+/// Applies the limits: `most` unpinned clips, `days` days (0 for no limit), and [[MOST_TEXT]].
+/// Pinned clips stay whatever their age. Answers the clips that went.
+pub fn trim(mut clips: Vec<Clip>, most: u64, days: u64, now_ms: u64) -> Vec<Clip> {
+    let kept: Vec<Clip> = []
+    let gone: Vec<Clip> = []
+    let count: u64 = 0
+    let bytes: u64 = 0
+    for c in clips { if c.pinned { bytes += c.text.len() } }
+    for c in clips {
+        let old = days > 0 && past(c, days, now_ms)
+        if c.pinned {
+            kept.push(c.clone())
+        } else if old || count >= most || bytes + c.text.len() > MOST_TEXT {
+            gone.push(c.clone())
+        } else {
+            count += 1
+            bytes += c.text.len()
+            kept.push(c.clone())
+        }
+    }
+    clips = kept
+    gone
+}
+
+/// Whether `path` is a picture this history made: one named after the clip, directly in `clips`
+/// under the data folder. Nothing else may be deleted on a clip's account.
+pub fn is_ours(dir: str, c: Clip) -> bool {
+    let base = std.path.join(std.path.join(dir, "clips"), "${c.key}.png")
+    if c.path.is_empty() || c.key.contains("/") || c.key.contains("\\") || c.key.contains("..") { return false }
+    c.path.replace("\\", "/") == base.replace("\\", "/")
+}
+
+/// Deletes the pictures of clips that are no longer kept, and answers how many would not go.
+pub fn delete_pictures(dir: str, gone: Vec<Clip>) -> u64 needs { std.sys.Fs } {
+    let stuck: u64 = 0
+    for c in gone { if is_ours(dir, c) && !bloodshed.store.delete(c.path) { stuck += 1 } }
+    stuck
+}
+
+/// Deletes pictures no clip points at, which a crash between two steps can leave behind. Answers how
+/// many would not go.
+pub fn sweep(dir: str, clips: Vec<Clip>) -> u64 needs { std.sys.Fs } {
+    let folder = std.path.join(dir, "clips")
+    let .Some(entries) = (try std.sys.Fs.list(folder)).ok() else { return 0 }
+    let stuck: u64 = 0
+    let used: Set<str> = Set.new()
+    for c in clips { if !c.path.is_empty() { let _new = used.insert("${c.key}.png") } }
+    for e in entries { if e.name.ends_with(".png") && !used.contains(e.name) && !bloodshed.store.delete(std.path.join(folder, e.name)) { stuck += 1 } }
+    stuck
+}
+
+pub fn find(clips: Vec<Clip>, key: str) -> Option<Clip> {
+    for c in clips { if c.key == key { return .Some(c.clone()) } }
+    .None
+}
+
+/// The newest text on the clipboard, for snippets that ask for it.
+pub fn newest_text(clips: Vec<Clip>) -> str {
+    if !clips.is_empty() && clips[0].kind != "image" { clips[0].text.clone() } else { "" }
+}
+
+/// `3 min ago`, `yesterday`, `12 days ago`.
+pub fn ago(stamp: u64, now_ms: u64) -> str {
+    if stamp >= now_ms { return "now" }
+    let minutes = (now_ms - stamp) / 60000
+    if minutes == 0 { return "now" }
+    if minutes < 60 { return "$minutes min ago" }
+    let hours = minutes / 60
+    if hours < 24 { return if hours == 1 { "1 hour ago" } else { "$hours hours ago" } }
+    if hours < 48 { "yesterday" } else { "${hours / 24} days ago" }
+}
+
+priv fn title(c: Clip) -> str {
+    match c.kind {
+        "image" => "Image, ${c.width} × ${c.height}",
+        "files" => {
+            let paths = c.text.lines()
+            let first = std.path.file_name(paths[0]) ?? paths[0].clone()
+            if paths.len() == 1 { first } else { "$first and ${paths.len() - 1} more" }
+        },
+        _ => bloodshed.snippets.first_line(c.text, 200),
+    }
+}
+
+/// The parts of a query: `type:link`, `app:mail` and `is:pinned` narrow, the rest searches.
+priv struct Filter {
+    kind: str = ""
+    app: str = ""
+    pinned: bool = false
+    rest: str = ""
+}
+
+priv fn read_filter(q: str) -> Filter {
+    let out = Filter {}
+    for word in std.text.split_whitespace(q) {
+        let low = std.text.lower(word)
+        if low.starts_with("type:") && low.len() > 5 {
+            let kind = bloodshed.tools.part(low, 5, low.len())
+            // People write it either way, and in the plural.
+            out.kind = match kind { "colour" | "colours" | "colors" => "color", "images" | "picture" => "image", "file" => "files", "links" | "url" => "link", _ => kind }
+        } else if low.starts_with("app:") && low.len() > 4 {
+            out.app = bloodshed.tools.part(low, 4, low.len())
+        } else if low == "is:pinned" {
+            out.pinned = true
+        } else {
+            if !out.rest.is_empty() { out.rest.push(" ") }
+            out.rest.push(word)
+        }
+    }
+    out
+}
+
+priv fn actions(c: Clip) -> Vec<bloodshed.wire.Action> {
+    let out: Vec<bloodshed.wire.Action> = [bloodshed.wire.Action { id: 1, label: "Paste" }, bloodshed.wire.Action { id: 2, label: "Copy", shortcut: "mod+enter" }]
+    if c.kind == "link" { out.push(bloodshed.wire.Action { id: 6, label: "Open the link", shortcut: "mod+o" }) }
+    if c.kind == "files" || c.kind == "image" { out.push(bloodshed.wire.Action { id: 7, label: "Show in its folder", shortcut: "mod+o" }) }
+    if c.kind == "color" { out.push(bloodshed.wire.Action { id: 8, label: "Convert this colour", shortcut: "mod+o" }) }
+    if c.kind == "files" { out.push(bloodshed.wire.Action { id: 4, label: "Paste the paths as text", shortcut: "mod+shift+v" }) }
+    out.push(bloodshed.wire.Action { id: 3, label: if c.pinned { "Unpin" } else { "Pin" }, shortcut: "mod+shift+p" })
+    out.push(bloodshed.wire.Action { id: 5, label: "Delete", shortcut: "mod+shift+delete" })
+    out.push(bloodshed.wire.Action { id: 9, label: "Delete everything not pinned" })
+    out
+}
+
+/// Pinned first, then newest first. A search looks at the first line, the app, and the whole text.
+pub fn rows(clips: Vec<Clip>, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row> {
+    let f = read_filter(q)
+    let query = bloodshed.rank.compile(f.rest)
+    let out: Vec<bloodshed.wire.Row> = []
+    for pinned in [true, false] {
+        for c in clips {
+            if c.pinned != pinned || f.pinned && !c.pinned || !f.kind.is_empty() && c.kind != f.kind || !f.app.is_empty() && !std.text.lower(c.source).contains(f.app) { continue }
+            let name = title(c)
+            let score: i32 = 0
+            if !query.is_empty() {
+                score = query.score(name, "${c.source} ${c.kind}")
+                // Letters scattered through a long text mean nothing; the words themselves do.
+                if score < 330 { score = if (try std.text.find_fold_from(c.text, f.rest, 0)) is .Ok(_) { 330 } else { 0 } }
+                if score == 0 { continue }
+            }
+            out.push(bloodshed.wire.Row {
+                key: c.key.clone(),
+                kind: bloodshed.wire.KIND_CLIP,
+                title: name,
+                subtitle: c.source.clone(),
+                icon: c.path.clone(),
+                accessory: ago(c.stamp, now_ms),
+                keywords: "${c.source} ${c.kind}",
+                score,
+                section: if c.pinned { 11 } else if past(c, 1, now_ms) { 13 } else { 12 },
+                actions: actions(c),
+            })
+        }
+    }
+    if !query.is_empty() { out.sort_by { a, b => b.score.cmp(a.score) } }
+    out
+}

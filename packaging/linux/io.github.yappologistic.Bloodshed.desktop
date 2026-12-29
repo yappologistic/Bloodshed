@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodshed
+GenericName=Launcher
+Comment=Search, calculate, arrange windows and more from one key press
+Exec=bloodshed
+TryExec=bloodshed
+Icon=io.github.yappologistic.Bloodshed
+Terminal=false
+Categories=Utility;
+Keywords=launcher;search;run;clipboard;snippets;windows;calculator;
+StartupWMClass=io.github.yappologistic.Bloodshed
+StartupNotify=false
+Actions=show;quit;
+
+[Desktop Action show]
+Name=Open the search field
+Exec=bloodshed ctl show
+
+[Desktop Action quit]
+Name=Quit
+Exec=bloodshed ctl quit

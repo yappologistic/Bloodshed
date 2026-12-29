@@ -1,0 +1,21 @@
+# Builds the packages and uses them on every system's desktop.
+name: Desktop
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  packages:
+    name: Packages
+    if: github.repository == 'yappologistic/Bloodshed'
+    uses: ./.github/workflows/build.yml
+
+  desktop:
+    name: Desktop
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: packages
+    uses: ./.github/workflows/desktop-check.yml

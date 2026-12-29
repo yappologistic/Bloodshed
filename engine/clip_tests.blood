@@ -1,0 +1,144 @@
+namespace bloodshed.clip
+
+priv const NOW: u64 = 1798545600000
+
+priv fn record(key: str, title: str) -> bloodshed.wire.Record { bloodshed.wire.Record { key: key.clone(), title: title.clone(), subtitle: "Mail", keywords: "text", stamp: NOW } }
+priv fn made(r: bloodshed.wire.Record) -> Clip { from_record(r) ?? Clip { key: "refused", kind: "none" } }
+priv fn keys(rows: Vec<bloodshed.wire.Row>) -> str {
+    let out: str = ""
+    for r in rows { out.push(r.key) }
+    out
+}
+
+test "kinds are told from the text" {
+    for (text, kind) in [("hello", "text"), ("https://x.test/a", "link"), (" HTTP://x.test ", "link"), ("see https://x.test/a", "text"), ("https://", "text"), ("#ff8800", "color"), ("rgb(1, 2, 3)", "color"), ("red", "text"), ("#hashtag", "text"), ("#123", "text"), ("#f80", "color"), ("f(x)", "text")] {
+        if made(record("k", text)).kind != kind { std.test.fail_msg("$text -> ${made(record("k", text)).kind}") }
+        assert made(record("k", text)).kind == kind
+    }
+    let image = made(bloodshed.wire.Record { key: "k", title: "", keywords: "image", icon: "/d/clips/k.png", flags: 1920 << 16 | 1080 })
+    assert image.kind == "image" && image.width == 1920 && image.height == 1080 && image.path == "/d/clips/k.png"
+    assert made(bloodshed.wire.Record { key: "k", title: "/a/b.txt\n/c", keywords: "files" }).kind == "files"
+}
+
+test "secrets, empties and giants are never kept" {
+    let secret = record("k", "hunter2")
+    secret.flags = SECRET
+    assert from_record(secret) is .None
+    secret.keywords = "image"
+    secret.icon = "/x.png"
+    assert from_record(secret) is .None
+    assert from_record(record("k", " \n")) is .None && from_record(record("", "x")) is .None
+    let big = std.text.repeat("x", LONGEST + 1)
+    assert from_record(record("k", big)) is .None
+}
+
+test "a repeat moves to the top and keeps its pin" {
+    let clips: Vec<Clip> = []
+    for k in ["a", "b", "c"] { add(mut clips, made(record(k, k))) }
+    clips[2].pinned = true
+    add(mut clips, made(record("a", "a")))
+    assert clips.len() == 3 && clips[0].key == "a" && clips[0].pinned && clips[1].key == "c"
+}
+
+test "limits by count, age and size leave pinned clips alone" {
+    let clips: Vec<Clip> = []
+    for i in 0..6u64 {
+        let c = made(record("$i", "text $i"))
+        c.stamp = NOW - (5 - i) * 86400000
+        c.pinned = i == 0
+        add(mut clips, c)
+    }
+    let by_count = clips.clone()
+    assert trim(mut by_count, 2, 0, NOW).len() == 3 && by_count.len() == 3 && by_count[2].key == "0"
+    let by_age = clips.clone()
+    let gone = trim(mut by_age, 100, 2, NOW)
+    assert gone.len() == 2 && gone[0].key == "2" && by_age.len() == 4
+    let large: Vec<Clip> = []
+    for i in 0..10u64 { add(mut large, made(record("$i", std.text.repeat("y", LONGEST)))) }
+    assert trim(mut large, 100, 0, NOW).len() == 2 && large.len() == 8 && large[0].key == "9"
+}
+
+test "search, filters and order" {
+    let clips: Vec<Clip> = []
+    let old = made(record("a", "Invoice for March\nsecond line has a badger"))
+    old.stamp = NOW - 3 * 86400000
+    add(mut clips, old)
+    add(mut clips, made(record("b", "https://example.test/badger")))
+    let c = made(record("c", "#ff8800"))
+    c.source = "Paint"
+    c.pinned = true
+    add(mut clips, c)
+    add(mut clips, made(record("d", "plain")))
+    assert keys(rows(clips, "", NOW)) == "cdba"
+    let all = rows(clips, "", NOW)
+    assert all[0].section == 11 && all[1].section == 12 && all[3].section == 13 && all[3].accessory == "3 days ago"
+    assert keys(rows(clips, "badger", NOW)) == "ba"
+    assert keys(rows(clips, "BADGER", NOW)) == "ba"
+    assert keys(rows(clips, "type:link", NOW)) == "b"
+    assert keys(rows(clips, "type:colour", NOW)) == "c"
+    assert keys(rows(clips, "app:paint", NOW)) == "c"
+    assert keys(rows(clips, "is:pinned", NOW)) == "c"
+    assert keys(rows(clips, "type:text invoice", NOW)) == "a"
+    assert rows(clips, "zebra", NOW).is_empty()
+}
+
+test "titles are one readable line" {
+    assert title(made(record("k", "\n\n  first \nsecond"))) == "first"
+    assert title(made(bloodshed.wire.Record { key: "k", title: "/a/b.txt\n/c/d\n/e", keywords: "files" })) == "b.txt and 2 more"
+}
+
+test "history comes back after a restart, and a damaged one is set aside" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/d")?
+        let clips: Vec<Clip> = []
+        add(mut clips, made(record("a", "é \"quoted\"\n\t")))
+        add(mut clips, made(bloodshed.wire.Record { key: "b", title: "", keywords: "image", icon: "/d/clips/b.png", flags: 70000 }))
+        save("/d", clips)?
+        assert open("/d").clips == clips
+        bloodshed.store.save("/d", FILE, "{\"clips\":[{}]}")?
+        let opened = open("/d")
+        assert opened.clips.is_empty() && opened.problems.len() == 1 && std.sys.Fs.exists("/d/clips.json.broken")?
+    }
+}
+
+test "only pictures this history made are deleted" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/d/clips")?
+        for f in ["/d/clips/a.png", "/d/clips/b.png", "/d/clips/stray.png", "/d/clips/notes.txt", "/d/other.png"] { std.sys.write_text(f, "x")? }
+        let a = Clip { key: "a", kind: "image", path: "/d/clips/a.png" }
+        let b = Clip { key: "b", kind: "image", path: "/d/clips/b.png" }
+        let evil = Clip { key: "../other", kind: "image", path: "/d/clips/../other.png" }
+        let elsewhere = Clip { key: "other", kind: "image", path: "/d/other.png" }
+        assert is_ours("C:\\d", Clip { key: "a", kind: "image", path: "C:\\d\\clips\\a.png" }) || !std.path.is_abs("C:\\d")
+        assert delete_pictures("/d", [a, evil, elsewhere]) == 0
+        assert !std.sys.Fs.exists("/d/clips/a.png")? && std.sys.Fs.exists("/d/other.png")? && std.sys.Fs.exists("/d/clips/b.png")?
+        assert sweep("/d", [b]) == 0
+        assert std.sys.Fs.exists("/d/clips/b.png")? && !std.sys.Fs.exists("/d/clips/stray.png")? && std.sys.Fs.exists("/d/clips/notes.txt")?
+    }
+}
+
+test "ages in words" {
+    for (back, want) in [(0u64, "now"), (59000, "now"), (60000, "1 min ago"), (3600000, "1 hour ago"), (7200000, "2 hours ago"), (90000000, "yesterday"), (864000000, "10 days ago")] { assert ago(NOW - back, NOW) == want }
+    assert ago(NOW + 5, NOW) == "now"
+}
+
+test "no time on a clip or on the clock can stop the history" {
+    let odd = [0u64, 1, 1_000_000_000_000, 9_223_372_036_854_775_808, 18_446_744_073_709_551_615]
+    for stamp in odd {
+        for now in odd {
+            let clips: Vec<Clip> = [Clip { key: "a", kind: "text", text: "x", stamp }]
+            let gone = trim(mut clips, 5, 30, now)
+            assert gone.len() == if now > stamp && now - stamp > 30 * DAY_MS { 1 } else { 0 }
+            assert !ago(stamp, now).is_empty()
+        }
+    }
+}
+
+test "no action of a clip has a key that moves through the list" {
+    for kind in ["text", "link", "files", "image", "color"] {
+        for pinned in [false, true] {
+            let rows = rows([Clip { key: "a", kind: kind.clone(), text: "x", pinned }], "", NOW)
+            for a in rows[0].actions { assert a.shortcut != "mod+n" && a.shortcut != "mod+p" }
+        }
+    }
+}

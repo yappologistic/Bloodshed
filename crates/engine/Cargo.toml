@@ -1,0 +1,17 @@
+[package]
+name = "bloodshed-engine"
+description = "Safe wrapper around the Blood engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "bloodshed"
+
+[dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "keystroke"
+harness = false

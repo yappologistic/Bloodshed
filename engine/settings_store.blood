@@ -1,0 +1,117 @@
+/// The small files behind settings, clips, snippets, quicklinks and notes.
+///
+/// A save writes a sibling file readable by its owner alone, syncs it, and renames it into place, so
+/// a crash at any moment leaves either the old file or the new one. A file that cannot be understood
+/// is renamed aside and reported, never overwritten.
+namespace bloodshed.store
+
+pub struct Failed {
+    pub message: str
+}
+
+pub enum Loaded {
+    /// No such file yet.
+    Missing
+    Text { text: str }
+    /// It is there but cannot be read. Saving over it would lose it, so do not.
+    Blocked { why: str }
+}
+
+/// Creates `dir` for its owner only. A folder that already exists keeps its permissions.
+pub fn prepare(dir: str) needs { std.sys.Fs } fails { Failed } {
+    try {
+        if std.sys.Fs.exists(dir)? { return }
+        let parent = std.path.parent(dir) ?? ""
+        if !parent.is_empty() && parent.len() < dir.len() { prepare(parent)? }
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+    } catch {
+        Failed { message } => fail Failed { message },
+        std.sys.IoError { kind, .. } => fail Failed { message: "The folder $dir could not be made: ${kind.message()}" },
+    }
+}
+
+/// Deletes a file, and answers whether it is gone. One that was not there counts as gone.
+pub fn delete(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => return kind is .NotFound }
+    true
+}
+
+pub fn load(dir: str, name: str) -> Loaded needs { std.sys.Fs } {
+    let path = std.path.join(dir, name)
+    try {
+        if !std.sys.Fs.exists(path)? { return .Missing }
+        .Text { text: std.sys.Fs.read_text(path)? }
+    } catch {
+        std.sys.IoError { kind, .. } => .Blocked { why: "$name could not be read (${kind.message()})" },
+        std.Malformed { .. } => .Text { text: "" },
+    }
+}
+
+pub fn save(dir: str, name: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    try { put(std.path.join(dir, name), std.bytes.of_str(text), true)? } catch { std.sys.IoError { kind, .. } => fail Failed { message: "$name could not be saved: ${kind.message()}" } }
+}
+
+/// Writes a whole file for its owner alone. Without `synced` a power cut may leave it torn.
+pub fn put(path: str, bytes: [u8], synced: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    try { file.write_all(bytes)? } catch {
+        std.sys.IoError { kind, path: at } => {
+            file.abort()
+            fail std.sys.IoError { kind, path: at }
+        },
+    }
+    if synced { file.commit_durable(.Stable)? } else { file.commit()? }
+}
+
+/// What a file holds, and what the user should know about it.
+pub struct Opened<T> {
+    /// `.None` when there is nothing to read.
+    pub found: Option<T> = .None
+    pub problems: Vec<str> = []
+    /// False when saving would destroy a file that could not be read.
+    pub writable: bool = true
+}
+
+/// Reads one of the files. One that is not what it should be is set aside whole. `what` names it to
+/// the user, as in "Your snippets".
+pub fn open<T: std.Json>(dir: str, name: str, what: str) -> Opened<T> needs { std.sys.Fs } {
+    match load(dir, name) {
+        .Missing => Opened {},
+        .Blocked { why } => Opened { problems: ["$why, so nothing new will be kept until that is put right"], writable: false },
+        .Text { text } => {
+            if (try std.json.decode<T>(text)) is .Ok(found) { return Opened { found: .Some(move found) } }
+            if set_aside(dir, name) is .Some(aside) { return Opened { problems: ["Your $what could not be read. The old file is kept as $aside"] } }
+            Opened { problems: ["Your $what could not be read or moved aside, so nothing new will be kept"], writable: false }
+        },
+    }
+}
+
+/// Renames a file nobody can read to `NAME.broken`, or `.broken-2` and so on, and answers the new
+/// name. `.None` means it could not be moved, and so must not be written over.
+priv fn set_aside(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    for n in 1..100u64 {
+        let aside = if n == 1 { "$name.broken" } else { "$name.broken-$n" }
+        if (try std.sys.Fs.exists(std.path.join(dir, aside))).ok() ?? true { continue }
+        return if (try std.sys.Fs.rename(std.path.join(dir, name), std.path.join(dir, aside))) is .Ok(_) { .Some(aside) } else { .None }
+    }
+    .None
+}
+
+/// Puts JSON from another writer under `name`, or null if it is not whole JSON, so that the object
+/// around it always is.
+pub fn put_json(mut w: std.json.Writer, name: str, json: str) {
+    w.key(name)
+    if (try w.raw(json)) is .Err(_) { w.null() }
+}
+
+// Helpers for reading a JSON object that people may have edited by hand.
+
+pub fn text_or(v: std.json.Value, key: str, other: str) -> str {
+    let .Some(x) = v.get_view(key) else { return other.clone() }
+    x.as_str() ?? other.clone()
+}
+
+pub fn number_or(v: std.json.Value, key: str, other: u64) -> u64 {
+    let .Some(x) = v.get_view(key) else { return other }
+    x.as_u64() ?? other
+}

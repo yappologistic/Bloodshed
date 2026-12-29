@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>Bloodshed</string>
+  <key>CFBundleExecutable</key><string>bloodshed</string>
+  <key>CFBundleIconFile</key><string>bloodshed</string>
+  <key>CFBundleIdentifier</key><string>io.github.yappologistic.Bloodshed</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Bloodshed</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>LSArchitecturePriority</key><array><string>arm64</string></array>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <!-- A launcher lives behind its key, not in the Dock. -->
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>GPL-3.0-only</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Bloodshed asks Finder to empty the Trash, and System Events to sleep, restart, shut down or log out when you choose those commands.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Bloodshed reads the screen for the colour picker, the ruler and region capture, and to show window titles.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Bloodshed lists the files on your Desktop so you can find and open them.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Bloodshed lists the files in Documents so you can find and open them.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Bloodshed lists the files in Downloads so you can find and open them.</string>
+</dict>
+</plist>

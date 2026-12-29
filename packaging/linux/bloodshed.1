@@ -1,0 +1,36 @@
+.TH BLOODSHED 1 "2026-12-29" "Bloodshed 1.0.0" "User Commands"
+.SH NAME
+bloodshed \- a launcher and desktop toolkit
+.SH SYNOPSIS
+.B bloodshed
+.br
+.B bloodshed \-\-version
+.br
+.B bloodshed ctl
+.BR show | hide | quit
+.br
+.B bloodshed ctl query
+.I text
+.SH DESCRIPTION
+Without arguments,
+.B bloodshed
+starts and waits for its key. If it is already running, it opens the search field.
+.PP
+.B bloodshed ctl
+talks to the running app, so a window manager or a script can bind it to anything.
+.TP
+.B show
+Open the search field.
+.TP
+.B hide
+Close it.
+.TP
+.BI query " text"
+Print the results for
+.IR text ,
+one per line.
+.TP
+.B quit
+End the app.
+.SH BUGS
+https://github.com/yappologistic/Bloodshed/issues

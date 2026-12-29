@@ -1,0 +1,169 @@
+namespace bloodshed.index
+
+const WORDS: [str; 24] = ["report", "invoice", "photo", "music", "Main", "Editor", "studio", "code", "final", "draft", "config", "data",
+    "test", "Über", "module", "server", "client", "readme", "index", "Player", "settings", "backup", "图片", "notes"]
+const GLUE: [str; 5] = [" ", "-", "_", "", "."]
+
+priv fn made(mut t: std.Tape, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _i in 0..n {
+        let s = ""
+        for k in 0..1 + t.pick(4) {
+            if k > 0 { s.push(GLUE[t.pick(5)]) }
+            s.push(WORDS[t.pick(24)])
+        }
+        out.push(s)
+    }
+    out
+}
+
+priv fn build(titles: Vec<str>) -> Index {
+    let ix = Index.with_capacity(titles.len())
+    for i in 0..titles.len() { ix.push(titles[i], (i % 7).to_u8()) }
+    ix.seal()
+    ix
+}
+
+/// The answer without any of the shortcuts, all of it. `lengths` are those of the folded titles.
+priv fn plain(titles: Vec<str>, lengths: Vec<u64>, q: str, boosts: Vec<Boost>) -> Vec<u64> {
+    let c = bloodshed.rank.compile(q)
+    let all: Vec<u64> = []
+    for i in 0..titles.len() {
+        let s = c.score(titles[i], "")
+        if s == 0 { continue }
+        let add: i32 = 0
+        for b in boosts { if b.item.to_u64() == i { add = b.add } }
+        all.push(key_of(s + add + (i % 7).to_i32(), lengths[i], i))
+    }
+    all.sort_by { a, b => b.cmp(a) }
+    all
+}
+
+const ASKED: [str; 16] = ["report", "co st", "über", "invoice", "mapl", "图", "rm", "x", "d.f", "tesr", "notes main", "s e c", "ph.mu", "final draft", "irc", "report report"]
+
+test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let long = t.pick(4) == 0
+    let titles = made(mut t, if long { 300 } else { 70 + t.pick(60) })
+    // Past 64 bytes and past 255, where less is known about a title.
+    for _i in 0..t.pick(6) {
+        let name = "photos-from-the-last-time-we-went-to-the-lake-house-in-the-summer"
+        if t.pick(3) == 0 { for _k in 0u64..4 { name.push("-and-then-once-more-with-the-whole-family-because-it-was-good") } }
+        name.push(["-report", "invoice", " final draft", "-irc"][t.pick(4)])
+        titles[t.pick(titles.len())] = name
+    }
+    let ix = build(titles)
+    let boosts: Vec<Boost> = []
+    let at: u64 = t.pick(40)
+    while at < titles.len() {
+        boosts.push(Boost { item: at.to_u32(), add: t.pick(900).to_i32() })
+        at += 1 + t.pick(90)
+    }
+    let lengths: Vec<u64> = []
+    for x in titles { lengths.push(bloodshed.fold.text(x).text.len()) }
+    let top = Top {}
+    let wrong = ""
+    for _k in 0..if long { 1u64 } else { 3 } {
+        // Type it letter by letter, the way it arrives.
+        let word = ASKED[t.pick(16)]
+        let end: u64 = 0
+        while end < word.len() {
+            end = std.text.next_grapheme(word, end)
+            let q = word[0..end]
+            let best = plain(titles, lengths, q, boosts)
+            for cap in [400u64, 30, 2] {
+                best.truncate(cap)
+                top.reset(cap)
+                search(ix, bloodshed.rank.compile(q), boosts, mut top)
+                if top.drain() != best { wrong = "the best $cap for '$q'" }
+            }
+        }
+    }
+    std.test.assert_msg(wrong.is_empty(), "$wrong are not the best")
+}
+
+test "a long list hides nothing: the weakest matches are all found, and so is what one more letter leaves" {
+    let titles: Vec<str> = []
+    for i in 0u64..5000 { titles.push("r${i}ut") }
+    titles.push("read-the-quiet-letters")
+    let ix = build(titles)
+    let top = Top.new()
+    for (q, n) in [("rt", 5001u64), ("rtq", 1)] {
+        top.reset(6000)
+        search(ix, bloodshed.rank.compile(q), [], mut top)
+        assert top.drain().len() == n
+    }
+}
+
+test "a word far into a very long title still beats the insides of short ones" {
+    let titles: Vec<str> = []
+    for i in 0u64..64 { titles.push("xreport${i}") }
+    for i in 0u64..3 { titles.push("something of middling length ${i}") }
+    titles.push("photos-from-the-last-time-we-went-to-the-lake-house-in-the-summer-report")
+    let top = Top.new()
+    top.reset(5)
+    search(build(titles), bloodshed.rank.compile("report"), [], mut top)
+    assert key_item(top.drain()[0]) == 67
+}
+
+test "a changed index is searched afresh" {
+    let one = build(["alpha"])
+    let two = build(["beta", "alpine"])
+    let top = Top {}
+    top.reset(5)
+    search(one, bloodshed.rank.compile("al"), [], mut top)
+    assert top.drain().len() == 1
+    top.reset(5)
+    search(two, bloodshed.rank.compile("alp"), [], mut top)
+    let got = top.drain()
+    assert got.len() == 1 && key_item(got[0]) == 1
+}
+
+test "typos are found when nothing else is" {
+    let ix = build(["Firefox", "Files", "Google Chrome"])
+    let top = Top {}
+    top.reset(5)
+    search_typo(ix, bloodshed.rank.compile("chorme"), [], mut top, 1000)
+    let got = top.drain()
+    assert got.len() == 1 && key_item(got[0]) == 2
+}
+
+test "an empty index and an empty query are quiet" {
+    let ix = build([])
+    let top = Top {}
+    top.reset(5)
+    search(ix, bloodshed.rank.compile("a"), [], mut top)
+    search(ix, bloodshed.rank.compile(""), [], mut top)
+    assert top.drain().is_empty()
+}
+
+test "the typing-mistake pass misses nothing the scorer would accept" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let words = ["settings", "tesseract", "holiday", "firefox", "terminal", "calendar"]
+    let titles: Vec<str> = []
+    let ix = Index.with_capacity(60)
+    for i in 0u64..60 {
+        // A word with a letter dropped, doubled or swapped, so that most are near misses.
+        let w = std.bytes.of_str(words[t.pick(6)])
+        for _k in 0..t.pick(3) {
+            let at = t.pick(w.len() - 1)
+            if t.pick(2) == 0 { w.swap(at, at + 1) } else { w[at] = (97 + t.pick(26)).to_u8() }
+        }
+        let title = "${std.text.from_utf8_lossy(w)} ${i}"
+        ix.push(title, 0)
+        titles.push(title)
+    }
+    ix.seal()
+    let q = bloodshed.rank.compile(words[t.pick(6)])
+    let top = Top.new()
+    top.reset(60)
+    let none: Vec<Boost> = []
+    search_typo(ix, q, none, mut top, 1000)
+    let found: std.Set<u64> = Set.new()
+    for k in top.drain() { found.insert(key_item(k)) }
+    for i in 0..titles.len() {
+        let f = bloodshed.fold.text(titles[i])
+        let direct = bloodshed.rank.score_typo(q.terms[0].text, f.text, bloodshed.rank.Hay.of(f.text, 0, f.text.len(), f.starts)).score
+        assert found.contains(i) == (direct > 0)
+    }
+}

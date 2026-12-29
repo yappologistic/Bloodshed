@@ -1,0 +1,82 @@
+namespace bloodshed.emoji
+
+priv fn first(q: str) -> str {
+    let found = rows(q, [], 0)
+    if found.is_empty() { "none" } else { found[0].key.clone() }
+}
+
+test "the table is whole: unique characters, names, and tones that keep the character" {
+    let seen: Set<str> = Set.new()
+    let groups: u64 = 0
+    let toned: u64 = 0
+    for r in ROWS {
+        if is_group(r) {
+            groups += 1
+            continue
+        }
+        let e = entry(r)
+        assert seen.insert(e.glyph.clone()) && !e.name.is_empty()
+        if !e.toned.is_empty() {
+            toned += 1
+            let bare = e.toned.replace("*", "").replace("\u{fe0f}", "")
+            // Couples are drawn as one character without a tone and as two people with one.
+            assert bare == e.glyph.replace("\u{fe0f}", "") || e.toned.contains("\u{200d}")
+        }
+    }
+    assert groups == 15 && toned == 323 && seen.len() == 2363
+}
+
+test "emoji newer than 16.0, which fonts draw as empty boxes, are left out" {
+    // What 17.0 and 18.0 added: single characters, one joined pair, and tones for two old groups.
+    for glyph in ["\u{1faea}", "\u{1faeb}", "\u{1faef}", "\u{1faf9}", "\u{1fafa}", "\u{1fac8}", "\u{1facc}", "\u{1facd}", "\u{1fadd}", "\u{1f6d8}", "\u{1f6d9}", "\u{1fa8a}", "\u{1fa8b}", "\u{1fa8c}", "\u{1fa8d}", "\u{1fa8e}", "🧑\u{200d}🩰"] { assert index_of(glyph) is .None }
+    for glyph in ["👯", "👯\u{200d}♂\u{fe0f}", "👯\u{200d}♀\u{fe0f}", "🤼", "🤼\u{200d}♂\u{fe0f}", "🤼\u{200d}♀\u{fe0f}"] {
+        assert index_of(glyph) is .Some(_) && with_tone(glyph, 3) == glyph
+    }
+    // The last ones in, from 16.0.
+    assert first("fingerprint") == "\u{1fac6}" && first("harp") == "\u{1fa89}"
+}
+
+test "emoji are found by name, keyword and the character itself" {
+    for (q, want) in [("thumbs up", "👍"), ("red heart", "❤️"), ("rocket", "🚀"), ("flag japan", "🇯🇵"), ("🚀", "🚀"), ("euro sign", "€"), ("command key", "⌘"), ("vertical bar", "|"), ("hash sign", "#"), ("right-pointing arrow", "→"), ("right arrow", "➡️"), ("em dash", "—")] {
+        if first(q) != want { std.test.fail_msg("$q -> ${first(q)}") }
+        assert first(q) == want
+    }
+    let laughing = rows("lol", [], 0)
+    assert laughing[1].key == "😄" || laughing[1].key == "😂"
+    assert rows("zzzzqqq", [], 0).is_empty()
+}
+
+test "skin tones go where they belong" {
+    assert with_tone("👍", 1) == "👍🏻"
+    assert with_tone("👩‍🚀", 5) == "👩🏿‍🚀"
+    assert with_tone("✌️", 3) == "✌🏽"
+    assert with_tone("🧑‍🤝‍🧑", 2) == "🧑🏼‍🤝‍🧑🏼"
+    assert with_tone("🚀", 3) == "🚀"
+    assert with_tone("👍", 0) == "👍" && with_tone("👍", 99) == "👍"
+    let r = rows("thumbs up", [], 4)
+    assert r[0].icon == "👍🏾" && r[0].key == "👍" && r[0].actions.len() == 8
+}
+
+test "recents lead an empty query once each and nudge a search" {
+    let recents: Vec<str> = []
+    remember(mut recents, "🚀")
+    remember(mut recents, "👍")
+    remember(mut recents, "🚀")
+    assert recents == ["🚀", "👍"]
+    let all = rows("", recents, 0)
+    assert all.len() == 2363 && all[0].key == "🚀" && all[0].subtitle == "Recent" && all[1].key == "👍" && all[2].key == "😀"
+    for i in 0..60u64 { remember(mut recents, "$i") }
+    assert recents.len() == RECENTS
+}
+
+test "a chosen tone changes the skin and nothing else" {
+    for r in ROWS {
+        if is_group(r) { continue }
+        let e = entry(r)
+        assert with_tone(e.glyph, 0) == e.glyph && index_of(e.glyph) is .Some(_)
+        for tone in 1..6u64 {
+            let shown = with_tone(e.glyph, tone)
+            if e.toned.is_empty() { assert shown == e.glyph } else { assert shown.contains(TONES[tone]) && shown.replace(TONES[tone], "*") == e.toned }
+        }
+    }
+}

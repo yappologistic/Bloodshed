@@ -1,0 +1,106 @@
+name: CI
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  scripts:
+    name: Scripts and formatting
+    if: github.repository == 'yappologistic/Bloodshed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { token: '${{ github.token }}' }
+      - name: Rust, shell and metadata
+        run: bash packaging/lint.sh
+      - name: Workflows
+        if: always()
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: PowerShell
+        if: always()
+        shell: pwsh
+        run: ./packaging/lint.ps1
+
+  engine:
+    name: Engine, ${{ matrix.name }}
+    if: github.repository == 'yappologistic/Bloodshed'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { token: '${{ github.token }}' }
+      - name: Check
+        working-directory: engine
+        run: blood check
+      - name: Lint
+        run: bash packaging/lint-engine.sh
+      - name: Test
+        working-directory: engine
+        run: blood test --all-reaching
+
+  shell:
+    name: Shell, ${{ matrix.name }}
+    if: github.repository == 'yappologistic/Bloodshed'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { cache: test, token: '${{ github.token }}' }
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/desktop.sh
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: bash packaging/test.sh
+      - name: Test on Wayland
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p bloodshed --test wayland --locked -- --nocapture 2>&1 | tee wayland.log
+          ! grep SKIPPED wayland.log
+
+  build:
+    name: Release build, ${{ matrix.name }}
+    if: github.repository == 'yappologistic/Bloodshed'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { cache: release, token: '${{ github.token }}' }
+      - run: cargo build --release --locked -p bloodshed

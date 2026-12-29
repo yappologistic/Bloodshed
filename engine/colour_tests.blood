@@ -1,0 +1,67 @@
+namespace bloodshed.colour
+
+priv fn value(c: u32, label: str) -> str {
+    for f in formats(c) { if f.label == label { return f.value.clone() } }
+    "none"
+}
+
+test "every way of writing a colour reads the same" {
+    for text in ["#ff8800", "#F80", "#ff8800ff", "rgb(255, 136, 0)", "rgb(255 136 0)", "rgba(255, 136, 0, 1)", "rgb(100% 53.33% 0%)", "hsl(32 100% 50%)", "hsla(32deg, 100%, 50%, 100%)", "hsl(392 100 50)", " #FF8800 "] {
+        if parse(text) != .Some(0xff8800ff) { std.test.fail_msg(text) }
+        assert parse(text) == .Some(0xff8800ff)
+    }
+    assert parse("rebeccapurple") == .Some(0x663399ff)
+    assert parse("#11223380") == .Some(0x11223380)
+    assert parse("rgb(0 0 0 / 50%)") == .Some(0x00000080)
+}
+
+test "what is not a colour is refused" {
+    for text in ["", "#", "#12", "#12345", "#ggg", "rgb(1,2)", "rgb(300, 0, 0)", "rgb(1 2 3 4 5)", "hsl(a b c)", "hsv(1 2)", "hslx(1 2 3)", "rgb(1 2 3", "hsl(1 2 3 / 4)", "rgb(é 1 1)", "rgb(", "hsl(nan 1 1)", "oklch()", "notacolour"] {
+        if parse(text) is .Some(_) { std.test.fail_msg(text) }
+        assert parse(text) is .None
+    }
+}
+
+test "known conversions" {
+    assert value(0xff8800ff, "HSL") == "hsl(32 100% 50%)"
+    assert value(0xff0000ff, "OKLCH") == "oklch(0.628 0.2577 29.23)"
+    assert value(0xffffffff, "OKLCH") == "oklch(1 0 0)"
+    assert value(0x808080ff, "HSL") == "hsl(0 0% 50.2%)"
+    assert value(0x0080ffff, "HSV") == "hsv(209.9 100% 100%)"
+    assert value(0x11223380, "Hex") == "#11223380"
+    assert value(0x11223380, "RGB") == "rgb(17 34 51 / 50.2%)"
+}
+
+test "contrast matches the WCAG figures" {
+    assert contrast_text(0x000000ff, 0xffffffff) == "21:1, AAA"
+    assert contrast_text(0x767676ff, 0xffffffff) == "4.54:1, AA"
+    assert contrast_text(0x777777ff, 0xffffffff) == "4.47:1, large text only"
+    assert contrast_text(0xffffffff, 0xffffffff) == "1:1, too low for text"
+}
+
+test "answers need to look like a colour" {
+    assert (answer("#f80") ?? fail NotFound {}).title == "rgb(255 136 0)"
+    assert (answer("rgb(255 136 0)") ?? fail NotFound {}).title == "#FF8800"
+    assert (answer("teal in hex") ?? fail NotFound {}).title == "#008080"
+    assert (answer("#f80 to hsl") ?? fail NotFound {}).title == "hsl(32 100% 50%)"
+    assert (answer("#fff on #767676") ?? fail NotFound {}).title == "4.54:1, AA"
+    assert (answer("contrast white navy") ?? fail NotFound {}).title == "16:1, AAA"
+    for q in ["red", "orange", "teal", "red to blue", "gold in fort knox", "#1 hit", "#12", "tan(45)", "in hex", "orange to go", "contrast", "contrast red"] { assert answer(q) is .None }
+}
+
+/// Holds for all 16,777,216 colours in all five forms: checked in full once, with a step of 1. The
+/// everyday run takes each 4,099th from a new start.
+test "written colours read back exactly" (seed: u64) {
+    let c = (seed % 4099).to_u32()
+    while c < 1 << 24 {
+        for (form, _label) in FORMS { check_back(c << 8 | 255, form) }
+        c += 4099
+    }
+    for a in 0..256u32 { for (form, _label) in FORMS { check_back(0x3388cc00 | a, form) } }
+}
+
+priv fn check_back(c: u32, form: str) needs { std.test.Asserts } {
+    let text = written(c, form)
+    if parse(text) != .Some(c) { std.test.fail_msg("${written(c, "hex")} is written $text") }
+    assert parse(text) == .Some(c)
+}

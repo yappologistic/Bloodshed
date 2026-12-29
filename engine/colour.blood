@@ -1,0 +1,152 @@
+/// Colours: reading them however they are written, and writing them every way at once.
+///
+/// A colour is packed as gamma-encoded sRGB `0xRRGGBBAA`.
+namespace bloodshed.colour
+
+@derive(std.Json)
+pub struct Format {
+    pub label: str
+    pub value: str
+}
+
+/// Hex first: it is what the others are checked against.
+priv const FORMS: [(str, str); 5] = [("hex", "Hex"), ("rgb", "RGB"), ("hsl", "HSL"), ("hsv", "HSV"), ("oklch", "OKLCH")]
+priv const WHITE: u32 = 0xffffffff
+
+/// Red, green, blue and alpha from 0 to 1.
+priv fn channels(rgba: u32) -> [f64; 4] {
+    let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { out[i] = ((rgba >> (24 - 8 * i.to_u32())) & 255).to_f64() / 255.0 }
+    out
+}
+
+/// Reads `#f80`, `#ff880080`, `rgb(255 136 0)`, `hsl(32 100% 50%)`, `hsv(32 100% 100%)`,
+/// `oklch(0.75 0.18 57)` or a CSS colour name.
+pub fn parse(text: str) -> Option<u32> {
+    let s = std.text.ascii_lower_str(text).trim()
+    if s.len() < 3 || s.len() > 64 { return .None }
+    if s.starts_with("#") { return color.parse_hex(s) }
+    let .Ok(call) = try s.split_once("(") else { return color.lookup_named(s) }
+    let name = std.text.trim_matches(call.before, "a")
+    if name == "oklch" { return color.parse_oklch(s) }
+    // The old form has commas, the new one spaces and a slash.
+    let .Ok(inside) = try call.after.strip_suffix(")") else { return .None }
+    let words = std.text.split_whitespace(inside.replace(",", " ").replace("/", " "))
+    if words.len() != 3 && words.len() != 4 { return .None }
+    let round = name != "rgb"
+    if round && name != "hsl" && name != "hsv" { return .None }
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    for i in 0..words.len() {
+        let hue = round && i == 0
+        let percent = words[i].ends_with("%")
+        let .Ok(x) = try std.num.parse_f64(std.text.trim_matches(words[i], if hue { "deg" } else { "%" })) else { return .None }
+        v[i] = if hue { std.f64.rem_euclid(x, 360.0) / 60.0 } else if percent || i < 3 && round { x / 100.0 } else if i < 3 { x / 255.0 } else { x }
+        if !(v[i] >= 0.0 && (hue || v[i] <= 1.0)) { return .None }
+    }
+    let chroma = if name == "hsl" { (1.0 - (2.0 * v[2] - 1.0).abs()) * v[1] } else { v[1] * v[2] }
+    let top = if name == "hsl" { v[2] + chroma / 2.0 } else { v[2] }
+    let out: u32 = 0
+    for i in 0..4u64 {
+        let k = std.f64.rem_euclid(5.0 - 2.0 * i.to_f64() + v[0], 6.0)
+        let x = if round && i < 3 { top - chroma * std.f64.clamp(std.f64.min(k, 4.0 - k), 0.0, 1.0) } else { v[i] }
+        out = out << 8 | std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 255.0).to_u32()
+    }
+    .Some(out)
+}
+
+priv fn number(x: f64, places: u8) -> str {
+    let out: str = ""
+    std.text.push_f64_trimmed(mut out, x, places)
+    out
+}
+priv fn percent(x: f64, places: u8) -> str { "${number(x * 100.0, places)}%" }
+
+priv fn oklch(c: [f64; 4], places: u8) -> str {
+    let r = color.Transfer.Srgb.decode(c[0])
+    let g = color.Transfer.Srgb.decode(c[1])
+    let b = color.Transfer.Srgb.decode(c[2])
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    let y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    let chroma = std.f64.hypot(x, y)
+    let light = number(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, places + 3)
+    // A grey has no hue, only the rounding of one.
+    if chroma < 0.0005 { "oklch($light 0 0" } else { "oklch($light ${number(chroma, places + 3)} ${number(std.f64.rem_euclid(std.f64.atan2(y, x) * 180.0 / std.f64.PI, 360.0), places + 1)}" }
+}
+
+/// `rgba` in one of [[FORMS]], with as few decimals as still read back to the very same colour.
+pub fn written(rgba: u32, form: str) -> str {
+    let c = channels(rgba)
+    let solid = rgba & 255 == 255
+    if form == "hex" {
+        return if solid { "#${std.text.fmt_hex_u64_upper((rgba >> 8).to_u64(), 6)}" } else { "#${std.text.fmt_hex_u64_upper(rgba.to_u64(), 8)}" }
+    }
+    let top = std.f64.max(c[0], std.f64.max(c[1], c[2]))
+    let gap = top - std.f64.min(c[0], std.f64.min(c[1], c[2]))
+    let turn = if gap == 0.0 { 0.0 } else if top == c[0] { std.f64.rem_euclid((c[1] - c[2]) / gap, 6.0) } else if top == c[1] { (c[2] - c[0]) / gap + 2.0 } else { (c[0] - c[1]) / gap + 4.0 }
+    let light = top - gap / 2.0
+    for places in 1..6u8 {
+        let hue = number(turn * 60.0, places)
+        let out = match form {
+            "rgb" => "rgb(${rgba >> 24} ${(rgba >> 16) & 255} ${(rgba >> 8) & 255}",
+            "hsl" => "hsl($hue ${percent(if gap == 0.0 { 0.0 } else { gap / (1.0 - (2.0 * light - 1.0).abs()) }, places)} ${percent(light, places)}",
+            "hsv" => "hsv($hue ${percent(if gap == 0.0 { 0.0 } else { gap / top }, places)} ${percent(top, places)}",
+            _ => oklch(c, places),
+        }
+        out.push(if solid { ")" } else { " / ${percent(c[3], 1)})" })
+        if places == 5 || parse(out) == .Some(rgba) { return out }
+    }
+    ""
+}
+
+/// The WCAG contrast ratio, from 1 to 21, rounded down so that 4.499 never claims to be 4.5.
+/// Transparency is ignored.
+pub fn contrast(a: u32, b: u32) -> f64 {
+    std.f64.floor(color.contrast_ratio(color.from_rgba_u32(a).rgb(), color.from_rgba_u32(b).rgb()) * 100.0) / 100.0
+}
+
+/// `4.54:1, AA`, with the highest level that ordinary text meets.
+pub fn contrast_text(a: u32, b: u32) -> str {
+    let ratio = contrast(a, b)
+    "${number(ratio, 2)}:1, ${if ratio >= 7.0 { "AAA" } else if ratio >= 4.5 { "AA" } else if ratio >= 3.0 { "large text only" } else { "too low for text" }}"
+}
+
+/// Every form of one colour.
+pub fn formats(rgba: u32) -> Vec<Format> {
+    let out: Vec<Format> = []
+    for (form, label) in FORMS { out.push(Format { label: label.clone(), value: written(rgba, form) }) }
+    out.push(Format { label: "On white", value: contrast_text(rgba, WHITE) })
+    out.push(Format { label: "On black", value: contrast_text(rgba, 255) })
+    out
+}
+
+/// `#f80`, `#f80 to hsl`, `teal in hex`, `#fff on #767676`, `contrast white navy`. A bare word is not
+/// enough, because many of them name more than a colour.
+pub fn answer(q: str) -> Option<bloodshed.tools.Answer> {
+    if q.len() < 4 || q.len() > 90 { return .None }
+    let s = std.text.ascii_lower_str(q).trim()
+    let asked = s.starts_with("contrast ")
+    if asked { s = bloodshed.tools.part(s, 9, s.len()) }
+    let explicit = s.starts_with("#") || s.ends_with(")")
+    if explicit && !asked && parse(s) is .Some(c) {
+        let title = written(c, if s.starts_with("#") { "rgb" } else { "hex" })
+        return .Some(bloodshed.tools.Answer.of(title, "${written(c, if s.starts_with("hsl") { "rgb" } else { "hsl" })}  ·  ${written(c, "oklch")}  ·  on white ${contrast_text(c, WHITE)}"))
+    }
+    for link in [" on ", " and ", " vs ", " "] {
+        let .Ok(pair) = try s.split_once(link) else { continue }
+        if (asked || explicit && link == " on ") && parse(pair.before) is .Some(a) && parse(pair.after) is .Some(b) {
+            return .Some(bloodshed.tools.Answer { title: contrast_text(a, b), subtitle: "Contrast of ${written(a, "hex")} on ${written(b, "hex")}", copy: number(contrast(a, b), 2) })
+        }
+    }
+    for link in [" to ", " in ", " as "] {
+        let .Ok(pair) = try s.rsplit_once(link) else { continue }
+        for (form, _label) in FORMS {
+            if form == pair.after && !asked && parse(pair.before) is .Some(c) {
+                return .Some(bloodshed.tools.Answer.of(written(c, form), pair.before))
+            }
+        }
+    }
+    .None
+}

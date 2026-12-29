@@ -1,0 +1,105 @@
+/// The hosts file as rows that can be switched on and off, and back to text.
+namespace bloodshed.hosts
+
+@derive(std.Json, Eq, Hash)
+pub struct Row {
+    /// An entry that is commented out is off.
+    pub on: bool = false
+    pub ip: str = ""
+    pub names: str = ""
+    pub comment: str = ""
+    /// A line that is not an entry, as it stands.
+    @std.Json(omit_empty)
+    pub raw: Option<str> = .None
+}
+
+/// An address with an optional interface, as in `fe80::1%lo0`.
+priv fn is_ip(s: str) -> bool {
+    let parts = std.text.splitn(s, "%", 2)
+    let zone = parts.len() == 2
+    if zone && !(s.contains(":") && !parts[1].is_empty() && std.text.skip_bytes(parts[1], 0, { b => std.text.is_ascii_alnum(b) }) == parts[1].len()) {
+        return false
+    }
+    (try std.sys.IpAddr.parse(parts[0])) is .Ok(_)
+}
+
+/// Letters, digits, hyphens and dots; underscores too, which development set-ups use.
+priv fn is_name(s: str) -> bool {
+    for label in s.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") || std.text.skip_bytes(label, 0, { b => std.text.is_ascii_alnum(b) || b == '-' || b == '_' }) < label.len() {
+            return false
+        }
+    }
+    s.len() <= 253
+}
+
+/// What one line says, without its ending.
+priv fn row_of(line: str) -> Row {
+    let on = !line.trim().starts_with("#")
+    let text = if on { line.trim() } else { line.trim()[1..].trim() }
+    let cut = std.text.find(text, "#") ?? text.len()
+    let words = std.text.split_whitespace(text[0..cut])
+    let entry = words.len() >= 2 && is_ip(words[0])
+    // `# 10.0.0.1 is the printer, ask Sam` is prose that begins with an address, and so is a long line.
+    if !on { for i in 1..words.len() { entry = entry && is_name(words[i]) && std.text.split_whitespace(text).len() <= 12 } }
+    if !entry { return Row { raw: .Some(line.clone()) } }
+    let ip = words.remove(0) ?? ""
+    Row { on, ip, names: std.text.join(words, " "), comment: text[std.num.min(cut + 1, text.len())..text.len()].trim() }
+}
+
+/// The lines of a file with their endings, and what each says.
+priv fn lines(text: str) -> Vec<(str, Row)> {
+    let out: Vec<(str, Row)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.text.find_from(text, "\n", at) ?? text.len()
+        let next = std.num.min(end + 1, text.len())
+        if end > at && text.byte(end - 1) == '\r' { end -= 1 }
+        out.push((bloodshed.tools.part(text, at, next), row_of(bloodshed.tools.part(text, at, end))))
+        at = next
+    }
+    out
+}
+
+pub fn parse(text: str) -> Vec<Row> { lines(text).map { l => l.1.clone() } }
+
+/// The file for `rows`, which were read from `was`. A line nobody changed comes back byte for byte,
+/// whatever is in it. A changed or new one that would break the file, or smuggle in a second line,
+/// is refused.
+pub fn write(rows: Vec<Row>, was: str) -> str fails { bloodshed.settings.Invalid } {
+    let old = lines(was)
+    let says: Map<Row, u64> = Map.new()
+    for i in 0..old.len() { says.insert(old[i].1.clone(), i) }
+    let ending = if was.contains("\r\n") { "\r\n" } else { "\n" }
+    let out: str = ""
+    let changed = false
+    for k in 0..rows.len() {
+        if !out.is_empty() && !out.ends_with("\n") { out.push(ending) }
+        // Several lines can say the same in different ways, so count from the start up to the first
+        // change and from the end after it.
+        changed = changed || k >= old.len() || old[k].1 != rows[k]
+        let i = if changed { std.u64.saturating_sub(k + old.len(), rows.len()) } else { k }
+        if i >= old.len() || old[i].1 != rows[k] { i = says.lookup(rows[k]) ?? old.len() }
+        if i < old.len() {
+            out.push(old[i].0)
+        } else {
+            out.push(line_for(rows[k])?)
+            out.push(ending)
+        }
+    }
+    out
+}
+
+priv fn line_for(r: Row) -> str fails { bloodshed.settings.Invalid } {
+    if "${r.raw ?? ""}${r.comment}".contains("\n") || "${r.raw ?? ""}${r.comment}".contains("\r") {
+        fail bloodshed.settings.Invalid { message: "A line cannot hold a line break" }
+    }
+    if r.raw is .Some(line) { return line.clone() }
+    let ip = r.ip.trim()
+    if !is_ip(ip) { fail bloodshed.settings.Invalid { message: if ip.is_empty() { "Every entry needs an address" } else { "$ip is not an address" } } }
+    let names = std.text.split_whitespace(r.names)
+    if names.is_empty() { fail bloodshed.settings.Invalid { message: "$ip needs a name" } }
+    for n in names { if !is_name(n) { fail bloodshed.settings.Invalid { message: "$n is not a name a computer can have" } } }
+    let comment = r.comment.trim()
+    "${if r.on { "" } else { "# " }}$ip\t${std.text.join(names, " ")}${if comment.is_empty() { "" } else { " # $comment" }}"
+}

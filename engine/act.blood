@@ -1,0 +1,156 @@
+/// Turning a choice into work for the shell, and remembering it.
+namespace bloodshed.act
+
+/// What the shell sends back to say yes to a question.
+const YES: str = "yes"
+
+/// Runs action `action` of the row `id`. Rows from the last few answers can be acted on, and
+/// commands, apps, windows, processes and scripts always can.
+pub fn act(mut held: bloodshed.state.Held, id: u64, action: u16, arg: str, now_ms: u64) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs, std.sys.Random } {
+    let .Some(found) = resolve(held, id) else {
+        return [bloodshed.wire.Effect.toast("That is no longer here", "Search for it again.")]
+    }
+    let kind = found.kind
+    let key = found.key
+    if action == bloodshed.root.ACT_FORGET {
+        held.desk.usage.forget(bloodshed.wire.row_id(kind, bloodshed.root.stem(key)))
+        held.desk.placed_for = 0
+        // Forgotten has to mean gone from the disk as well.
+        return try {
+            held.desk.usage.keep(bloodshed.state.picks_path(held))?
+            []
+        } catch { std.sys.IoError { .. } => [bloodshed.wire.Effect.toast("That could not be forgotten for good", "The disk refused the change.")] }
+    }
+    let effects = if kind >= bloodshed.wire.KIND_CLIP && kind <= bloodshed.wire.KIND_EMOJI && kind != bloodshed.wire.KIND_COMMAND {
+        bloodshed.tools.act(mut held.desk.tools, key, kind, action, arg, now_ms)
+    } else if kind == bloodshed.wire.KIND_COMMAND { command(mut held, key, arg, now_ms) }
+    else { plain(held, id, kind, key, action, arg) }
+    if worth_learning(kind, key) && !asks(effects) {
+        let name = bloodshed.root.stem(key)
+        held.desk.usage.learn(kind, name, found.typed, now_ms)
+        try { bloodshed.usage.append(bloodshed.state.picks_path(held), kind, name, found.typed, now_ms)? }
+        catch { std.sys.IoError { .. } => { held.desk.trouble("What you open cannot be remembered: the disk refused to save it.") } }
+        if kind == bloodshed.wire.KIND_FILE { held.desk.placed_for = 0 }
+    }
+    for p in held.desk.tools.problems { effects.push(bloodshed.wire.Effect.toast("Something needs a look", p)) }
+    held.desk.tools.problems = []
+    effects
+}
+
+priv fn asks(effects: Vec<bloodshed.wire.Effect>) -> bool {
+    for e in effects { if e.kind == 16 { return true } }
+    effects.is_empty()
+}
+
+/// Things that will be there tomorrow. Windows, processes and answers come and go. Leaving is not
+/// a habit to put first.
+priv fn worth_learning(kind: u8, key: str) -> bool {
+    if kind == bloodshed.wire.KIND_COMMAND { return key != "quit" }
+    kind == bloodshed.wire.KIND_APP || kind == bloodshed.wire.KIND_FILE || kind == bloodshed.wire.KIND_SCRIPT
+        || kind == bloodshed.wire.KIND_SNIPPET || kind == bloodshed.wire.KIND_QUICKLINK
+}
+
+priv struct Target {
+    kind: u8
+    key: str
+    typed: Vec<u8> = []
+}
+
+priv fn resolve(held: bloodshed.state.Held, id: u64) -> Option<Target> {
+    let i = held.desk.shown.len()
+    while i > 0 {
+        i -= 1
+        let b = held.desk.shown[i]
+        for r in b.rows { if r.id == id { return .Some(Target { kind: r.kind, key: r.key.clone(), typed: b.typed.clone() }) } }
+    }
+    // A hotkey runs a command nobody searched for.
+    std.sync.Shared.with(held.lists) { l =>
+        for t in l.of { if t.find(id) is .Some(i) { return .Some(Target { kind: t.kind, key: t.items[i].rec.key.clone() }) } }
+        .None
+    }
+}
+
+priv fn title_of(held: bloodshed.state.Held, id: u64) -> str {
+    std.sync.Shared.with(held.lists) { l =>
+        let t = l.of[bloodshed.wire.KIND_PROCESS.to_u64()]
+        if t.find(id) is .Some(i) { t.items[i].rec.title.clone() } else { "it" }
+    }
+}
+
+priv fn plain(held: bloodshed.state.Held, id: u64, kind: u8, key: str, action: u16, arg: str) -> Vec<bloodshed.wire.Effect> {
+    if kind == bloodshed.wire.KIND_ANSWER {
+        if key.starts_with("\u{1f}") { return [] }
+        return [if action == bloodshed.root.ACT_PASTE { bloodshed.wire.Effect.paste_text(key) } else { bloodshed.wire.Effect.copy_text(key) }]
+    }
+    if kind == bloodshed.wire.KIND_FALLBACK { return elsewhere(key) }
+    if kind == bloodshed.wire.KIND_PROCESS {
+        if action == bloodshed.root.ACT_COPY_NAME { return [bloodshed.wire.Effect.copy_text(key)] }
+        let number: Option<i64> = try std.text.parse_i64(key)
+        let .Some(pid) = number else { return [bloodshed.wire.Effect.toast("That process has no number", "")] }
+        let force = action == bloodshed.root.ACT_FORCE
+        if arg != YES {
+            let name = title_of(held, id)
+            return [bloodshed.wire.Effect.confirm(if force { "Force ${name} to stop? Anything unsaved in it is lost." } else { "Stop ${name}?" }, YES)]
+        }
+        return [bloodshed.wire.Effect.kill_process(pid, force)]
+    }
+    if action == bloodshed.root.ACT_REVEAL { return [bloodshed.wire.Effect.reveal(key)] }
+    if action == bloodshed.root.ACT_COPY_PATH { return [bloodshed.wire.Effect.copy_text(key)] }
+    if action == bloodshed.root.ACT_COPY_NAME { return [bloodshed.wire.Effect.copy_text(bloodshed.files.split(key).1)] }
+    if kind == bloodshed.wire.KIND_APP { return [bloodshed.wire.Effect.launch_app(key)] }
+    if kind == bloodshed.wire.KIND_WINDOW { return [bloodshed.wire.Effect.focus_window(key)] }
+    if kind == bloodshed.wire.KIND_SCRIPT { return [bloodshed.wire.Effect.run_script(key, arg)] }
+    [bloodshed.wire.Effect.open_path(key)]
+}
+
+/// The rows shown when nothing matched. Their key is `what:text`.
+priv fn elsewhere(key: str) -> Vec<bloodshed.wire.Effect> {
+    if key.starts_with("url:") { return [bloodshed.wire.Effect.open_url(stem_after(key))] }
+    if key.starts_with("web:") {
+        let url = "https://duckduckgo.com/?q="
+        std.enc.push_percent(mut url, stem_after(key), .Component)
+        return [bloodshed.wire.Effect.open_url(url)]
+    }
+    [bloodshed.wire.Effect.push_view("qr", stem_after(key))]
+}
+
+priv fn stem_after(key: str) -> str {
+    for i in 0..key.len() { if key.byte(i) == ':' { return key[i + 1..].clone() } }
+    key.clone()
+}
+
+priv fn command(mut held: bloodshed.state.Held, key: str, arg: str, now_ms: u64) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs, std.sys.Random } {
+    for c in bloodshed.commands.all(held.desk.zones) {
+        if c.key != key { continue }
+        return match c.does {
+            .View => [bloodshed.wire.Effect.push_view(c.what, c.arg)],
+            .System => [bloodshed.wire.Effect.system(c.what)],
+            .Ask => if arg == YES { [bloodshed.wire.Effect.system(c.what)] } else { [bloodshed.wire.Effect.confirm(bloodshed.commands.question(key), YES)] },
+            .Skin => wear(mut held, c.what),
+            .Snap => [snap(held, c.what, arg)],
+            .ClearClips => if arg != YES { [bloodshed.wire.Effect.confirm(bloodshed.commands.question(key), YES)] } else {
+                let reply = bloodshed.tools.call(mut held.desk.tools, "clip.clear", "{}", now_ms) ?? ""
+                if reply.starts_with("{\"ok\"") { [bloodshed.wire.Effect.toast("Clipboard history cleared", "")] }
+                else { [bloodshed.wire.Effect.toast("The clipboard history was not cleared", "")] }
+            },
+        }
+    }
+    [bloodshed.wire.Effect.toast("There is no such command", key)]
+}
+
+priv fn wear(mut held: bloodshed.state.Held, skin: str) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs } {
+    let next = held.desk.tools.settings.clone()
+    next.skin = skin.clone()
+    try { held.desk.tools.keep_settings(next)? } catch { bloodshed.store.Failed { message } => return [bloodshed.wire.Effect.toast("The skin was not changed", message)] }
+    [bloodshed.wire.Effect.settings_changed()]
+}
+
+/// `arg` is the work area of the active window's screen.
+priv fn snap(held: bloodshed.state.Held, place: str, arg: str) -> bloodshed.wire.Effect {
+    let work = try std.json.decode<bloodshed.layout.Rect>(arg)
+    let .Ok(area) = work else { return bloodshed.wire.Effect.toast("No window to move", "Focus a window first, then run this again.") }
+    let .Some(r) = bloodshed.layout.rect(place, area, 0, .None, held.desk.tools.settings.zones) else {
+        return bloodshed.wire.Effect.toast("That place for windows does not exist", "")
+    }
+    bloodshed.wire.Effect.move_window("", r.x, r.y, r.w, r.h)
+}

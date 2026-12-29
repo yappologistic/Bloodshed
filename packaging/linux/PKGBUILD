@@ -1,0 +1,27 @@
+# Maintainer: yappologistic <noreply@github.com>
+# Installs the released build. The checksums are filled in from SHA256SUMS when a release is made.
+# shellcheck shell=bash disable=SC2034,SC2154
+pkgname=bloodshed
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='A launcher and desktop toolkit'
+arch=(x86_64 aarch64)
+url=https://github.com/yappologistic/Bloodshed
+license=(GPL-3.0-only)
+# The app opens all but the first two at run time, so namcap cannot see them.
+depends=('glibc>=2.34' libgcc libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig hicolor-icon-theme)
+optdepends=('vulkan-driver: draw with the graphics card'
+            'vulkan-swrast: draw without one'
+            'xdg-desktop-portal: windows for choosing files, and on Wayland global keys and screen capture'
+            'xdg-desktop-portal-impl: draws those windows; every large desktop brings its own'
+            'noto-fonts-emoji: coloured emoji')
+backup=(etc/xdg/autostart/io.github.yappologistic.Bloodshed.desktop)
+options=(!strip !debug)
+source_x86_64=("$url/releases/download/v$pkgver/bloodshed-$pkgver-linux-x86_64.pkg.tar.zst")
+source_aarch64=("$url/releases/download/v$pkgver/bloodshed-$pkgver-linux-arm64.pkg.tar.zst")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_ARM64@')
+
+package() {
+  cp -a "$srcdir/usr" "$srcdir/etc" "$pkgdir/"
+}

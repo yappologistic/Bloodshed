@@ -1,0 +1,102 @@
+namespace bloodshed.hosts
+
+priv const SAMPLE: str = "##\n# Host Database\n#\n127.0.0.1\tlocalhost\n255.255.255.255 broadcasthost\n::1   localhost ip6-localhost # loop\nfe80::1%lo0 localhost\n\n# 10.0.0.5 dev.test api.dev.test # paused\n# 10.0.0.1 is the printer, ask Sam\n#0.0.0.0 ads.test\n"
+
+test "entries are told from prose, on from off" {
+    let rows = parse(SAMPLE)
+    assert rows.len() == 11
+    assert rows[0].raw == .Some("##") && rows[1].raw == .Some("# Host Database") && rows[7].raw == .Some("") && rows[9].raw is .Some(_)
+    assert rows[3].on && rows[3].ip == "127.0.0.1" && rows[3].names == "localhost" && rows[3].raw is .None
+    assert rows[5].names == "localhost ip6-localhost" && rows[5].comment == "loop" && rows[6].ip == "fe80::1%lo0"
+    assert !rows[8].on && rows[8].names == "dev.test api.dev.test" && rows[8].comment == "paused" && !rows[10].on && rows[10].ip == "0.0.0.0"
+}
+
+test "without the file it came from, writing keeps every line and settles after once" {
+    let once = write(parse(SAMPLE), "")?
+    assert once.contains("# Host Database\n#\n127.0.0.1\tlocalhost\n") && once.contains("# 10.0.0.1 is the printer, ask Sam\n") && once.contains("# 10.0.0.5\tdev.test api.dev.test # paused\n")
+    assert write(parse(once), "")? == once
+    assert parse("127.0.0.1 a\r\n# x\r\n").len() == 2 && parse("127.0.0.1 a\r\n")[0].names == "a"
+}
+
+test "rows that would break the file are refused" {
+    for (ip, names, comment) in [("", "a", ""), ("1.2.3", "a", ""), ("1.2.3.256", "a", ""), ("1.2.3.4", "", ""), ("1.2.3.4", "a b!", ""), ("1.2.3.4", "-a", ""), ("1.2.3.4", "a..b", ""), ("1.2.3.4", "a", "x\n6.6.6.6 bank.test"), ("1.2.3.4\n5.5.5.5", "a", "")] { assert (try write([Row { on: true, ip: ip.clone(), names: names.clone(), comment: comment.clone() }], "")) is .Err(_) }
+    assert (try write([Row { raw: .Some("# a\n1.1.1.1 b") }], "")) is .Err(_)
+    assert write([Row { on: true, ip: "1.2.3.4", names: " a_b  c ", comment: " why " }], "")? == "1.2.3.4\ta_b c # why\n"
+}
+
+/// Every file of up to five of these pieces.
+@derive(Copy)
+pub struct Files {}
+
+priv const PIECES: [str; 7] = ["#", " ", "\n", "\r\n", "1.1.1.1", "a", "b!"]
+
+@derive(Copy, Eq, Hash)
+pub struct File { pieces: [u8; 5], len: u8 }
+
+priv fn text_of(f: File) -> str {
+    let out: str = ""
+    for i in 0..f.len.to_u64() { out.push(PIECES[f.pieces[i].to_u64()]) }
+    out
+}
+
+/// The lines of `text` with their endings, except that line `k` becomes `with`.
+priv fn swapped(text: str, k: u64, with: str) -> str {
+    let parts = std.text.split(text, "\n")
+    let out: str = ""
+    for i in 0..parts.len() {
+        if i == k { out.push(with) } else if i + 1 < parts.len() { out.push("${parts[i]}\n") } else { out.push(parts[i]) }
+    }
+    out
+}
+
+/// What is wrong with how a file is rewritten, or nothing.
+priv fn flaw(text: str) -> str fails { bloodshed.settings.Invalid } {
+    let rows = parse(text)
+    if write(rows, text)? != text { return "an untouched file changed" }
+    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let grown = "$text${if text.ends_with("\n") { "" } else { ending }}9.9.9.9\tz$ending"
+    for k in 0..rows.len() {
+        let edited = rows.clone()
+        edited[k] = Row { on: true, ip: "9.9.9.9", names: "z" }
+        if write(edited, text)? != swapped(text, k, "9.9.9.9\tz$ending") { return "an edit reached another line" }
+        let added = rows.clone()
+        added.push(edited[k].clone())
+        if write(added, text)? != grown { return "a new line reached another" }
+        // Of two that say the same, nobody can tell which went.
+        let _gone = edited.remove(k) ?? rows[k].clone()
+        if !edited.contains(rows[k]) && write(edited, text)? != swapped(text, k, "") { return "a deletion reached another line: ${std.text.fmt_quoted(text)} without $k became ${std.text.fmt_quoted(write(edited, text)?)}" }
+    }
+    ""
+}
+
+impl verify.Model<File, u8> for Files {
+    fn init(_m: Files, mut out: Vec<File>) { out.push(File { pieces: [0, 0, 0, 0, 0], len: 0 }) }
+    fn actions(_m: Files, f: File, mut out: Vec<u8>) { if f.len < 5 { for p in 0..7u8 { out.push(p) } } }
+    fn step(_m: Files, f: File, p: u8) -> Option<File> {
+        let next = f
+        next.pieces[f.len.to_u64()] = p
+        next.len += 1
+        .Some(next)
+    }
+    fn check(_m: Files, f: File, mut broken: Vec<verify.FailureId>) {
+        let why = try { flaw(text_of(f))? } catch { bloodshed.settings.Invalid { message } => "refused: $message" }
+        if !why.is_empty() { broken.push(verify.FailureId.invariant("hosts", .Custom(why))) }
+    }
+}
+
+impl verify.Named<u8> for Files {
+    fn action_name(_m: Files, p: u8) -> str { std.text.fmt_quoted(PIECES[p.to_u64()]) }
+}
+
+test "an edit of the hosts file changes no other line" {
+    let space = verify.spec<Files, File, u8>(Files {}).explore(verify.ExploreOptions { name: "hosts files" })
+    assert space.is_exhausted() && space.states_len() == 19608
+}
+
+/// The same with longer files and everything a line can hold.
+test "any file comes back as it was" (seed: u64, mut t: std.Tape) {
+    let pieces = ["#", " ", "\t", "\n", "\r", "127.0.0.1", "::1", "a.test", "é", "%", "1.2", "word", "\n10.0.0.1 b", "\n# 10.0.0.1\tb c"]
+    let s: str = ""
+    for _i in 0..t.pick(40) { s.push(pieces[t.pick(pieces.len())]) }
+    assert flaw(s)? == ""
+}

@@ -1,0 +1,129 @@
+namespace bloodshed.layout
+
+priv fn holds(a: Rect, b: Rect) -> bool { b.x >= a.x && b.y >= a.y && b.right() <= a.right() && b.bottom() <= a.bottom() }
+
+priv const HD: Rect = Rect { x: 0, y: 25, w: 1920, h: 1055 }
+/// A tall display to the left of and above the main one.
+priv const TALL: Rect = Rect { x: -1440, y: -300, w: 1440, h: 2560 }
+
+priv fn at(name: str, work: Rect, gap: i64) -> Rect { rect(name, work, gap, .None, []) ?? Rect { x: 0, y: 0, w: 0, h: 0 } }
+
+test "the usual places" {
+    assert at("left-half", HD, 0) == Rect { x: 0, y: 25, w: 960, h: 1055 }
+    assert at("right-third", HD, 0) == Rect { x: 1280, y: 25, w: 640, h: 1055 }
+    assert at("bottom-right", HD, 0) == Rect { x: 960, y: 553, w: 960, h: 527 }
+    assert at("left-half", TALL, 0) == Rect { x: -1440, y: -300, w: 720, h: 2560 }
+    assert at("maximize", TALL, 0) == TALL
+    assert at("almost-maximize", HD, 0) == Rect { x: 96, y: 77, w: 1728, h: 950 }
+    assert rect("center", HD, 0, .Some(Rect { x: 5, y: 5, w: 400, h: 300 }), []) == .Some(Rect { x: 760, y: 402, w: 400, h: 300 })
+    assert rect("center", HD, 0, .Some(Rect { x: 5, y: 5, w: 4000, h: 300 }), []) == .Some(Rect { x: 0, y: 402, w: 1920, h: 300 })
+    assert rect("nowhere", HD, 0, .None, []) is .None
+    assert rect("left-half", Rect { x: 0, y: 0, w: 0, h: 5 }, 0, .None, []) is .None
+}
+
+test "every name the snap commands use is known" {
+    for name in ["left-half", "right-half", "top-half", "bottom-half", "left-third", "center-third", "right-third", "left-two-thirds", "right-two-thirds", "top-left", "top-right", "bottom-left", "bottom-right", "center", "maximize", "almost-maximize"] { assert rect(name, HD, 0, .None, []) is .Some(_) }
+}
+
+test "gaps are the same between tiles as at the edge" {
+    let l = at("left-half", HD, 11)
+    let r = at("right-half", HD, 11)
+    assert l.x == 11 && r.x - l.right() == 11 && r.right() == 1909 && l.y == 36 && l.bottom() == 1069
+    // No room for a gap: the tile wins.
+    assert at("left-third", Rect { x: 0, y: 0, w: 30, h: 30 }, 50) == Rect { x: 0, y: 0, w: 10, h: 30 }
+}
+
+test "a person's own zones" {
+    let zones: Vec<bloodshed.settings.Zone> = [bloodshed.settings.Zone { name: "Reading", x: 250, y: 0, w: 500, h: 1000 }]
+    assert rect("zone:Reading", HD, 0, .None, zones) == .Some(Rect { x: 480, y: 25, w: 960, h: 1055 })
+    assert rect("zone:Other", HD, 0, .None, zones) is .None
+}
+
+test "asking again walks the cycle and comes back" {
+    let window = Rect { x: 300, y: 300, w: 500, h: 500 }
+    let seen: str = ""
+    for _i in 0..4u64 {
+        let step = repeated("left-half", HD, 8, window)
+        seen.push("$step ")
+        // Terminals round to whole characters.
+        let r = at(step, HD, 8)
+        window = Rect { x: r.x, y: r.y, w: r.w - 7, h: r.h - 13 }
+    }
+    assert seen == "left-half left-two-thirds left-third left-half "
+    assert repeated("maximize", HD, 0, HD) == "maximize"
+}
+
+test "the next display keeps the corner and the share" {
+    let displays: Vec<Rect> = [HD, TALL]
+    let corner = Rect { x: 960, y: 553, w: 960, h: 527 }
+    assert to_display(corner, displays, 1) == .Some(Rect { x: -720, y: 981, w: 720, h: 1279 })
+    assert to_display(HD, displays, 1) == .Some(TALL) && to_display(TALL, displays, -1) == .Some(HD)
+    // One display: the window stays.
+    assert to_display(corner, [HD], 1) == .Some(corner)
+    assert to_display(corner, [], 1) is .None
+}
+
+test "restoring after a display has gone brings the window into view" {
+    let far = Rect { x: -1200, y: 0, w: 800, h: 600 }
+    assert restored(far, [HD, TALL]) == .Some(far)
+    assert restored(far, [HD]) == .Some(Rect { x: 0, y: 25, w: 800, h: 600 })
+    let across = Rect { x: -100, y: 100, w: 300, h: 300 }
+    assert restored(across, [HD, TALL]) == .Some(across)
+}
+
+priv fn some_rect(mut t: std.Tape) -> Rect { Rect { x: t.pick(12000).to_i64() - 6000, y: t.pick(12000).to_i64() - 6000, w: 1 + t.pick(8000).to_i64(), h: 1 + t.pick(8000).to_i64() } }
+
+test "every place lies inside its work area" (seed: u64, mut t: std.Tape) {
+    let work = some_rect(mut t)
+    let gap = t.pick(60).to_i64() - 5
+    let window = some_rect(mut t)
+    for tile in TILES { assert holds(work, at(tile.name, work, gap)) && at(tile.name, work, gap).sound() }
+    let centre = rect("center", work, gap, .Some(window), []) ?? fail NotFound {}
+    assert holds(work, centre) && centre.sound()
+    let x = t.pick(951).to_i64()
+    let y = t.pick(951).to_i64()
+    let zone = bloodshed.settings.Zone { name: "z", x, y, w: 50 + t.pick((951 - x).to_u64()).to_i64(), h: 50 + t.pick((951 - y).to_u64()).to_i64() }
+    let own = rect("zone:z", work, gap, .None, [zone]) ?? fail NotFound {}
+    assert holds(work, own) && own.sound()
+}
+
+test "tiles of a row meet exactly and cover the whole area" (seed: u64, mut t: std.Tape) {
+    let origin = some_rect(mut t)
+    let work = Rect { x: origin.x, y: origin.y, w: 12 + t.pick(8000).to_i64(), h: 12 + t.pick(8000).to_i64() }
+    for row in [["left-half", "right-half", "right-half"], ["left-third", "center-third", "right-third"], ["left-third", "right-two-thirds", "right-two-thirds"], ["left-two-thirds", "right-third", "right-third"], ["top-left-sixth", "top-center-sixth", "top-right-sixth"]] {
+        assert at(row[0], work, 0).x == work.x && at(row[2], work, 0).right() == work.right()
+        assert at(row[0], work, 0).right() == at(row[1], work, 0).x
+        if row[1] != row[2] { assert at(row[1], work, 0).right() == at(row[2], work, 0).x }
+    }
+    assert at("top-left", work, 0).bottom() == at("bottom-left", work, 0).y && at("middle-third", work, 0).bottom() == at("bottom-third", work, 0).y
+}
+
+test "a window moved between displays always lands inside one" (seed: u64, mut t: std.Tape) {
+    let displays: Vec<Rect> = []
+    for _i in 0..1 + t.pick(4) { displays.push(some_rect(mut t)) }
+    let window = some_rect(mut t)
+    for step in [1i64, -1, 5, -9] {
+        let moved = to_display(window, displays, step) ?? fail NotFound {}
+        let held = false
+        for d in displays { held = held || holds(d, moved) }
+        assert held && moved.sound()
+    }
+    let back = restored(window, displays) ?? fail NotFound {}
+    let i = display_of(back, displays) ?? fail NotFound {}
+    assert back == window || holds(displays[i], back)
+}
+
+test "no numbers a system might report are too odd" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let odd = [0i64, 1, -1, 1000, 2_147_483_647, -2_147_483_648, std.i64.MAX, std.i64.MIN]
+    let window = Rect { x: odd[t.pick(8)], y: odd[t.pick(8)], w: odd[t.pick(8)], h: odd[t.pick(8)] }
+    let display = Rect { x: odd[t.pick(8)], y: odd[t.pick(8)], w: odd[t.pick(8)], h: odd[t.pick(8)] }
+    let main = Rect { x: 0, y: 0, w: 100, h: 100 }
+    let step = odd[t.pick(8)]
+    let gap = odd[t.pick(8)]
+    assert to_display(window, [display, main], step) is .None == !window.sound()
+    let back = restored(window, [main]) ?? fail NotFound {}
+    assert back == window || holds(main, back)
+    assert rect("center", display, gap, .Some(window), []) is .None == !display.sound()
+    assert repeated("left-half", main, gap, window) != ""
+}

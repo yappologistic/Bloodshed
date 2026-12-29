@@ -1,0 +1,171 @@
+/// Plans renames for many files at once. Nothing here touches the disk: the app moves every file
+/// aside and then into place, and takes a plan back by swapping its two sides.
+namespace bloodshed.rename
+
+@derive(std.Json)
+pub struct Rules {
+    pub find: str = ""
+    pub replace: str = ""
+    pub regex: bool = false
+    /// lower, upper, title, or nothing.
+    pub case: str = ""
+    pub prefix: str = ""
+    pub suffix: str = ""
+    /// Numbers the files in the order given, at `{n}`, or at the end when there is no `{n}`.
+    pub number: bool = false
+    /// What `{date}` becomes.
+    pub date: str = ""
+    /// Follows the stricter naming rules of Windows.
+    pub windows: bool = false
+}
+
+@derive(std.Json)
+pub struct Planned {
+    pub from: str
+    pub to: str
+    /// Why this one will not be renamed.
+    @std.Json(omit_empty)
+    pub problem: Option<str> = .None
+}
+
+/// Where the name starts in a path and where its extension does. A leading dot is part of the name,
+/// and `.tar.gz` counts as one extension.
+priv fn split(path: str, windows: bool) -> (u64, u64) {
+    let from = path.len()
+    while from > 0 && path.byte(from - 1) != '/' && !(windows && path.byte(from - 1) == '\\') { from -= 1 }
+    let dot = std.text.rfind(path, ".") ?? 0
+    if dot > from + 4 && std.text.eq_ignore_ascii_case(path[dot - 4..dot], ".tar") { dot -= 4 }
+    (from, if dot <= from || dot + 1 == path.len() { path.len() } else { dot })
+}
+
+/// Why a name cannot be used, or nothing.
+priv fn problem_with(name: str, windows: bool) -> Option<str> {
+    if name.trim().is_empty() { return .Some("The name would be empty") }
+    if name == "." || name == ".." { return .Some("$name already means a folder") }
+    if name.len() > 255 { return .Some("The name would be too long") }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b < 32 || b == 127 { return .Some("A name cannot hold a slash or a line break") }
+        if windows && b < 128 && "\\:*?\"<>|".contains(name[i..i + 1]) {
+            return .Some("Windows does not allow ${bloodshed.tools.part(name, i, i + 1)} in a name")
+        }
+    }
+    if !windows { return .None }
+    if name.ends_with(".") || name.ends_with(" ") { return .Some("Windows does not allow a name to end in a dot or a space") }
+    let base = std.text.upper(std.text.split(name, ".")[0]).trim()
+    let port = base.starts_with("COM") || base.starts_with("LPT")
+    let digit = if port { bloodshed.tools.part(base, 3, base.len()) } else { "" }
+    let devices: Vec<str> = ["CON", "PRN", "AUX", "NUL", "CONIN$$", "CONOUT$$"]
+    let reserved = devices.contains(base) || !digit.is_empty() && "0123456789¹²³".contains(digit) && digit.char_count() == 1
+    if reserved { .Some("$base is reserved by Windows") } else { .None }
+}
+
+/// `$1`, `${1}`, `${name}` and `$0` in a replacement; `$$` is a dollar sign.
+priv fn substituted(template: str, hay: str, found: regex.Captures, m: regex.Matcher) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < template.len() {
+        let mark = std.text.find_from(template, "$$", at) ?? template.len()
+        out.push(template[at..mark])
+        if mark == template.len() { break }
+        let from = mark + 1
+        let braced = std.text.matches_at(template, from, "{")
+        if braced { from += 1 }
+        let end = if braced { std.text.find_from(template, "}", from) ?? from } else { std.text.skip_bytes(template, from, { b => std.text.is_ascii_digit(b) }) }
+        if end == from {
+            out.push("$$")
+            at = mark + if std.text.matches_at(template, mark + 1, "$$") { 2 } else { 1 }
+            continue
+        }
+        let word = template[from..end]
+        let group = m.capture_index(word) ?? ((try std.text.parse_u64(word)).ok() ?? std.u64.MAX)
+        if group < found.len() && found.get(group) is .Some(span) { out.push(hay[span.lo..span.hi]) }
+        at = if braced { end + 1 } else { end }
+    }
+    out
+}
+
+/// The new name for every file, in the order given, with whatever stops it.
+pub fn plan(files: Vec<str>, r: Rules) -> Vec<Planned> fails { bloodshed.settings.Invalid } {
+    let matcher: Option<regex.Matcher> = .None
+    if r.regex && !r.find.is_empty() {
+        matcher = .Some(try { regex.Matcher.compile(r.find, regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { from, why, .. } => fail bloodshed.settings.Invalid { message: "At character ${from + 1} of the pattern: $why" } })
+    }
+    let width = "${files.len()}".len()
+    let out: Vec<Planned> = []
+    for path in files {
+        let (from, dot) = split(path, r.windows)
+        let name = bloodshed.tools.part(path, from, dot)
+        if matcher is .Some(m) {
+            let next: str = ""
+            let at: u64 = 0
+            for c in m.captures_all(name) {
+                let .Some(whole) = c.get(0) else { continue }
+                next.push(name[at..whole.lo])
+                next.push(substituted(r.replace, name, c, m))
+                at = whole.hi
+            }
+            next.push(name[at..name.len()])
+            name = next
+        } else if !r.find.is_empty() {
+            name = name.replace(r.find, r.replace)
+        }
+        name = match r.case {
+            "lower" => std.text.lower(name),
+            "upper" => std.text.upper(name),
+            "title" => bloodshed.text.capitalised(name, true),
+            _ => name.clone(),
+        }
+        name = "${r.prefix}$name${r.suffix}".replace("{date}", r.date)
+        if r.number {
+            let n: str = ""
+            std.text.push_u64_pad_start(mut n, out.len() + 1, width, std.text.Char('0'))
+            name = if name.contains("{n}") { name.replace("{n}", n) } else { "$name $n".trim() }
+        }
+        let full = "$name${path[dot..path.len()]}"
+        let to = "${path[0..from]}$full"
+        // A name that already breaks a rule may stay as it is.
+        let problem = if to == path { Option.None<str> } else if name.is_empty() { Option.Some("The name would be empty") } else { problem_with(full, r.windows) }
+        out.push(Planned { from: path.clone(), to, problem })
+    }
+    mark_clashes(mut out)
+    out
+}
+
+pub fn Planned.moves(p: Planned) -> bool { p.problem is .None && p.to != p.from }
+
+/// Finds targets that two files want, or that belong to a file that is staying. A file held back
+/// keeps its old name, which may be in the way of the next, so this follows each one along.
+priv fn mark_clashes(mut plan: Vec<Planned>) {
+    // Two files whose names differ only in case can only be on a disk that tells case apart. Without
+    // such a pair, assume it does not, as those of Windows and macOS do not.
+    let folded: Set<str> = Set.new()
+    let sources: Set<str> = Set.new()
+    for p in plan {
+        let _new = sources.insert(p.from.clone())
+        let _also = folded.insert(std.text.lower(p.from))
+    }
+    let exact = folded.len() < sources.len()
+    // Who wants each name.
+    let wanted: Map<str, u64> = Map.new()
+    for i in 0..plan.len() {
+        if !plan[i].moves() { continue }
+        let name = if exact { plan[i].to.clone() } else { std.text.lower(plan[i].to) }
+        if wanted.lookup(name) is .Some(first) {
+            for k in [first, i] { plan[k].problem = .Some("Two files would get this name") }
+        } else {
+            wanted.insert(name, i)
+        }
+    }
+    let staying: Vec<u64> = []
+    for i in 0..plan.len() { if !plan[i].moves() { staying.push(i) } }
+    let at: u64 = 0
+    while at < staying.len() {
+        let name = if exact { plan[staying[at]].from.clone() } else { std.text.lower(plan[staying[at]].from) }
+        if wanted.lookup(name) is .Some(i) && plan[i].moves() {
+            plan[i].problem = .Some("Another file already has this name")
+            staying.push(i)
+        }
+        at += 1
+    }
+}

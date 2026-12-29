@@ -1,0 +1,340 @@
+/// The calculator: a recursive-descent parser that evaluates as it reads.
+///
+/// Loosest first: the levels of [[OPERATORS]], then unary minus, powers (right-associative), postfix
+/// `! % ° ²`. Percent follows speech: `120 + 8%` is 129.6.
+namespace bloodshed.calc
+
+priv const MAX_LEN: u64 = 4096
+/// Signs, brackets, functions and exponents inside one another.
+priv const MAX_DEPTH: u64 = 128
+
+pub struct Reading {
+    pub value: Num
+    /// Operators, functions and phrases met: zero for a bare number, which needs no answer.
+    pub steps: u64
+    /// The expression used hexadecimal, binary, octal or bitwise forms.
+    pub bitwise: bool
+    /// The one currency sign used, or empty.
+    pub sign: str
+}
+
+priv struct Parser {
+    at: u64 = 0
+    depth: u64 = 0
+    /// Inside a call's argument list a comma separates; elsewhere it groups digits.
+    calls: u64 = 0
+    steps: u64 = 0
+    bitwise: bool = false
+    sign: str = ""
+    /// Set while the last term read was only a percentage, such as `8%`.
+    percent: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Op { Or, Xor, And, Up, Down, Plus, Minus, Times, Of, Over, Mod, Implied }
+
+/// How tightly each binds, how it is written, and what it does.
+priv const OPERATORS: [(u64, str, Op); 25] = [
+    (0, "|", .Or), (0, "or", .Or), (1, "xor", .Xor), (2, "&", .And), (2, "and", .And), (3, "<<", .Up), (3, ">>", .Down), (4, "+", .Plus), (4, "plus", .Plus), (4, "-", .Minus),
+    (4, "−", .Minus), (4, "–", .Minus), (4, "minus", .Minus), (5, "*", .Times), (5, "×", .Times), (5, "·", .Times), (5, "⋅", .Times), (5, "times", .Times), (5, "x", .Times),
+    (5, "/", .Over), (5, "÷", .Over), (5, "divided by", .Over), (5, "over", .Over), (5, "mod", .Mod), (5, "%", .Mod),
+]
+priv const TIGHTEST: u64 = 5
+
+priv const CONSTANTS: [(str, f64); 6] = [("pi", std.f64.PI), ("π", std.f64.PI), ("tau", std.f64.TAU), ("τ", std.f64.TAU), ("phi", 1.618033988749895), ("e", std.f64.E)]
+priv const MULTIPLIERS: [(str, u64); 6] = [("k", 1000), ("thousand", 1000), ("million", 1000000), ("billion", 1000000000), ("bn", 1000000000), ("trillion", 1000000000000)]
+
+/// Evaluates `src`, which must be one whole expression.
+pub fn read(src: str) -> Reading fails { Fault } {
+    if src.len() > MAX_LEN { fail Fault { at: MAX_LEN, why: "This is too long to calculate" } }
+    let p = Parser {}
+    let value = phrase(mut p, src)?
+    skip(mut p, src)
+    if p.at < src.len() { fail unexpected(src, p.at) }
+    if std.f64.is_nan(value.to_f64()) { fail Fault { at: 0, why: "This has no real answer" } }
+    if value is .Real(x) && std.f64.is_infinite(x) { fail Fault { at: 0, why: "The answer is too large" } }
+    Reading { value, steps: p.steps, bitwise: p.bitwise, sign: p.sign }
+}
+
+priv fn unexpected(src: str, at: u64) -> Fault {
+    Fault { at, why: if at >= src.len() { "The expression ends early" } else { "Did not expect “${src[at..std.text.next_grapheme(src, at)]}”" } }
+}
+priv fn unclosed(src: str, at: u64, opened: u64) -> Fault {
+    if at >= src.len() { Fault { at: opened, why: "This bracket is never closed" } } else { unexpected(src, at) }
+}
+
+/// The byte at `i`, or zero past the end.
+priv fn peek(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+priv fn is_digit(s: str, i: u64) -> bool { std.text.is_ascii_digit(peek(s, i)) }
+priv fn is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+priv fn skip(mut p: Parser, s: str) {
+    // A no-break or thin space arrives with pasted numbers.
+    loop { p.at += if peek(s, p.at) == ' ' || peek(s, p.at) == '\t' || peek(s, p.at) == '\n' { 1 } else if std.text.matches_at(s, p.at, "\u{a0}") { 2 } else { break } }
+}
+
+/// The end of the word at `at`: letters, then letters or digits, so `log10` is one word. A Greek
+/// letter is a word of its own.
+priv fn word_end(s: str, at: u64) -> u64 {
+    if std.text.matches_at(s, at, "π") || std.text.matches_at(s, at, "τ") { return at + 2 }
+    if std.text.is_ascii_alpha(peek(s, at)) { std.text.skip_bytes(s, at, { b => is_word_byte(b) }) } else { at }
+}
+
+/// Consumes `token` when it is next: a mark, or words in any case that stand alone.
+priv fn eat(mut p: Parser, s: str, token: str) -> bool {
+    let start = p.at
+    for piece in token.split(" ") {
+        skip(mut p, s)
+        let end = p.at + piece.len()
+        let word = std.text.is_ascii_alpha(piece.byte(0))
+        if !(if word { word_end(s, p.at) == end && std.text.eq_ignore_ascii_case(s[p.at..end], piece) } else { std.text.matches_at(s, p.at, piece) }) {
+            p.at = start
+            return false
+        }
+        p.at = end
+    }
+    true
+}
+
+priv fn eat_any(mut p: Parser, s: str, tokens: Vec<str>) -> bool {
+    for t in tokens { if eat(mut p, s, t) { return true } }
+    false
+}
+
+/// Whole-question forms around ordinary expressions: `20% off 150`, `30 is what % of 120`.
+priv fn phrase(mut p: Parser, s: str) -> Num fails { Fault } {
+    let _ = eat_any(mut p, s, ["=", "what is", "what's"])
+    let turned = eat_any(mut p, s, ["what % of", "what percent of"])
+    let left = binary(mut p, s, 0)?
+    let off = p.percent && eat(mut p, s, "off")
+    if off || p.percent && eat(mut p, s, "on") {
+        let whole = binary(mut p, s, 0)?
+        p.steps += 1
+        return whole.add(whole.mul(if off { left.neg() } else { left }))
+    }
+    if !eat_any(mut p, s, if turned { ["is"] } else { ["is what % of", "is what percent of", "as % of", "as a % of", "as a percentage of"] }) {
+        if turned { fail unexpected(s, p.at) }
+        return left
+    }
+    let right = binary(mut p, s, 0)?
+    p.steps += 1
+    let share = if turned { divide(right, left, p.at)? } else { divide(left, right, p.at)? }
+    share.mul(Num.from_u64(100))
+}
+
+/// Everything that binds as tightly as `level` or tighter.
+priv fn binary(mut p: Parser, s: str, level: u64) -> Num fails { Fault } {
+    if level > TIGHTEST { return signed(mut p, s)? }
+    let left = binary(mut p, s, level + 1)?
+    loop {
+        skip(mut p, s)
+        let at = p.at
+        let share = p.percent
+        let found: Option<Op> = .None
+        if level == TIGHTEST && share && eat(mut p, s, "of") { found = .Some(.Of) }
+        for (l, token, op) in OPERATORS { if found is .None && l == level && eat(mut p, s, token) { found = .Some(op) } }
+        // `2pi`, `3(4 + 5)`, `(1 + 2)(3 + 4)`.
+        if found is .None && level == TIGHTEST && !share && (peek(s, at) == '(' || peek_name(s, at) || std.text.matches_at(s, at, "√")) {
+            found = .Some(.Implied)
+        }
+        let .Some(op) = found else { return left }
+        let right = if op == .Implied { power(mut p, s)? } else { binary(mut p, s, level + 1)? }
+        // `120 + 8%` means 8% of the 120; `5% + 3%` is still a percentage, and so is half of a half.
+        if op == .Plus || op == .Minus { if p.percent && !share { right = left.mul(right) } }
+        p.percent = p.percent && (op == .Of || share && (op == .Plus || op == .Minus))
+        // `2e` alone is not enough to be sure it is sums.
+        if op != .Implied || s[at..p.at] != "e" { p.steps += 1 }
+        left = match op {
+            .Plus => left.add(right),
+            .Minus => left.sub(right),
+            .Over => divide(left, right, at)?,
+            .Mod => result("mod", [left, right], at)?,
+            .Times | .Of | .Implied => left.mul(right),
+            _ => {
+                p.bitwise = true
+                like([left.clone(), right.clone()], bits(op, whole(left, at)?, right, at)?)
+            },
+        }
+    }
+}
+
+priv fn bits(op: Op, a: std.bigint.BigInt, right: Num, at: u64) -> Num fails { Fault } {
+    if op == .Up || op == .Down {
+        let by = right.to_i64() ?? -1
+        if by < 0 || by > MAX_BITS.to_i64() { fail Fault { at, why: "Shift by a whole number from 0 to 4096" } }
+        return from_big(if op == .Up { a.shl(by.to_u64()) } else { a.shr(by.to_u64()) })
+    }
+    let b = whole(right, at)?
+    from_big(if op == .Or { a.bit_or(b) } else if op == .Xor { a.bit_xor(b) } else { a.bit_and(b) })
+}
+
+/// Whether a constant or a function is named at `at`.
+priv fn peek_name(s: str, at: u64) -> bool {
+    let name = s[at..word_end(s, at)]
+    constant(name) is .Some(_) || function(name) is .Some(_)
+}
+
+/// Case matters for `e` alone: `5E` is no number of anything.
+priv fn constant(name: str) -> Option<f64> {
+    for (c, x) in CONSTANTS { if c == name || c.len() > 1 && std.text.eq_ignore_ascii_case(c, name) { return .Some(x) } }
+    .None
+}
+
+/// Goes one level in. Nothing is counted out again after a fault, for a fault ends the reading.
+priv fn deeper(mut p: Parser) fails { Fault } {
+    if p.depth >= MAX_DEPTH { fail Fault { at: p.at, why: "This is nested too deeply" } }
+    p.depth += 1
+}
+
+priv fn signed(mut p: Parser, s: str) -> Num fails { Fault } {
+    p.percent = false
+    deeper(mut p)?
+    skip(mut p, s)
+    let at = p.at
+    let out = if eat_any(mut p, s, ["-", "−"]) {
+        signed(mut p, s)?.neg()
+    } else if eat(mut p, s, "+") {
+        signed(mut p, s)?
+    } else if eat_any(mut p, s, ["~", "not"]) {
+        let n = signed(mut p, s)?
+        p.steps += 1
+        p.bitwise = true
+        p.percent = false
+        like([n.clone()], from_big(whole(n, at)?.bit_not()))
+    } else {
+        power(mut p, s)?
+    }
+    p.depth -= 1
+    out
+}
+
+priv fn power(mut p: Parser, s: str) -> Num fails { Fault } {
+    let base = postfix(mut p, s)?
+    skip(mut p, s)
+    let at = p.at
+    if !eat_any(mut p, s, ["**", "^"]) { return base }
+    let exp = signed(mut p, s)?
+    p.steps += 1
+    p.percent = false
+    raise(base, exp, at)?
+}
+
+priv fn postfix(mut p: Parser, s: str) -> Num fails { Fault } {
+    deeper(mut p)?
+    let value = atom(mut p, s)?
+    p.depth -= 1
+    p.percent = false
+    loop {
+        let before = p.at
+        skip(mut p, s)
+        let at = p.at
+        if eat(mut p, s, "!") {
+            value = factorial(value, at)?
+        } else if eat(mut p, s, "²") {
+            value = raise(value, Num.from_u64(2), at)?
+        } else if eat(mut p, s, "³") {
+            value = raise(value, Num.from_u64(3), at)?
+        } else if eat_any(mut p, s, ["°", "deg", "degrees"]) {
+            value = result("rad", [value], at)?
+        } else {
+            let mark = eat(mut p, s, "%")
+            skip(mut p, s)
+            // A remainder where an operand follows, as in `10 % 3`.
+            if mark && (is_digit(s, p.at) || peek(s, p.at) == '.' || peek(s, p.at) == '(' || constant(s[p.at..word_end(s, p.at)]) is .Some(_)) || !mark && !eat_any(mut p, s, ["percent", "per cent"]) {
+                p.at = before
+                return value
+            }
+            p.percent = true
+            return value.mul(Num.from_table("0.01"))
+        }
+        p.steps += 1
+    }
+}
+
+priv fn atom(mut p: Parser, s: str) -> Num fails { Fault } {
+    skip(mut p, s)
+    let at = p.at
+    if eat(mut p, s, "(") {
+        let calls = p.calls
+        p.calls = 0
+        let value = binary(mut p, s, 0)?
+        p.calls = calls
+        if !eat(mut p, s, ")") { fail unclosed(s, p.at, at) }
+        return value
+    }
+    if eat(mut p, s, "√") {
+        p.steps += 1
+        return root(postfix(mut p, s)?, 2, at)?
+    }
+    for sign in ["$$", "€", "£", "¥", "₹"] {
+        if eat(mut p, s, sign) {
+            if p.sign != "" && p.sign != sign { fail Fault { at, why: "These are different currencies" } }
+            p.sign = sign.clone()
+            break
+        }
+    }
+    skip(mut p, s)
+    if is_digit(s, p.at) || peek(s, p.at) == '.' { return number(mut p, s)? }
+    let end = word_end(s, p.at)
+    if end == p.at || p.at != at { fail unexpected(s, p.at) }
+    p.at = end
+    let name = std.text.ascii_lower_str(bloodshed.tools.part(s, at, end))
+    if constant(name) is .Some(x) { return .Real(x) }
+    if function(name) is .None { fail Fault { at, why: "“${s[at..end]}” is not a function or constant" } }
+    p.steps += 1
+    call(mut p, s, name, at)?
+}
+
+priv fn number(mut p: Parser, s: str) -> Num fails { Fault } {
+    let at = p.at
+    for (mark, radix, name) in [("0x", 16u32, "hexadecimal"), ("0b", 2, "binary"), ("0o", 8, "octal")] {
+        if s.byte(at) != '0' || std.text.ascii_lower(peek(s, at + 1)) != mark.byte(1) { continue }
+        p.at = std.text.skip_bytes(s, at, { b => is_word_byte(b) })
+        p.steps += 1
+        p.bitwise = true
+        let digits = bloodshed.tools.part(s, at + 2, p.at).replace("_", "")
+        if digits.is_empty() || digits.len() > 256 { fail Fault { at, why: "This is not a $name number" } }
+        return from_big(try { std.bigint.BigInt.parse_radix(digits, radix)? } catch { std.Malformed { .. } => fail Fault { at, why: "This is not a $name number" } })
+    }
+    let i = at
+    // Digits since the last comma, once there has been one.
+    let group: Option<u64> = .None
+    loop {
+        if peek(s, i) == ',' && p.calls == 0 && i > at && is_digit(s, i + 1) {
+            // `1,234` groups by three and `12,34,567` ends in three, so the last group decides.
+            if (group ?? 3) != 3 && group != .Some(2) { fail Fault { at: i, why: "This comma is in an odd place" } }
+            group = .Some(0)
+        } else if is_digit(s, i) {
+            if group is .Some(n) { group = .Some(n + 1) }
+        } else if peek(s, i) != '_' || i == at {
+            break
+        }
+        i += 1
+    }
+    if (group ?? 3) != 3 { fail Fault { at, why: "Thousands are grouped in threes" } }
+    if peek(s, i) == '.' {
+        let from = i + 1
+        i = if is_digit(s, from) { std.text.skip_bytes(s, from, { b => std.text.is_ascii_digit(b) || b == '_' }) } else { from }
+        if i == at + 1 { fail unexpected(s, at) }
+        if peek(s, i) == '.' { fail unexpected(s, i) }
+    }
+    if peek(s, i) == 'e' || peek(s, i) == 'E' {
+        let from = if peek(s, i + 1) == '+' || peek(s, i + 1) == '-' { i + 2 } else { i + 1 }
+        let end = std.text.skip_bytes(s, from, { b => std.text.is_ascii_digit(b) })
+        if end > from {
+            if (std.text.parse_u64(s[from..end]) ?? 9999) > 400 { fail Fault { at: i, why: "This exponent is too large" } }
+            i = end
+        }
+    }
+    p.at = i
+    let value = try { rational.Rational.parse("0${s[at..i]}".replace("_", "").replace(",", ""))? } catch { std.Malformed { .. } | std.DivByZero {} => fail Fault { at, why: "This is not a number" } }
+    // `10k`, `2 million`.
+    for (word, times) in MULTIPLIERS {
+        // A `k` belongs to its number; the words may stand apart.
+        if (word != "k" || peek(s, i) != ' ') && eat(mut p, s, word) {
+            if word != "k" { p.steps += 1 }
+            return settle(value).mul(Num.from_u64(times))
+        }
+    }
+    settle(value)
+}

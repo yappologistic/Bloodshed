@@ -1,0 +1,98 @@
+namespace bloodshed.snippets
+
+/// Tuesday, 29 December 2026, 12:05 UTC.
+priv fn context(argument: str) -> Context { Context { now_ms: 1798545900000, tz_offset_min: 60, clipboard: "a b&c", argument: argument.clone(), uuid: "id" } }
+
+priv fn text(s: str) -> str { expand(s, context("Anna"), false).text }
+
+test "placeholders are filled in" {
+    for (s, want) in [
+        ("On {date} at {time}", "On 2026-12-29 at 13:05"), ("{datetime} {day}", "2026-12-29 13:05 Tuesday"), ("{date:+3d} {date:-1w} {date:+2m} {date:+1y}", "2027-01-01 2026-12-22 2027-02-28 2027-12-29"),
+        ("{clipboard}/{uuid}", "a b&c/id"), ("Hi {argument}, {Argument:name}", "Hi Anna, Anna"), ("{ date }", "2026-12-29"),
+        ("if (x) { return {}; } {unknown}", "if (x) { return {}; } {unknown}"), ("{{date}} {{ date }}", "{{date}} {{ date }}"), ("{date", "{date"), ("{date:+99999999d}", "2026-12-29"), ("", ""), ("é{time}é", "é13:05é"),
+    ] {
+        if text(s) != want { std.test.fail_msg("$s -> ${text(s)}") }
+        assert text(s) == want
+    }
+}
+
+test "the cursor lands on its mark, counted in characters" {
+    let e = expand("Dear {cursor},\nbye 👩‍👧é", context("x"), false)
+    assert e.text == "Dear ,\nbye 👩‍👧é" && e.back == 8
+    assert expand("no mark", context("x"), false).back == 0
+    // Nothing typed for the argument: the cursor waits there.
+    let waiting = expand("Hi {argument}!", context(""), false)
+    assert waiting.text == "Hi !" && waiting.back == 1
+}
+
+test "pressing Left that many times puts the cursor on its mark" (seed: u64, mut t: std.Tape) {
+    // Each is one step for a cursor, whatever stands beside it.
+    let steps = ["a", " ", "é", "e\u{301}", "\r\n", "\n", "👩‍👧", "👍🏽", "🇩🇪", "❤️", "漢", "}"]
+    // Around the farthest one it walks, and well below it.
+    let after = if t.pick(4) == 0 { FARTHEST - 2 + t.pick(5) } else { t.pick(40) }
+    let before: str = ""
+    for _i in 0..t.pick(20) { before.push(steps[t.pick(steps.len())]) }
+    let rest: str = ""
+    // A letter first, so that nothing joins across the mark.
+    if after > 0 { rest.push("b") }
+    for _i in 1..after { rest.push(steps[t.pick(steps.len())]) }
+    let e = expand("$before{cursor}$rest", context("x"), false)
+    assert e.text == "$before$rest"
+    assert e.back == (if after > FARTHEST { 0 } else { after })
+}
+
+test "values are escaped for an address and the address is not" { assert expand("https://x.test/a b?q={clipboard}&r={query}", context("50% é"), true).text == "https://x.test/a b?q=a%20b%26c&r=50%25%20%C3%A9" }
+
+test "expansion never traps and leaves text without braces alone" (seed: u64, mut t: std.Tape) {
+    let pieces = ["{", "}", "date", ":", "+3d", "-9999y", "cursor", "argument", "é", " ", "\n", "{time}", "clipboard", "👩‍👧"]
+    let s: str = ""
+    for _i in 0..t.pick(14) { s.push(pieces[t.pick(pieces.len())]) }
+    let e = expand(s, context("{cursor}"), t.pick(2) == 1)
+    assert e.back <= e.text.len()
+    let _wants = wants_argument(s)
+    if !s.contains("}") { assert e.text == s && e.back == 0 }
+}
+
+priv fn item(key: str, name: str, keyword: str, body: str) -> Item { Item { key: key.clone(), name: name.clone(), keyword: keyword.clone(), body: body.clone(), stamp: 1 } }
+
+test "saving and replacing" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/d")?
+        let items: Vec<Item> = []
+        upsert(mut items, item("1", "Sign-off", "sig", "Best,\n\"Me\" é"))
+        upsert(mut items, item("2", "Two", "", "x"))
+        upsert(mut items, item("1", "Sign off", "sig", "Bye"))
+        save("/d", "snippets.json", items)?
+        let opened = open("/d", "snippets.json", "snippets")
+        assert opened.items == items && opened.items.len() == 2 && opened.items[0].name == "Sign off"
+    }
+}
+
+test "a damaged file is set aside and said so" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/d")?
+        bloodshed.store.save("/d", "snippets.json", "{\"items\":[{\"key\":")?
+        let opened = open("/d", "snippets.json", "snippets")
+        assert opened.items.is_empty() && opened.writable && opened.problems[0].contains("snippets.json.broken")
+        assert std.sys.Fs.exists("/d/snippets.json.broken")? && !std.sys.Fs.exists("/d/snippets.json")?
+    }
+}
+
+test "a keyword typed in full comes first, and takes an argument" {
+    let items: Vec<Item> = [item("1", "Significant", "", "plain"), item("2", "Sign-off", "sig", "Best, {argument}"), item("3", "Other", "o", "x")]
+    let found = rows(items, "sig", bloodshed.wire.KIND_SNIPPET)
+    assert found.len() == 2 && found[0].key == "2" && found[0].score == 1000
+    let typed = rows(items, "SIG Anna Lee", bloodshed.wire.KIND_SNIPPET)
+    assert typed.len() == 1 && typed[0].title == "Sign-off: Anna Lee"
+    let (key, argument) = unkeyed(typed[0].key)
+    assert key == "2" && argument == "Anna Lee"
+    assert rows(items, "", bloodshed.wire.KIND_SNIPPET).len() == 3 && rows(items, "", bloodshed.wire.KIND_SNIPPET)[0].key == "1"
+    assert rows(items, "o something", bloodshed.wire.KIND_SNIPPET).is_empty()
+}
+
+test "one line stands for a long text" {
+    assert first_line("\n  \n  Shopping \nmilk", 80) == "Shopping"
+    let long: str = ""
+    for _i in 0..60u64 { long.push("é") }
+    assert first_line(long, 80).ends_with("…") && first_line(long, 80).len() == 83
+}

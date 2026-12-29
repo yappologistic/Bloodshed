@@ -1,0 +1,305 @@
+/// What the engine holds between calls, and how it stays whole when a call fails.
+///
+/// Everything lives in one box behind the handle, and no work is done while the box is open: a
+/// call takes what it needs, closes the box, works, and puts back what it changed. So a trap in the
+/// middle of a call can lose only the copy that call was working on, all of which can be made again
+/// from the disk. It also lets one thread refresh the files while another answers queries.
+namespace bloodshed.state
+
+/// What the shell told us, plus our own commands: a table for each kind of row, by its number.
+/// Kinds that live elsewhere have an empty one.
+pub struct Lists { pub of: Vec<bloodshed.table.Table> }
+
+/// The kind of row that each kind of `bs_ingest` makes; files and clips have places of their own.
+const ROWS_OF: [u8; 7] = [0, bloodshed.wire.KIND_APP, bloodshed.wire.KIND_FILE, bloodshed.wire.KIND_WINDOW, bloodshed.wire.KIND_PROCESS, bloodshed.wire.KIND_CLIP, bloodshed.wire.KIND_SCRIPT]
+
+/// The user's own short name for something.
+pub struct Alias {
+    pub key: str
+    pub folded: Vec<u8>
+    pub shown: str
+}
+
+/// A row that was sent to the screen, so that acting on its id means that row.
+pub struct Shown {
+    pub id: u64
+    pub kind: u8
+    pub key: str
+}
+
+pub struct Batch {
+    pub typed: Vec<u8>
+    pub rows: Vec<Shown>
+}
+
+/// What calls change. One call at a time has it.
+pub struct Desk {
+    pub tools: bloodshed.tools.State
+    pub usage: bloodshed.usage.Usage
+    pub aliases: Vec<Alias> = []
+    pub chords: std.Map<str, str> = Map.new()
+    pub zones: Vec<str> = []
+    pub top: bloodshed.index.Top = bloodshed.index.Top.new()
+    /// The last few answers, newest last.
+    pub shown: Vec<Batch> = []
+    /// Where the files the user opens are, for one version of the index.
+    pub placed: Vec<bloodshed.files.Spot> = []
+    pub placed_for: u64 = 0
+    /// A reply its caller had no room for, and which question it answers. Asking again must fetch
+    /// it, not do the work twice. 0 is none.
+    pub owed_to: u64 = 0
+    pub owed: Vec<u8> = []
+    /// Said already since the start, so not again.
+    priv told: std.Set<str> = Set.new()
+}
+
+/// Something the user should know. The app fetches it with `tools.problems`, or the next action
+/// brings it along, whichever comes first.
+pub fn Desk.trouble(mut d: Desk, what: str) { if d.told.insert(what.clone()) { d.tools.problems.push(what.clone()) } }
+
+pub linear struct Engine {
+    dir: str
+    home: str
+    files: std.sync.Shared<bloodshed.files.Files>
+    /// Changes whenever `files` does.
+    serial: u64
+    lists: std.sync.Shared<Lists>
+    desk: Option<Desk>
+    drill: bool
+}
+
+/// A call's own hold on the engine.
+pub linear struct Held {
+    pub dir: str
+    pub home: str
+    pub files: std.sync.Shared<bloodshed.files.Files>
+    pub serial: u64
+    pub lists: std.sync.Shared<Lists>
+    pub desk: Desk
+    /// Opened for a test that needs a call to fail half way.
+    pub drill: bool
+}
+
+const FILES: str = "files.index"
+const PICKS: str = "picks.log"
+
+priv fn command_table(zones: Vec<str>) -> bloodshed.table.Table {
+    bloodshed.table.build(bloodshed.wire.KIND_COMMAND, bloodshed.commands.records(bloodshed.commands.all(zones)))
+}
+
+/// Everything the calls need, read from `dir`. What is missing or damaged there starts empty.
+pub fn open(dir: str, drill: bool) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let _made = try bloodshed.store.prepare(dir)
+    let refused = try std.sys.Fs.make_dir_all(dir)
+    let raw: Vec<u8> = std.sys.Fs.read(std.path.join(dir, FILES)) catch { std.sys.IoError { .. } => [] }
+    let files = bloodshed.files.restore(raw) ?? bloodshed.files.empty()
+    let desk = open_desk(dir)
+    if refused is .Err(_) { desk.trouble("There is no folder to save in: ${dir}") }
+    let lists = Lists { of: [] }
+    for kind in 0..bloodshed.wire.KIND_FALLBACK { lists.of.push(bloodshed.table.build(kind, [])) }
+    lists.of[bloodshed.wire.KIND_COMMAND.to_u64()] = command_table(desk.zones)
+    let e = Engine { dir: dir.clone(), home: std.sys.home_dir() ?? "", files: std.sync.Shared.new(move files), serial: 1, lists: std.sync.Shared.new(move lists), desk: .Some(desk), drill }
+    match std.hot.try_box_new_shared(move e) {
+        .Ok(h) => h,
+        .Err(e) => {
+            drop_engine(move e)
+            0
+        }
+    }
+}
+
+priv fn drop_engine(move e: Engine) {
+    let Engine { dir: _, home: _, files, serial: _, lists, desk: _, drill: _ } = move e
+    std.sync.Shared.release(move files)
+    std.sync.Shared.release(move lists)
+}
+
+/// Ends the engine. A second close, or a close of nothing, does nothing.
+pub fn close(h: u64) {
+    loop {
+        if std.hot.try_box_into_inner<Engine>(h) is .Some(e) {
+            drop_engine(move e)
+            return
+        }
+        // Either gone, or another thread is between two moves: wait for it and try again.
+        match claim(h) {
+            .Some(e) => std.hot.box_put(h, move e),
+            .None => { return }
+        }
+    }
+}
+
+priv fn open_desk(dir: str) -> Desk needs { std.sys.Fs } {
+    let d = Desk { tools: bloodshed.tools.open(dir), usage: bloodshed.usage.load(std.path.join(dir, PICKS)) }
+    read_settings(mut d)
+    d
+}
+
+/// Opens the box. Nobody holds it for longer than a few moves, so waiting means spinning.
+priv fn claim(h: u64) -> Option<Engine> {
+    let since = std.perf.now_ns()
+    loop {
+        match std.hot.try_box_claim<Engine>(h) {
+            .Claimed(e) => { return .Some(move e) }
+            .Invalid => { return .None }
+            .Busy => { if std.perf.now_ns() - since > 2_000_000_000 { return .None } }
+        }
+    }
+}
+
+/// Take what a call needs. `.None` when the handle is no longer, or never was, an engine.
+pub fn take(h: u64) -> Option<Held> needs { std.sys.Fs } {
+    let e = claim(h)?
+    let files = std.sync.Shared.share(e.files)
+    let lists = std.sync.Shared.share(e.lists)
+    let serial = e.serial
+    let dir = e.dir.clone()
+    let home = e.home.clone()
+    let drill = e.drill
+    let desk = std.mem.replace(mut e.desk, .None)
+    std.hot.box_put(h, move e)
+    // Gone means the last call that had it trapped. The disk knows everything that matters.
+    let desk = if desk is .Some(d) { d } else { open_desk(dir) }
+    .Some(Held { dir, home, files, serial, lists, desk, drill })
+}
+
+/// Put back what [[take]] took.
+pub fn give(h: u64, move held: Held) {
+    let Held { dir: _, home: _, files, serial: _, lists, desk, drill: _ } = move held
+    std.sync.Shared.release(move files)
+    std.sync.Shared.release(move lists)
+    if claim(h) is .Some(e) {
+        e.desk = .Some(desk)
+        std.hot.box_put(h, move e)
+    }
+}
+
+// ---- Changes to what is known ----
+
+priv fn put_lists(h: u64, move lists: Lists) {
+    let fresh = std.sync.Shared.new(move lists)
+    match claim(h) {
+        .Some(e) => {
+            let old = std.mem.replace(mut e.lists, move fresh)
+            std.hot.box_put(h, move e)
+            std.sync.Shared.release(move old)
+        }
+        .None => std.sync.Shared.release(move fresh),
+    }
+}
+
+/// Puts a list made from list `from` in its place. False when another came in between: then what
+/// that one knew is not in `files`, and the work has to be done on top of it.
+pub fn put_files(h: u64, from: u64, move files: bloodshed.files.Files) -> bool {
+    let fresh = std.sync.Shared.new(move files)
+    match claim(h) {
+        .Some(e) => {
+            if e.serial != from {
+                std.hot.box_put(h, move e)
+                std.sync.Shared.release(move fresh)
+                return false
+            }
+            let old = std.mem.replace(mut e.files, move fresh)
+            e.serial += 1
+            std.hot.box_put(h, move e)
+            std.sync.Shared.release(move old)
+        }
+        .None => std.sync.Shared.release(move fresh),
+    }
+    true
+}
+
+/// `bs_ingest`, for a kind from 1 to 6. False without an engine.
+pub fn ingest(h: u64, kind: u32, mode: u32, move records: Vec<bloodshed.wire.Record>) -> bool needs { std.sys.Fs } {
+    let .Some(held) = take(h) else { return false }
+    if kind == 2 {
+        let gone: std.Set<str> = Set.new()
+        if mode == 2 { for r in records { gone.insert(r.key.clone()) } }
+        loop {
+            let .Some((files, serial, _)) = files_of(h) else { break }
+            let fresh = std.sync.Shared.with(files) { f =>
+                if mode == 0 { bloodshed.files.extended(bloodshed.files.empty(), records, gone) }
+                else if mode == 1 { bloodshed.files.extended(f, records, gone) }
+                else { bloodshed.files.extended(f, [], gone) }
+            }
+            std.sync.Shared.release(move files)
+            if put_files(h, serial, move fresh) { break }
+        }
+    } else if kind == 5 {
+        bloodshed.tools.ingest(mut held.desk.tools, mode, records)
+    } else {
+        let lists = std.sync.Shared.with(held.lists) { l => l.clone() }
+        let at = ROWS_OF[kind.to_u64()].to_u64()
+        lists.of[at] = bloodshed.table.changed(lists.of[at], mode, move records)
+        put_lists(h, move lists)
+    }
+    give(h, move held)
+    true
+}
+
+@derive(Copy)
+pub struct Refreshed {
+    pub files: u64
+    pub bytes: u64
+    /// Whether the next start will have them at once.
+    pub saved: bool
+}
+
+priv fn files_of(h: u64) -> Option<(std.sync.Shared<bloodshed.files.Files>, u64, str)> {
+    let e = claim(h)?
+    let files = std.sync.Shared.share(e.files)
+    let serial = e.serial
+    let dir = e.dir.clone()
+    std.hot.box_put(h, move e)
+    .Some((move files, serial, dir))
+}
+
+/// Look at the disk again. Safe to call from another thread while queries go on: it never takes the
+/// desk. Returns how many files there are now, or `.None` without an engine.
+pub fn refresh_files(h: u64, roots: Vec<str>, now_ms: u64) -> Option<Refreshed> needs { std.sys.Fs } {
+    loop {
+        let (files, serial, dir) = files_of(h)?
+        let same: Option<Refreshed> = std.sync.Shared.with(files) { f =>
+            if f.stored && bloodshed.files.still(f, roots, now_ms) { .Some(Refreshed { files: f.len(), bytes: f.bytes(), saved: true }) } else { Option.None }
+        }
+        if same is .Some(_) {
+            std.sync.Shared.release(move files)
+            return same
+        }
+        let fresh = std.sync.Shared.with(files) { f => bloodshed.files.refresh(f, roots, now_ms) }
+        std.sync.Shared.release(move files)
+        // Not synced, on purpose: after a power cut a torn list fails its check, reads as nothing,
+        // and is walked again. Unsaved is the same, slower and no worse, but the shell may say so.
+        fresh.stored = (try bloodshed.store.put(std.path.join(dir, FILES), bloodshed.files.save(fresh), false)) is .Ok(_)
+        let done = Refreshed { files: fresh.len(), bytes: fresh.bytes(), saved: fresh.stored }
+        if put_files(h, serial, move fresh) { return .Some(done) }
+    }
+}
+
+// ---- What the user set ----
+
+/// Aliases, hotkeys and zones as they are in the settings now. True when the zones changed.
+priv fn read_settings(mut d: Desk) -> bool {
+    let set = d.tools.settings.clone()
+    d.aliases = []
+    for (key, shown) in set.aliases.entries() {
+        let folded = bloodshed.fold.text(shown).text
+        if !folded.is_empty() { d.aliases.push(Alias { key: key.clone(), folded, shown: shown.clone() }) }
+    }
+    d.chords = set.hotkeys
+    let zones: Vec<str> = []
+    for z in set.zones { zones.push(z.name.clone()) }
+    let moved = zones != d.zones
+    d.zones = zones
+    moved
+}
+
+/// After `settings.*` calls: commands for the user's zones come and go with the zones.
+pub fn settings_changed(h: u64, mut held: Held) {
+    if !read_settings(mut held.desk) { return }
+    let lists = std.sync.Shared.with(held.lists) { l => l.clone() }
+    lists.of[bloodshed.wire.KIND_COMMAND.to_u64()] = command_table(held.desk.zones)
+    put_lists(h, move lists)
+}
+
+pub fn picks_path(held: Held) -> str { std.path.join(held.dir, PICKS) }

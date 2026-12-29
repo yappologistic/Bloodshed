@@ -1,0 +1,38 @@
+/// Addresses with a gap to fill: `https://example.com/search?q={query}`.
+namespace bloodshed.quicklinks
+
+/// Checks an address as it was typed and completes it: `example.com` becomes `https://example.com`.
+///
+/// Addresses that run code in the browser are refused, and so are files, which may be programs. An
+/// import from someone else must not be able to plant one.
+pub fn checked(url: str) -> str fails { bloodshed.settings.Invalid } {
+    let s = url.trim()
+    if s.is_empty() { fail bloodshed.settings.Invalid { message: "Type an address, with {query} where the search goes" } }
+    if std.text.find_byte_from(s, 0, { b => b < 32 || b == 127 }) is .Some(_) { fail bloodshed.settings.Invalid { message: "An address has to be a single line" } }
+    let end = std.text.skip_bytes(s, 0, { b => std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.' })
+    let rest = bloodshed.tools.part(s, end, s.len())
+    let scheme = if rest.starts_with(":") && std.text.is_ascii_alpha(s.byte(0)) { std.text.ascii_lower_str(bloodshed.tools.part(s, 0, end)) } else { "" }
+    // `localhost:3000` has a port, not a scheme.
+    let port = !scheme.is_empty() && rest.len() > 1 && std.text.is_ascii_digit(rest.byte(1))
+    if scheme.is_empty() || port && scheme != "tel" && scheme != "sms" {
+        if s.starts_with("/") || s.starts_with("{") || s.contains(" ") || !s.contains(".") && !port {
+            fail bloodshed.settings.Invalid { message: "This is not an address. Try https://example.com/search?q={query}" }
+        }
+        return "https://$s"
+    }
+    if bloodshed.dates.one_of(scheme, "javascript|data|vbscript|blob|file") {
+        fail bloodshed.settings.Invalid { message: "Addresses that start with $scheme: can run code, so they are not allowed" }
+    }
+    if (scheme == "http" || scheme == "https") && (!rest.starts_with("://") || rest.len() < 4 || rest.byte(3) == '/') {
+        fail bloodshed.settings.Invalid { message: "The address needs a site after $scheme://" }
+    }
+    s
+}
+
+/// `example.com`, for the row's second line.
+pub fn site(url: str) -> str {
+    let at = std.text.find(url, "://") ?? return url.clone()
+    let end = std.text.skip_bytes(url, at + 3, { b => b != '/' && b != '?' && b != '#' })
+    let host = bloodshed.tools.part(url, at + 3, end)
+    std.text.strip_prefix(host, "www.") ?? host.clone()
+}

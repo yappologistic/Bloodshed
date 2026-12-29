@@ -1,0 +1,159 @@
+namespace bloodshed.rename
+
+priv fn names(files: Vec<str>, r: Rules) -> str {
+    try {
+        let out: Vec<str> = []
+        for p in plan(files, r)? { out.push(if p.problem is .Some(why) { "${p.to} [$why]" } else { p.to.clone() }) }
+        std.text.join(out, ", ")
+    } catch { bloodshed.settings.Invalid { message } => "refused: $message" }
+}
+
+test "the rules" {
+    assert names(["IMG_1.JPG", "/a.b/IMG_2.tar.gz", ".profile"], Rules { find: "IMG_", replace: "Trip " }) == "Trip 1.JPG, /a.b/Trip 2.tar.gz, .profile"
+    assert names(["a.txt", "b.txt"], Rules { prefix: "x-", suffix: "-y" }) == "x-a-y.txt, x-b-y.txt"
+    assert names(["my FILE.txt"], Rules { case: "title" }) == "My File.txt"
+    assert names(["My FILE.TXT"], Rules { case: "lower" }) == "my file.TXT"
+    assert names(["2024-05-06 note.md"], Rules { find: r"(\d+)-(?P<m>\d+)-(\d+)", replace: r"$3.${m}.$1$$", regex: true }) == r"06.05.2024$ note.md"
+    assert names(["aaa.txt"], Rules { find: "x*", replace: "-", regex: true }) == "-a-a-a-.txt"
+    assert names(["é1.txt"], Rules { find: r"\d", replace: r"É$9", regex: true }) == "éÉ.txt"
+    assert names(["a.txt"], Rules { prefix: "{date} ", date: "2026-12-29" }) == "2026-12-29 a.txt"
+    assert names(["a"], Rules { find: "(", regex: true }).starts_with("refused: At character")
+}
+
+test "numbers line up and follow the order given" {
+    let files: Vec<str> = []
+    for i in 0..10u64 { files.push("f$i.png") }
+    let p = plan(files, Rules { number: true, find: r"\d", regex: true })?
+    assert p[0].to == "f 01.png" && p[9].to == "f 10.png"
+    assert names(["a.x", "b.x"], Rules { find: "^.*$$", replace: "", regex: true, prefix: "Day {n}", number: true }) == "Day 1.x, Day 2.x"
+    assert names(["a.x"], Rules { find: "a", number: true }) == "1.x"
+}
+
+test "problems are found before anything moves" {
+    assert names(["a1.txt", "a2.txt"], Rules { find: r"\d", regex: true }) == "a.txt [Two files would get this name], a.txt [Two files would get this name]"
+    assert names(["A.txt", "b.txt"], Rules { find: "b", replace: "a" }) == "A.txt, a.txt [Another file already has this name]"
+    // One stays, so the next must, and so must the one after that.
+    assert names(["b", "bb", "bbb", "con"], Rules { find: "con", replace: "", prefix: "b" }).contains("bbbb") && names([".", "a", "x."], Rules { find: "x", replace: "" }) == "., a, . [. already means a folder]"
+    assert names(["a", "b"], Rules { find: "b", replace: "con", windows: true }) == "a, con [CON is reserved by Windows]"
+    assert names(["a.txt"], Rules { find: "a" }) == ".txt [The name would be empty]"
+    assert names(["a.txt"], Rules { find: "a", replace: "b/c" }).contains("slash")
+    for (name, ok) in [("con", false), ("Com1", false), ("com¹", false), ("lpt10", true), ("console", true), ("nul.x", false), ("a:b", false), ("a?", false), ("a.", false), ("b ", false), ("com", true)] {
+        let p = plan(["q"], Rules { find: "q", replace: name.clone(), windows: true })?
+        if (p[0].problem is .None) != ok { std.test.fail_msg(name) }
+        assert (p[0].problem is .None) == ok
+    }
+    assert names(["q"], Rules { find: "q", replace: "a:b" }) == "a:b"
+}
+
+/// Every way to rename up to five files among five names, two pairs of which differ only in case.
+@derive(Copy)
+pub struct Renames {}
+
+priv const NAMES: [str; 5] = ["a", "A", "b", "B", "c"]
+/// A slot that has no file.
+priv const ABSENT: u8 = 5
+
+/// For each name, the name its file is to get.
+@derive(Copy, Eq, Hash)
+pub struct Wish { to: [u8; 5] }
+
+/// The name as a disk sees it that tells case apart, or does not.
+priv fn on_disk(name: str, exact: bool) -> str { if exact { name.clone() } else { std.text.lower(name) } }
+
+/// What the app does: refuses if a stranger has a new name, moves every file aside, then every file
+/// into place. `.None` when that would write over something.
+priv fn carried_out(disk: Map<str, str>, moves: Vec<(str, str)>, exact: bool) -> Option<Map<str, str>> {
+    let out = disk.clone()
+    let aside: Vec<str> = []
+    for (from, _to) in moves { aside.push(out.remove(on_disk(from, exact)) ?? return .None) }
+    for i in 0..moves.len() {
+        let to = on_disk(moves[i].1, exact)
+        if out.contains(to) { return .None }
+        out.insert(to, aside[i].clone())
+    }
+    .Some(out)
+}
+
+/// What is wrong with the plan for a wish, or nothing.
+priv fn flaw(w: Wish) -> str {
+    let plan: Vec<Planned> = []
+    let folded: Set<str> = Set.new()
+    for i in 0..5u64 {
+        if w.to[i] == ABSENT { continue }
+        plan.push(Planned { from: NAMES[i].clone(), to: NAMES[w.to[i].to_u64()].clone() })
+        let _new = folded.insert(std.text.lower(NAMES[i]))
+    }
+    mark_clashes(mut plan)
+    for exact in [true, false] {
+        // A disk that ignores case cannot hold both of a pair.
+        if !exact && folded.len() < plan.len() { continue }
+        let disk: Map<str, str> = Map.new()
+        let go: Vec<(str, str)> = []
+        let back: Vec<(str, str)> = []
+        for p in plan {
+            disk.insert(on_disk(p.from, exact), "was ${p.from}")
+            if p.moves() {
+                go.push((p.from.clone(), p.to.clone()))
+                back.push((p.to.clone(), p.from.clone()))
+            }
+        }
+        let .Some(after) = carried_out(disk, go, exact) else { return "a file would be written over" }
+        for p in plan { if p.moves() && after.lookup(on_disk(p.to, exact)) != .Some("was ${p.from}") { return "a file did not get its name" } }
+        let .Some(undone) = carried_out(after, back, exact) else { return "undoing would write over a file" }
+        if undone.len() != disk.len() { return "undoing lost a file" }
+        for name in disk.keys() { if undone.lookup(name) != disk.lookup(name) { return "undoing gave another file this name" } }
+    }
+    // Held back only for a reason: swaps and circles, whatever the case, go ahead.
+    let wanted: Set<str> = Set.new()
+    for p in plan { let _new = wanted.insert(on_disk(p.to, folded.len() < plan.len())) }
+    for p in plan { if wanted.len() == plan.len() && p.problem is .Some(_) { return "held back for nothing" } }
+    ""
+}
+
+impl verify.Model<Wish, (u8, u8)> for Renames {
+    fn init(_m: Renames, mut out: Vec<Wish>) { out.push(Wish { to: [ABSENT, ABSENT, ABSENT, ABSENT, ABSENT] }) }
+    fn actions(_m: Renames, _w: Wish, mut out: Vec<(u8, u8)>) { for from in 0..5u8 { for to in 0..5u8 { out.push((from, to)) } } }
+    fn step(_m: Renames, w: Wish, a: (u8, u8)) -> Option<Wish> {
+        let next = w
+        next.to[a.0.to_u64()] = a.1
+        .Some(next)
+    }
+    fn check(_m: Renames, w: Wish, mut broken: Vec<verify.FailureId>) {
+        let why = flaw(w)
+        if !why.is_empty() { broken.push(verify.FailureId.invariant("rename", .Custom(why))) }
+    }
+}
+
+impl verify.Named<(u8, u8)> for Renames {
+    fn action_name(_m: Renames, a: (u8, u8)) -> str { "${NAMES[a.0.to_u64()]} to ${NAMES[a.1.to_u64()]}" }
+}
+
+/// All 7,776 of them, on a disk that tells case apart and on one that does not.
+test "no rename writes over a file, and undoing gives back every name" {
+    let space = verify.spec<Renames, Wish, (u8, u8)>(Renames {}).explore(verify.ExploreOptions { name: "renames" })
+    assert space.is_exhausted() && space.states_len() == 7776
+}
+
+/// The same with real rules, longer names and more files.
+test "any rules plan a rename that can be undone" (seed: u64, mut t: std.Tape) {
+    let letters = ["a", "b", "c", "A", "ab", "ba", "é", "É"]
+    let files: Vec<str> = []
+    for _i in 0..1 + t.pick(9) {
+        let name = "${letters[t.pick(8)]}${letters[t.pick(8)]}"
+        if !files.contains(name) { files.push(name) }
+    }
+    let rules = Rules { find: letters[t.pick(8)].clone(), replace: if t.pick(3) == 0 { "" } else { letters[t.pick(8)].clone() }, case: ["", "", "upper", "title"][t.pick(4)].clone(), number: t.pick(4) == 0 }
+    let disk: Map<str, str> = Map.new()
+    let go: Vec<(str, str)> = []
+    let back: Vec<(str, str)> = []
+    for p in plan(files, rules)? {
+        disk.insert(p.from.clone(), "was ${p.from}")
+        if p.moves() {
+            go.push((p.from.clone(), p.to.clone()))
+            back.push((p.to.clone(), p.from.clone()))
+        }
+    }
+    let after = carried_out(disk, go, true) ?? fail bloodshed.settings.Invalid { message: "written over" }
+    let undone = carried_out(after, back, true) ?? fail bloodshed.settings.Invalid { message: "written over" }
+    for f in files { assert undone.lookup(f) == .Some("was $f") }
+}

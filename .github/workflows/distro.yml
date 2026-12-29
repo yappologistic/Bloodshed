@@ -1,0 +1,22 @@
+# Builds the Linux packages and installs them in clean distributions.
+name: Distributions
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: distributions-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  packages:
+    name: Packages
+    if: github.repository == 'yappologistic/Bloodshed'
+    uses: ./.github/workflows/build.yml
+    with: { systems: linux }
+
+  install:
+    name: Install
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: packages
+    uses: ./.github/workflows/distro-check.yml

@@ -1,0 +1,152 @@
+/// Numbers for the calculator: exact fractions for as long as they stay small, then `f64`.
+///
+/// `Exact` is a promise: the value is the true answer, not a rounded one that happens to look whole.
+/// So whatever is worked out from a `Real` is a `Real` too.
+namespace bloodshed.calc
+
+/// Past this many bits a fraction becomes an `f64`; 4096 bits is about 1233 digits.
+priv const MAX_BITS: u64 = 4096
+/// The longest exact value written out in full; longer ones are shown in scientific form.
+priv const MAX_PLAIN: u64 = 24
+
+/// What is wrong with an expression, and the byte where it was noticed.
+@derive(Eq, Show)
+pub struct Fault {
+    pub at: u64
+    pub why: str
+}
+
+pub enum Num {
+    Exact(rational.Rational)
+    Real(f64)
+}
+
+/// Reads a number written plainly in a table, such as `0.0254`.
+pub fn Num.from_table(s: str) -> Num { .Exact(rational.Rational.parse(s) ?? rational.Rational.zero()) }
+pub fn Num.from_u64(n: u64) -> Num { .Exact(rational.Rational.from_u64(n)) }
+pub fn Num.to_f64(n: Num) -> f64 { match n { .Exact(r) => r.to_f64(), .Real(x) => x } }
+pub fn Num.is_zero(n: Num) -> bool { match n { .Exact(r) => r.is_zero(), .Real(x) => x == 0.0 } }
+pub fn Num.is_neg(n: Num) -> bool { match n { .Exact(r) => r.is_neg(), .Real(x) => x < 0.0 } }
+pub fn Num.neg(n: Num) -> Num { match n { .Exact(r) => .Exact(r.neg()), .Real(x) => .Real(-x) } }
+
+/// Keeps `r` exact while it is small enough to stay fast.
+priv fn settle(move r: rational.Rational) -> Num {
+    if r.num().bit_len() > MAX_BITS || r.den().bit_len() > MAX_BITS { .Real(r.to_f64()) } else { .Exact(r) }
+}
+
+pub fn Num.add(a: Num, b: Num) -> Num {
+    if a is .Exact(x) && b is .Exact(y) { return settle(x.add(y)) }
+    let p = a.to_f64()
+    let q = b.to_f64()
+    // What is left when two nearly equal rounded values cancel is only rounding error.
+    .Real(if (p + q).abs() < 1.0e-15 * std.f64.max(p.abs(), q.abs()) { 0.0 } else { p + q })
+}
+
+pub fn Num.sub(a: Num, b: Num) -> Num { a.add(b.neg()) }
+pub fn Num.mul(a: Num, b: Num) -> Num { if a is .Exact(x) && b is .Exact(y) { settle(x.mul(y)) } else { .Real(a.to_f64() * b.to_f64()) } }
+
+pub fn Num.div(a: Num, b: Num) -> Num fails { std.DivByZero } {
+    if b.is_zero() { fail std.DivByZero {} }
+    if a is .Exact(x) && b is .Exact(y) { settle(x.div(y)?) } else { .Real(a.to_f64() / b.to_f64()) }
+}
+
+pub fn Num.cmp(a: Num, b: Num) -> Ordering {
+    if a is .Exact(x) && b is .Exact(y) { return x.cmp(y) }
+    if a.to_f64() < b.to_f64() { .Less } else if a.to_f64() > b.to_f64() { .Greater } else { .Equal }
+}
+
+/// A rounded value a hair from a whole number is taken for it, so the floor of `sqrt(3)^2` is 3.
+priv fn near(x: f64) -> f64 { if (x - std.f64.round(x)).abs() < 1.0e-14 * std.f64.max(1.0, x.abs()) { std.f64.round(x) } else { x } }
+
+/// `floor`, `ceil`, `trunc`, `round` or `frac`.
+priv fn rounded(n: Num, how: str) -> Num {
+    match n {
+        .Exact(r) => .Exact(match how { "floor" => r.floor(), "ceil" => r.ceil(), "trunc" => r.trunc(), "round" => r.round(), _ => r.fract() }),
+        .Real(x) => .Real(match how {
+            "floor" => std.f64.floor(near(x)),
+            "ceil" => std.f64.ceil(near(x)),
+            "trunc" => std.f64.trunc(near(x)),
+            "round" => std.f64.copysign(std.f64.floor(near(x.abs() + 0.5)), x),
+            _ => near(x) - std.f64.trunc(near(x)),
+        }),
+    }
+}
+
+/// The value as a whole number, or `.None` when it has a fraction.
+pub fn Num.to_int(n: Num) -> Option<std.bigint.BigInt> {
+    match n {
+        .Exact(r) => if r.is_int() { .Some(r.num()) } else { .None },
+        .Real(x) => if x == std.f64.trunc(x) && x.abs() < 9007199254740992.0 { .Some(std.bigint.BigInt.from_i64(x.to_i64())) } else { .None },
+    }
+}
+
+pub fn Num.to_i64(n: Num) -> Option<i64> {
+    let .Some(big) = n.to_int() else { return .None }
+    (try big.to_i64_checked()).ok()
+}
+
+/// Inserts a comma between each group of three digits in the whole part.
+priv fn grouped(plain: str) -> str {
+    if plain.contains("e") { return plain.clone() }
+    let start: u64 = if plain.starts_with("-") { 1 } else { 0 }
+    let end = std.text.find(plain, ".") ?? plain.len()
+    let out: str = ""
+    for i in 0..plain.len() {
+        if i > start && i < end && (end - i) % 3 == 0 { out.push(",") }
+        out.push(plain[i..i + 1])
+    }
+    out
+}
+
+/// `x` to so many significant digits, without idle zeros: `12.5`, `0.00025` or `1.5e30`.
+priv fn figures(x: f64, digits: u64) -> str {
+    let sci = std.text.fmt_f64_sci(x, digits - 1)
+    let power = power_of_ten(x)
+    if power >= -7 && power <= 20 { return Num.from_table(sci).written() ?? "0" }
+    let end = std.text.rskip_bytes(sci, std.text.find(sci, "e") ?? sci.len(), { b => b == '0' })
+    "${sci[0..if sci.byte(end - 1) == '.' { end - 1 } else { end }]}e$power"
+}
+
+/// The exponent of `x` in scientific form.
+priv fn power_of_ten(x: f64) -> i64 {
+    let .Ok(sci) = try std.text.split_once(std.text.fmt_f64_sci(x, 14), "e") else { return 0 }
+    std.text.parse_i64(sci.after) ?? 0
+}
+
+/// Every digit of an exact value that ends, or `.None`.
+priv fn Num.written(n: Num) -> Option<str> {
+    let .Exact(r) = n else { return .None }
+    if r.is_int() { return .Some(r.num().to_str()) }
+    // A denominator past 2^128 cannot end within the digits worth showing.
+    if r.den().bit_len() > 128 { return .None }
+    let .Some(all) = r.to_exact_decimal_str() else { return .None }
+    if all.len() <= MAX_PLAIN { .Some(all.clone()) } else { .None }
+}
+
+/// The value without separators, ready to paste. Exact whole numbers keep every digit; an `f64`
+/// holds 15 faithfully.
+pub fn Num.plain(n: Num) -> str { n.written() ?? figures(n.to_f64(), 15) }
+
+/// The value as people read it: grouped thousands, scientific when very large.
+pub fn Num.text(n: Num) -> str { grouped(if n.plain().len() > MAX_PLAIN { figures(n.to_f64(), 15) } else { n.plain() }) }
+
+/// Exactly `places` decimals, rounded half away from zero, grouped.
+pub fn Num.fixed(n: Num, places: u64) -> str {
+    let r = match n { .Exact(r) => r.clone(), .Real(x) => rational.Rational.from_f64(x) ?? rational.Rational.zero() }
+    let out = r.to_decimal_str(places)
+    grouped(if std.text.trim_matches(out, "-0.").is_empty() { r.abs().to_decimal_str(places) } else { out })
+}
+
+/// Six significant digits, or every digit when fewer would lose part of the whole number: enough
+/// for a converted measurement. Without separators.
+pub fn Num.brief(n: Num) -> str {
+    let plain = n.plain()
+    if plain.len() <= 7 || n is .Exact(r) && r.is_int() && plain.len() <= MAX_PLAIN { return plain }
+    let power = power_of_ten(n.to_f64())
+    // An `f64` would make up the last digits of a long whole part, so a fraction rounds itself.
+    if n is .Exact(r) && power >= 5 && power <= 20 { return r.to_decimal_str(0) }
+    figures(n.to_f64(), std.num.clamp(power + 1, 6, 15).to_u64())
+}
+
+/// `brief`, with separators.
+pub fn Num.brief_text(n: Num) -> str { grouped(n.brief()) }

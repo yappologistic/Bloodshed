@@ -1,0 +1,409 @@
+/// Everything `bs_call` reaches in the tools: JSON in, `{"ok":..}` or `{"err":{"code","message"}}` out.
+namespace bloodshed.tools
+
+@derive(std.Json)
+pub struct Refusal {
+    pub code: str
+    pub message: str
+}
+
+@derive(std.Json)
+priv struct Refused { err: Refusal }
+
+priv fn invalid(message: str) -> bloodshed.settings.Invalid { bloodshed.settings.Invalid { message: message.clone() } }
+priv fn bad(message: str) -> Refusal { Refusal { code: "bad_request", message: message.clone() } }
+priv fn missing(message: str) -> Refusal { Refusal { code: "not_found", message: message.clone() } }
+
+/// Longest request that is read. An import is the largest thing anybody sends.
+priv const LONGEST_REQUEST: u64 = 32 << 20
+
+/// What a request says. Fields it leaves out take their defaults.
+priv fn asked<T: std.Json>(json: str) -> T fails { Refusal } {
+    if json.len() > LONGEST_REQUEST { fail bad("That is too much at once") }
+    let text = if json.trim().is_empty() { "{}" } else { json.clone() }
+    (try std.json.decode<T>(text)).ok() ?? fail bad("The request is not JSON, or something in it is of the wrong kind")
+}
+
+/// Answers one call, or `.None` when `name` belongs to somebody else.
+pub fn call(mut s: State, name: str, json: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
+    let why = try {
+        let .Some(body) = answer_call(mut s, name, json, now_ms)? else { return .None }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        bloodshed.store.put_json(mut w, "ok", body)
+        w.end_object()
+        return .Some(w.finish())
+    } catch {
+        Refusal { code, message } => Refusal { code, message },
+        bloodshed.store.Failed { message } => Refusal { code: "disk", message },
+        bloodshed.settings.Invalid { message } => Refusal { code: "invalid", message },
+    }
+    .Some(std.json.encode(Refused { err: why }))
+}
+
+// What requests and answers carry where nothing else has that shape.
+
+@derive(std.Json)
+priv struct Text { text: str = "" }
+
+@derive(std.Json)
+priv struct Colour { hex: str = "" }
+
+@derive(std.Json)
+priv struct Run {
+    id: str = ""
+    input: str = ""
+}
+
+@derive(std.Json)
+priv struct Ran {
+    output: str
+    @std.Json(omit_empty)
+    error: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Drawn {
+    size: u64
+    rows: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Naming {
+    names: Vec<str> = []
+    rules: bloodshed.rename.Rules = bloodshed.rename.Rules {}
+}
+
+@derive(std.Json)
+priv struct HostRows { rows: Vec<bloodshed.hosts.Row> = [] }
+
+priv fn answer_call(mut s: State, name: str, json: str, now_ms: u64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
+    let body = match name {
+        "settings.get" => bloodshed.settings.encode(s.settings, false),
+        "settings.set" => {
+            s.keep_settings(bloodshed.settings.merged(s.settings, asked<std.json.Value>(json)?)?)?
+            bloodshed.settings.encode(s.settings, false)
+        },
+        "settings.export" => std.json.encode(Held { json: .Some(std.json.encode_pretty(exported(s))) }),
+        "settings.import" => std.json.encode(imported(mut s, json, now_ms)?),
+        "tools.problems" => std.json.encode(std.mem.take(mut s.problems)),
+        "clip.get" => {
+            let key = asked<Entry>(json)?.key_among(bloodshed.wire.KIND_CLIP, s.clips.map({ c => c.key.clone() }))
+            std.json.encode(bloodshed.clip.find(s.clips, key) ?? fail missing("That is no longer in the history"))
+        },
+        "clip.clear" => {
+            s.clear_clips()?
+            "{}"
+        },
+        "text.list" => {
+            let all: Vec<bloodshed.text.Tool> = []
+            for t in bloodshed.text.TOOLS { all.push(t.clone()) }
+            std.json.encode(all)
+        },
+        "text.run" => {
+            let r = asked<Run>(json)?
+            std.json.encode(try { Ran { output: bloodshed.text.run(r.id, r.input, now_ms, s.tz_offset_min)? } } catch { bloodshed.text.Refused { message } => Ran { output: "", error: .Some(message) } })
+        },
+        "qr" => {
+            let code = bloodshed.qr.encode(asked<Text>(json)?.text)?
+            std.json.encode(Drawn { size: code.size, rows: code.rows() })
+        },
+        "color.formats" => {
+            let c = bloodshed.colour.parse(asked<Colour>(json)?.hex) ?? fail invalid("That is not a colour. Try #ff8800, rgb(255 136 0) or teal")
+            std.json.encode(bloodshed.colour.formats(c))
+        },
+        "rename.plan" => {
+            let r = asked<Naming>(json)?
+            r.rules.date = bloodshed.dates.written((now_ms / 1000).to_i64() + s.tz_offset_min * 60, "%F")
+            r.rules.windows = std.os.target() == .Windows
+            std.json.encode(bloodshed.rename.plan(r.names, r.rules)?)
+        },
+        "layout.zones" => std.json.encode(places(s)),
+        "layout.rect" => std.json.encode(placed(s, asked<Move>(json)?)?),
+        "hosts.parse" => {
+            s.hosts = asked<Text>(json)?.text
+            std.json.encode(bloodshed.hosts.parse(s.hosts))
+        },
+        "hosts.write" => {
+            let r = asked<HostRows>(json)?
+            // Writing an empty file over the system's would cut it off from itself.
+            if r.rows.is_empty() { fail bad("There are no rows to write") }
+            std.json.encode(Text { text: bloodshed.hosts.write(r.rows, s.hosts)? })
+        },
+        _ => {
+            for k in SHELVES {
+                let area = "${k.one()}."
+                if name.starts_with(area) { return shelf_call(mut s, k, part(name, area.len(), name.len()), json, now_ms)? }
+            }
+            return .None
+        },
+    }
+    .Some(body)
+}
+
+// Snippets, quicklinks and notes.
+
+/// An item as calls and exports carry it. Notes have no name, and a quicklink's text is its address.
+@derive(std.Json)
+pub struct Entry {
+    key: str = ""
+    /// The number a row has in the results, for a request that does not know the key.
+    @std.Json(omit_empty)
+    id: Option<str> = .None
+    @std.Json(omit_empty)
+    name: Option<str> = .None
+    @std.Json(omit_empty)
+    keyword: Option<str> = .None
+    @std.Json(omit_empty)
+    text: Option<str> = .None
+    @std.Json(omit_empty)
+    url: Option<str> = .None
+    stamp: u64 = 0
+}
+
+priv fn entry(k: Shelf, i: bloodshed.snippets.Item) -> Entry {
+    let e = Entry { key: i.key.clone(), stamp: i.stamp }
+    if k != .Notes {
+        e.name = .Some(i.name.clone())
+        e.keyword = .Some(i.keyword.clone())
+    }
+    if k == .Quicklinks { e.url = .Some(i.body.clone()) } else { e.text = .Some(i.body.clone()) }
+    e
+}
+
+/// Notes come newest first; equal times keep the order they were made in.
+priv fn listed(s: State, k: Shelf) -> Vec<Entry> {
+    let items = s.items(k)
+    if k == .Notes { items.sort_by { a, b => b.stamp.cmp(a.stamp) } }
+    items.map({ i => entry(k, i) })
+}
+
+/// The key a request names, itself or by its row's `id`.
+pub fn Entry.key_among(e: Entry, kind: u8, keys: Vec<str>) -> str {
+    let (key, _argument) = bloodshed.snippets.unkeyed(e.key)
+    if !key.is_empty() { return key }
+    keys.find({ k => e.id == .Some("${bloodshed.wire.row_id(kind, k)}") }) ?? ""
+}
+
+priv fn shelf_call(mut s: State, k: Shelf, verb: str, json: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
+    if verb == "list" { return .Some(std.json.encode(listed(s, k))) }
+    if verb != "get" && verb != "save" && verb != "delete" { return .None }
+    let e = asked<Entry>(json)?
+    let next = s.items(k)
+    if verb == "save" {
+        // Saving something that has since been deleted brings it back rather than losing the text.
+        let item = made_item(k, e, now_ms, keywords(s))?
+        bloodshed.snippets.upsert(mut next, item)
+        s.keep_items(k, next)?
+        return .Some(std.json.encode(entry(k, item)))
+    }
+    let kind = if k == .Quicklinks { bloodshed.wire.KIND_QUICKLINK } else { bloodshed.wire.KIND_SNIPPET }
+    let key = e.key_among(kind, next.map({ i => i.key.clone() }))
+    let item = next.find({ i => i.key == key }) ?? fail missing("That ${k.one()} is no longer there")
+    if verb == "get" { return .Some(std.json.encode(entry(k, item))) }
+    s.drop_item(k, key)?
+    .Some("{}")
+}
+
+/// Every keyword in use, in small letters, with what it belongs to and that thing's name.
+priv fn keywords(s: State) -> Map<str, (str, str)> {
+    let out: Map<str, (str, str)> = Map.new()
+    for k in SHELVES {
+        for i in s.items(k) { if !i.keyword.is_empty() { out.insert(std.text.lower(i.keyword), ("${k.one()} ${i.key}", i.name.clone())) } }
+    }
+    out
+}
+
+/// Longer than any note, short enough that saving stays instant.
+priv const LONGEST_ITEM: u64 = 1 << 20
+
+/// Checks what was sent and turns it into an item.
+priv fn made_item(k: Shelf, e: Entry, stamp: u64, taken: Map<str, (str, str)>) -> bloodshed.snippets.Item needs { std.sys.Random } fails { Refusal, bloodshed.settings.Invalid } {
+    let key = e.key.clone()
+    if key.is_empty() || key.len() > 128 || key.contains("\u{1f}") {
+        let made = (try std.Uuid.v4()).ok() ?? fail Refusal { code: "system", message: "The system would not give any random numbers" }
+        key = made.text()
+    }
+    let body = (if k == .Quicklinks { e.url.clone() } else { e.text.clone() }) ?? fail bad("There is nothing to save")
+    if body.len() > LONGEST_ITEM { fail invalid("That is longer than a megabyte") }
+    if k == .Notes { return bloodshed.snippets.Item { key, body, stamp } }
+    if body.trim().is_empty() { fail invalid(if k == .Snippets { "A snippet needs some text" } else { "A quicklink needs an address" }) }
+    if k == .Quicklinks { body = bloodshed.quicklinks.checked(body)? }
+    let name = (e.name.clone() ?? "").trim()
+    if name.is_empty() { name = if k == .Snippets { bloodshed.snippets.first_line(body, 60) } else { bloodshed.quicklinks.site(body) } }
+    if name.contains("\n") || name.len() > 400 { fail invalid("A name has to be one short line") }
+    let keyword = (e.keyword.clone() ?? "").trim()
+    if std.text.split_whitespace(keyword).len() > 1 || keyword.len() > 64 { fail invalid("A keyword has to be one short word") }
+    if taken.lookup(std.text.lower(keyword)) is .Some(holder) {
+        let (owner, called) = holder
+        if owner != "${k.one()} $key" { fail invalid("$called already uses the keyword $keyword") }
+    }
+    bloodshed.snippets.Item { key, name, keyword, body, stamp }
+}
+
+// One file with everything a person has set up. The clipboard stays out of it.
+
+/// A file's text, inside a call.
+@derive(std.Json)
+priv struct Held { json: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Export {
+    bloodshed: Option<u64> = .None
+    settings: Option<std.json.Value> = .None
+    /// Read one at a time, so that a bad entry costs only itself.
+    snippets: Vec<std.json.Value> = []
+    quicklinks: Vec<std.json.Value> = []
+    notes: Vec<std.json.Value> = []
+}
+
+@derive(std.Json)
+priv struct Imported {
+    settings: std.json.Value
+    snippets: u64 = 0
+    quicklinks: u64 = 0
+    notes: u64 = 0
+    /// What was left out, and why.
+    skipped: Vec<str> = []
+}
+
+priv fn as_value(json: str) -> std.json.Value { (try std.json.Value.parse(json)).ok() ?? .Null }
+
+priv fn exported(s: State) -> Export {
+    let out = Export { bloodshed: .Some(1), settings: .Some(as_value(bloodshed.settings.encode(s.settings, false))) }
+    out.snippets = listed(s, .Snippets).map({ e => as_value(std.json.encode(e)) })
+    out.quicklinks = listed(s, .Quicklinks).map({ e => as_value(std.json.encode(e)) })
+    out.notes = listed(s, .Notes).map({ e => as_value(std.json.encode(e)) })
+    out
+}
+
+/// What to call an entry that was left out. A note goes by its first line.
+priv fn called(v: std.json.Value) -> str {
+    let name = bloodshed.store.text_or(v, "name", "")
+    if name.is_empty() { name = bloodshed.snippets.first_line(bloodshed.store.text_or(v, "text", ""), 60) }
+    if name.is_empty() { "An entry" } else { name }
+}
+
+priv fn content(i: bloodshed.snippets.Item) -> str { "${i.name}\0${i.keyword}\0${i.body}" }
+
+/// Adds what a file holds to what is here. The same key replaces unless the one here is newer, the
+/// same content is not repeated, and an entry that is left out is named.
+priv fn imported(mut s: State, json: str, now_ms: u64) -> Imported needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
+    let doc = asked<Export>(asked<Held>(json)?.json ?? json.clone())?
+    if doc.bloodshed is .None { fail invalid("This is not a Bloodshed export") }
+    // Everything is checked before anything is saved.
+    let settings = bloodshed.settings.merged(s.settings, doc.settings ?? as_value("{}"))?
+    let out = Imported { settings: .Null }
+    let taken = keywords(s)
+    let lists: Vec<Vec<bloodshed.snippets.Item>> = []
+    let counts: Vec<u64> = []
+    for (k, given) in [(Shelf.Snippets, doc.snippets), (.Quicklinks, doc.quicklinks), (.Notes, doc.notes)] {
+        let next = s.items(k)
+        let here: Set<str> = Set.new()
+        let at: Map<str, u64> = Map.new()
+        for i in 0..next.len() {
+            let _new = here.insert(content(next[i]))
+            at.insert(next[i].key.clone(), i)
+        }
+        let n: u64 = 0
+        for v in given {
+            try {
+                let e = asked<Entry>(v.encode())?
+                let item = made_item(k, e, if e.stamp == 0 { now_ms } else { e.stamp }, taken)?
+                if here.contains(content(item)) { continue }
+                let word = std.text.lower(item.keyword)
+                if at.lookup(item.key) is .Some(old) {
+                    if next[old].stamp > item.stamp { fail invalid("The one here is newer") }
+                    let _word = taken.remove(std.text.lower(next[old].keyword))
+                    let _was = here.remove(content(next[old]))
+                    next[old] = item.clone()
+                } else {
+                    at.insert(item.key.clone(), next.len())
+                    next.push(item.clone())
+                }
+                let _new = here.insert(content(item))
+                if !word.is_empty() { taken.insert(word, ("${k.one()} ${item.key}", item.name.clone())) }
+                n += 1
+            } catch { Refusal { message, .. } | bloodshed.settings.Invalid { message } => out.skipped.push("${called(v)}: $message") }
+        }
+        lists.push(next)
+        counts.push(n)
+    }
+    s.keep_settings(settings)?
+    for i in 0..3u64 { if counts[i] > 0 { s.keep_items(SHELVES[i], lists[i])? } }
+    Imported { settings: as_value(bloodshed.settings.encode(s.settings, false)), snippets: counts[0], quicklinks: counts[1], notes: counts[2], skipped: out.skipped }
+}
+
+// Windows.
+
+/// A place for a window. Displays with fractional scaling can report halves.
+@derive(Copy, std.Json)
+priv struct Place {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+}
+
+priv fn whole(v: f64) -> i64 { std.f64.round(std.num.min(std.num.max(v, -1.0e10), 1.0e10)).to_i64() }
+
+/// `.None` for a place that nothing can be done with.
+priv fn sound(place: Option<Place>) -> Option<bloodshed.layout.Rect> {
+    let p = place?
+    let r = bloodshed.layout.Rect { x: whole(p.x), y: whole(p.y), w: whole(p.w), h: whole(p.h) }
+    if r.sound() { .Some(r) } else { .None }
+}
+
+@derive(std.Json)
+priv struct Move {
+    name: str = ""
+    window: Option<Place> = .None
+    before: Option<Place> = .None
+    work: Option<Place> = .None
+    displays: Vec<Place> = []
+    gap: f64 = 0.0
+}
+
+@derive(std.Json)
+priv struct Spot {
+    @std.Json(omit_empty)
+    name: Option<str> = .None
+    @std.Json(omit_empty)
+    label: Option<str> = .None
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+/// Every place a window can go, in thousandths of the work area.
+priv fn places(s: State) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let whole = bloodshed.layout.Rect { x: 0, y: 0, w: 1000, h: 1000 }
+    for t in bloodshed.layout.TILES {
+        if bloodshed.layout.rect(t.name, whole, 0, .None, []) is .Some(r) {
+            out.push(Spot { name: .Some(t.name.clone()), label: .Some(t.label.clone()), x: r.x, y: r.y, w: r.w, h: r.h })
+        }
+    }
+    for z in s.settings.zones { out.push(Spot { name: .Some("zone:${z.name}"), label: .Some(z.name.clone()), x: z.x, y: z.y, w: z.w, h: z.h }) }
+    out
+}
+
+priv fn placed(s: State, m: Move) -> Spot fails { Refusal } {
+    let window = sound(m.window)
+    let displays: Vec<bloodshed.layout.Rect> = []
+    for d in m.displays { if sound(.Some(d)) is .Some(r) { displays.push(r) } }
+    let found = match m.name {
+        "next-display" | "previous-display" => bloodshed.layout.to_display(window ?? fail bad("Moving between displays needs the window's place"), displays, if m.name == "next-display" { 1 } else { -1 }),
+        "restore" => bloodshed.layout.restored(sound(m.before) ?? fail missing("This window has not been moved yet"), displays),
+        _ => {
+            let work = sound(m.work) ?? fail bad("The work area is missing or empty")
+                        let step = if window is .Some(now) { bloodshed.layout.repeated(m.name, work, whole(m.gap), now) } else { m.name.clone() }
+            bloodshed.layout.rect(step, work, whole(m.gap), window, s.settings.zones)
+        },
+    }
+    let r = found ?? fail missing("There is no place called \"${m.name}\"")
+    Spot { x: r.x, y: r.y, w: r.w, h: r.h }
+}

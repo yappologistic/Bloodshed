@@ -1,0 +1,234 @@
+/// The calculator's functions.
+namespace bloodshed.calc
+
+/// Every function, with the fewest and the most values it takes.
+priv const FUNCTIONS: [(str, u64, u64); 51] = [
+    ("abs", 1, 1), ("sign", 1, 1), ("floor", 1, 1), ("ceil", 1, 1), ("trunc", 1, 1), ("frac", 1, 1), ("round", 1, 2), ("exp", 1, 1), ("sqrt", 1, 1), ("cbrt", 1, 1),
+    ("root", 2, 2), ("pow", 2, 2), ("mod", 2, 2), ("ln", 1, 1), ("log", 1, 2), ("log2", 1, 1), ("log10", 1, 1), ("fact", 1, 1), ("factorial", 1, 1), ("ncr", 2, 2),
+    ("choose", 2, 2), ("npr", 2, 2), ("sin", 1, 1), ("cos", 1, 1), ("tan", 1, 1), ("asin", 1, 1), ("acos", 1, 1), ("atan", 1, 1), ("atan2", 2, 2), ("sinh", 1, 1),
+    ("cosh", 1, 1), ("tanh", 1, 1), ("asinh", 1, 1), ("acosh", 1, 1), ("atanh", 1, 1), ("rad", 1, 1), ("torad", 1, 1), ("todeg", 1, 1), ("max", 1, 999), ("min", 1, 999),
+    ("sum", 1, 999), ("product", 1, 999), ("avg", 1, 999), ("average", 1, 999), ("mean", 1, 999), ("median", 1, 999), ("var", 1, 999), ("stdev", 1, 999), ("hypot", 1, 999), ("gcd", 1, 999),
+    ("lcm", 1, 999),
+]
+
+/// How many values `name` takes.
+priv fn function(name: str) -> Option<(u64, u64)> {
+    for (f, least, most) in FUNCTIONS { if std.text.eq_ignore_ascii_case(f, name) { return .Some((least, most)) } }
+    .None
+}
+
+priv fn arguments(mut p: Parser, s: str, at: u64) -> Vec<Num> fails { Fault } {
+    // `sqrt 16`, `sin 30°`: one value without brackets.
+    if !eat(mut p, s, "(") { return [power(mut p, s)?] }
+    let out: Vec<Num> = []
+    p.calls += 1
+    while !eat(mut p, s, ")") {
+        if !out.is_empty() && !eat(mut p, s, ",") && !eat(mut p, s, ";") { fail unclosed(s, p.at, at) }
+        out.push(binary(mut p, s, 0)?)
+    }
+    p.calls -= 1
+    out
+}
+
+priv fn call(mut p: Parser, s: str, name: str, at: u64) -> Num fails { Fault } {
+    let args = arguments(mut p, s, at)?
+    let (least, most) = function(name) ?? (1u64, 1u64)
+    if args.is_empty() { fail Fault { at, why: "$name needs a value" } }
+    if args.len() < least { fail Fault { at, why: "$name needs two values" } }
+    if args.len() > most { fail Fault { at, why: "$name takes fewer values" } }
+    let out = result(name, args, at)?
+    // These two answer with one of the values, just as it was.
+    if name == "max" || name == "min" { out } else { like(args, out) }
+}
+
+/// `out`, no more exact than what it was worked out from.
+priv fn like(from: Vec<Num>, out: Num) -> Num {
+    for n in from { if n is .Real(_) { return .Real(out.to_f64()) } }
+    out.clone()
+}
+
+priv fn result(name: str, args: Vec<Num>, at: u64) -> Num fails { Fault } {
+    let a = args[0].clone()
+    let x = a.to_f64()
+    let count = Num.from_u64(args.len())
+    match name {
+        "abs" => if a.is_neg() { a.neg() } else { a },
+        "sign" => if a.is_zero() { a } else if a.is_neg() { count.neg() } else { count },
+        "floor" | "ceil" | "trunc" | "frac" => rounded(a, name),
+        "round" => {
+            let places = if args.len() == 2 { args[1].to_i64() ?? 999 } else { 0 }
+            if places.abs() > 300 { fail Fault { at, why: "Round to a whole number of places" } }
+            let scale = raise(Num.from_u64(10), .Exact(rational.Rational.from_i64(places)), at)?
+            divide(rounded(a.mul(scale), "round"), scale, at)?
+        },
+        "sqrt" => root(a, 2, at)?,
+        "cbrt" => root(a, 3, at)?,
+        // `root(3, 27)`: the degree comes first, as it is said.
+        "root" => root(args[1], a.to_i64() ?? 0, at)?,
+        "pow" => raise(a, args[1], at)?,
+        "mod" => a.sub(args[1].mul(rounded(divide(a, args[1], at)?, "floor"))),
+        "exp" => .Real(std.f64.exp(x)),
+        "ln" => logarithm(a, .Real(std.f64.E), std.f64.ln(x), at)?,
+        "log2" => logarithm(a, Num.from_u64(2), std.f64.log2(x), at)?,
+        "log" | "log10" => if args.len() == 2 { logarithm(a, args[1], std.f64.ln(x) / std.f64.ln(args[1].to_f64()), at)? } else { logarithm(a, Num.from_u64(10), std.f64.log10(x), at)? },
+        "fact" | "factorial" => factorial(a, at)?,
+        "ncr" | "choose" => pick(false, a, args[1], at)?,
+        "npr" => pick(true, a, args[1], at)?,
+        "sin" => clean(std.f64.sin(x), x),
+        "cos" => clean(std.f64.cos(x), x),
+        "tan" => if clean(std.f64.cos(x), x).is_zero() { fail Fault { at, why: "The tangent is undefined here" } } else { clean(std.f64.tan(x), x) },
+        "asin" | "acos" => if x.abs() > 1.0 { fail Fault { at, why: "$name needs a value from -1 to 1" } } else { .Real(if name == "asin" { std.f64.asin(x) } else { std.f64.acos(x) }) },
+        "atan" => .Real(std.f64.atan(x)),
+        "atan2" => .Real(std.f64.atan2(x, args[1].to_f64())),
+        "sinh" => .Real(std.f64.sinh(x)),
+        "cosh" => .Real(std.f64.cosh(x)),
+        "tanh" => .Real(std.f64.tanh(x)),
+        "asinh" => .Real(std.f64.copysign(std.f64.ln(x.abs() + std.f64.hypot(x, 1.0)), x)),
+        "acosh" => if x < 1.0 { fail Fault { at, why: "acosh needs a value of 1 or more" } } else { .Real(std.f64.ln(x + std.f64.sqrt(x * x - 1.0))) },
+        "atanh" => if x.abs() >= 1.0 { fail Fault { at, why: "atanh needs a value between -1 and 1" } } else { .Real(0.5 * std.f64.ln((1.0 + x) / (1.0 - x))) },
+        "rad" | "torad" => a.mul(.Real(std.f64.PI / 180.0)),
+        "todeg" => a.mul(.Real(180.0 / std.f64.PI)),
+        "max" | "min" => {
+            for b in args { if b.cmp(a) == (if name == "max" { .Greater } else { .Less }) { a = b.clone() } }
+            a
+        },
+        "sum" => {
+            for i in 1..args.len() { a = a.add(args[i]) }
+            a
+        },
+        "product" => {
+            for i in 1..args.len() { a = a.mul(args[i]) }
+            a
+        },
+        "avg" | "average" | "mean" => divide(result("sum", args, at)?, count, at)?,
+        "median" => {
+            let sorted = args.clone()
+            sorted.sort_by { l, r => l.cmp(r) }
+            divide(sorted[(args.len() - 1) / 2].add(sorted[args.len() / 2]), Num.from_u64(2), at)?
+        },
+        "hypot" => {
+            let squares: Vec<Num> = []
+            for b in args { squares.push(b.mul(b)) }
+            root(result("sum", squares, at)?, 2, at)?
+        },
+        "var" => {
+            let mean = result("mean", args, at)?
+            let squares: Vec<Num> = []
+            for b in args { squares.push(b.sub(mean).mul(b.sub(mean))) }
+            result("mean", squares, at)?
+        },
+        "stdev" => root(result("var", args, at)?, 2, at)?,
+        _ => {
+            let acc = whole(a, at)?.abs()
+            for b in args {
+                let next = whole(b, at)?.abs()
+                let shared = acc.clone()
+                let rest = next.clone()
+                while !rest.is_zero() {
+                    let r = shared.rem(rest) ?? rest.clone()
+                    shared = rest
+                    rest = r
+                }
+                acc = if name == "gcd" { shared } else { acc.mul(next.div(shared) ?? next.clone()) }
+                if acc.bit_len() > MAX_BITS { fail Fault { at, why: "The answer is too large" } }
+            }
+            from_big(acc)
+        },
+    }
+}
+
+/// Rounds away the error `sin(pi)` leaves behind, which grows with `x`.
+priv fn clean(y: f64, x: f64) -> Num { .Real(if y.abs() < 1.0e-15 * std.f64.min(x.abs(), 1.0e6) { 0.0 } else { y }) }
+
+/// `near`, or the whole number beside it when the base raised to that is exactly `n`.
+priv fn logarithm(n: Num, base: Num, near: f64, at: u64) -> Num fails { Fault } {
+    if n.is_zero() || n.is_neg() { fail Fault { at, why: "A logarithm needs a value above zero" } }
+    let b = base.to_f64()
+    if b <= 0.0 || b == 1.0 { fail Fault { at, why: "The base must be above zero and not 1" } }
+    if near.abs() < 5000.0 {
+        let power = Num.Exact(rational.Rational.from_i64(std.f64.round(near).to_i64()))
+        if n is .Exact(want) && raise(base, power, at)? is .Exact(got) && got == want { return power }
+    }
+    .Real(near)
+}
+
+/// The root of a number that has a whole one, or a ratio of two.
+priv fn exact_root(r: rational.Rational, degree: u64) -> Option<rational.Rational> {
+    let parts: Vec<std.bigint.BigInt> = []
+    for n in [r.num(), r.den()] {
+        // Newton from above: the first guess is a power of two past the root, then it only falls.
+        let guess = std.bigint.BigInt.one().shl(n.bit_len() / degree + 1)
+        while !guess.is_zero() {
+            let below = n.div(guess.pow(degree.to_u32() - 1)) ?? std.bigint.BigInt.zero()
+            let next = guess.mul(std.bigint.BigInt.from_u64(degree - 1)).add(below).div(std.bigint.BigInt.from_u64(degree)) ?? std.bigint.BigInt.zero()
+            if next.cmp(guess) != .Less { break }
+            guess = next
+        }
+        if guess.pow(degree.to_u32()) != n { return .None }
+        parts.push(guess)
+    }
+    (try rational.Rational.from_bigint_ratio(parts[0], parts[1])).ok()
+}
+
+priv fn root(x: Num, degree: i64, at: u64) -> Num fails { Fault } {
+    if degree < 1 || degree > 1000 { fail Fault { at, why: "The degree must be a whole number from 1 to 1000" } }
+    if x.is_neg() {
+        if degree % 2 == 0 { fail Fault { at, why: "A negative number has no real ${if degree == 2 { "square root" } else { "root here" }}" } }
+        return root(x.neg(), degree, at)?.neg()
+    }
+    if x is .Exact(r) && exact_root(r, degree.to_u64()) is .Some(out) { return .Exact(out.clone()) }
+    .Real(if degree == 2 { std.f64.sqrt(x.to_f64()) } else { std.f64.pow(x.to_f64(), 1.0 / degree.to_f64()) })
+}
+
+priv fn raise(base: Num, exp: Num, at: u64) -> Num fails { Fault } {
+    if base.is_zero() && exp.is_neg() { fail Fault { at, why: "Cannot divide by zero" } }
+    if base is .Exact(b) && exp is .Exact(e) {
+        // `27^(1/3)` is a root and then a power.
+        let degree = e.den().to_i64_checked() ?? 9999
+        let from = if degree == 1 { Option.Some(b.clone()) } else if degree <= 1000 && !b.is_neg() { exact_root(b, degree.to_u64()) } else { Option.None<rational.Rational> }
+        let times = e.num().to_i64_checked() ?? std.i64.MAX
+        if from is .Some(r) {
+            let size = std.num.max(r.num().bit_len(), r.den().bit_len())
+            // 0, 1 and -1 only care whether the exponent is odd.
+            if size <= 1 && times != 0 { times = if e.num().bit_and(std.bigint.BigInt.one()).is_zero() { 2 } else { 1 } }
+            if times.abs() <= (MAX_BITS / std.num.max(size, 1)).to_i64() && (try r.pow(times.to_i32())).ok() is .Some(out) {
+                return .Exact(out.clone())
+            }
+        }
+    }
+    let y = exp.to_f64()
+    if base.is_neg() && std.f64.trunc(y) != y { fail Fault { at, why: "A negative number has no real root here" } }
+    .Real(std.f64.pow(base.to_f64(), y))
+}
+
+/// The ways to pick `k` of `n`, in order or in any.
+priv fn pick(ordered: bool, n: Num, k: Num, at: u64) -> Num fails { Fault } {
+    let from = n.to_i64() ?? -1
+    let steps = k.to_i64() ?? -1
+    if from < 0 || steps < 0 { fail Fault { at, why: "This needs whole numbers, zero or more" } }
+    if steps > from { return Num.from_u64(0) }
+    if !ordered { steps = std.num.min(steps, from - steps) }
+    if steps > 1000 { fail Fault { at, why: "The answer is too large" } }
+    let out = std.bigint.BigInt.one()
+    for i in 0..steps {
+        out = out.mul(std.bigint.BigInt.from_i64(from - i))
+        if !ordered { out = out.div(std.bigint.BigInt.from_i64(i + 1)) ?? out.clone() }
+    }
+    from_big(out)
+}
+
+priv fn factorial(n: Num, at: u64) -> Num fails { Fault } {
+    let k = n.to_i64() ?? -1
+    if k < 0 { fail Fault { at, why: "Factorial needs a whole number, zero or more" } }
+    if k > 170 { fail Fault { at, why: "The answer is too large" } }
+    pick(true, n, n, at)?
+}
+
+priv fn divide(a: Num, b: Num, at: u64) -> Num fails { Fault } {
+    // A divisor that no longer fits would quietly make the answer zero.
+    if std.f64.is_infinite(b.to_f64()) && b is .Real(_) { fail Fault { at, why: "The answer is too small" } }
+    try { a.div(b)? } catch { std.DivByZero {} => fail Fault { at, why: "Cannot divide by zero" } }
+}
+
+priv fn whole(n: Num, at: u64) -> std.bigint.BigInt fails { Fault } { n.to_int() ?? fail Fault { at, why: "This needs a whole number" } }
+priv fn from_big(move n: std.bigint.BigInt) -> Num { settle(rational.Rational.from_bigint(n)) }

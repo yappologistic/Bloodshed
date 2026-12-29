@@ -1,0 +1,197 @@
+namespace bloodshed.settings
+
+priv fn json(text: str) -> std.json.Value { (try std.json.Value.parse(text)).ok() ?? std.json.Value.Null }
+
+priv fn same(a: Settings, b: Settings) -> bool { encode(a, true) == encode(b, true) }
+
+priv fn refusal(change: str) -> str {
+    try {
+        let _s = merged(defaults(), json(change))?
+        "accepted"
+    } catch { Invalid { message } => message }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text(path)).ok() ?? "missing" }
+
+test "a new folder starts from the defaults and a saved change comes back" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        let first = open("/data")
+        assert same(first.settings, defaults()) && first.problems.is_empty() && first.writable
+        let changed = merged(first.settings, json("{\"sounds\":false,\"clip_limit\":20,\"aliases\":{\"file-search\":\"ff\"},\"zones\":[{\"name\":\"Left\",\"x\":0,\"y\":0,\"w\":400,\"h\":1000}],\"text_scale\":1.25}"))?
+        save("/data", changed)?
+        let again = open("/data")
+        assert same(again.settings, changed) && again.problems.is_empty()
+        assert again.settings.zones[0].w == 400 && !again.settings.sounds && again.settings.aliases.get("file-search")? == "ff"
+    }
+}
+
+test "keys from a newer version survive a round trip untouched" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        bloodshed.store.save("/data", FILE, "{\"version\":9,\"sounds\":false,\"future\":{\"a\":[1,2.50]},\"later\":\"x\"}")?
+        let opened = open("/data")
+        assert opened.problems.is_empty() && opened.settings.extra.len() == 2
+        save("/data", merged(opened.settings, json("{\"clip_days\":7}"))?)?
+        let kept = json(read("/data/settings.json"))
+        assert kept.get("future")?.get("a")?.at(1)?.as_f64() == .Some(2.5)
+        assert kept.get("later")?.as_str() == .Some("x") && kept.get("clip_days")?.as_u64() == .Some(7)
+    }
+}
+
+test "what this version cannot use is still there after it saves" {
+    provide { std.sys.MemFs } {
+        let dir = "/data"
+        bloodshed.store.prepare(dir)?
+        bloodshed.store.save(dir, FILE, ("{\"skin\":\"from-next-year\",\"later\":null,\"huge\":123456789012345678901234567890}"))?
+        let o = open(dir)
+        assert o.problems.is_empty()
+        save(dir, o.settings)?
+        let file = json(read(std.path.join(dir, FILE)))
+        assert bloodshed.store.text_or(file, "skin", "") == "from-next-year"
+        assert file.get_view("later") is .Some(v) && v.is_null()
+        assert read(std.path.join(dir, FILE)).contains("123456789012345678901234567890")
+        assert bloodshed.store.text_or(json(encode(o.settings, false)), "skin", "") == SKINS[0]
+    }
+}
+
+test "any settings survive being written and read" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let words = ["", "a", " b ", "\"", "\\", "é漢", "ctrl+k", "shift+F5", "{}", "\n\u{1}"]
+    let s = defaults()
+    for _n in 0..t.pick(12) {
+        let w = words[t.pick(10)]
+        let v = words[t.pick(10)]
+        let x = (50 + t.pick(200)).to_f64() / 97.0
+        let change = match t.pick(8) {
+            0 => "{\"text_scale\":$x}",
+            1 => "{\"clip_limit\":${t.pick(6000)}}",
+            2 => "{\"aliases\":{${std.json.encode(w)}:${std.json.encode(v)}}}",
+            3 => "{\"hotkeys\":{${std.json.encode(w)}:${std.json.encode(v)}}}",
+            4 => "{\"file_roots\":[${std.json.encode(w)},${std.json.encode(v)}]}",
+            5 => "{${std.json.encode(w)}:{${std.json.encode(v)}:[1.50,null]}}",
+            6 => "{\"skin\":${std.json.encode(w)},\"sounds\":${t.bool()}}",
+            _ => "{\"zones\":[{\"name\":${std.json.encode(w)},\"x\":${t.pick(1100)},\"y\":0,\"w\":50,\"h\":${t.pick(1100)}}]}",
+        }
+        // A refused change changes nothing.
+        if (try merged(s, json(change))) is .Ok(next) { s = next }
+        assert same(merged(defaults(), json(encode(s, true)))?, s)
+    }
+}
+
+test "a file that is not JSON is set aside whole, each time" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        for (text, aside) in [("{\"sounds\": fal", "settings.json.broken"), ("[]", "settings.json.broken-2"), ("", "settings.json.broken-3")] {
+            bloodshed.store.save("/data", FILE, text)?
+            let opened = open("/data")
+            assert same(opened.settings, defaults()) && opened.problems.len() == 1 && opened.problems[0].contains(aside)
+            assert read("/data/$aside") == text
+            assert !std.sys.Fs.exists("/data/settings.json")?
+        }
+    }
+}
+
+test "one wrong value costs only itself and is kept aside" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        let text = "{ \"sounds\": false, \"clip_limit\": \"many\",\"quality\":\"low\"}"
+        bloodshed.store.save("/data", FILE, text)?
+        let opened = open("/data")
+        assert !opened.settings.sounds && opened.settings.quality == "low" && opened.settings.clip_limit == 500
+        assert opened.problems.len() == 1 && opened.problems[0].contains("clip_limit")
+        assert read("/data/settings.json.broken") == text
+    }
+}
+
+test "a bad change is refused with a reason and changes nothing" {
+    for (change, part) in [
+        ("[]", "object"), ("{\"sounds\":1}", "true or false"), ("{\"text_scale\":9}", "0.5 to 3"), ("{\"quality\":\"best\"}", "auto, full, low"), ("{\"hotkey\":\"space\"}", "one more key"), ("{\"hotkey\":\"ctrl+shift\"}", "one more key"),
+        ("{\"clip_limit\":0}", "1 to 5000"), ("{\"clip_limit\":1.5}", "whole number"), ("{\"file_roots\":\"x\"}", "list"), ("{\"aliases\":{\"a\":1}}", "text"), ("{\"hotkeys\":{\"a\":\"ctrl+k\",\"b\":\"Ctrl+K\"}}", "twice"),
+        ("{\"zones\":[{\"name\":\"A\",\"x\":500,\"y\":0,\"w\":501,\"h\":1000}]}", "inside the screen"), ("{\"zones\":[{\"name\":\"\",\"x\":0,\"y\":0,\"w\":500,\"h\":500}]}", "name"), ("{\"sounds\":false,\"skin_tone\":6}", "0 to 5"),
+    ] {
+        if !refusal(change).contains(part) { std.test.fail_msg("$change -> ${refusal(change)}") }
+        assert refusal(change).contains(part)
+    }
+}
+
+test "null puts a default back" {
+    let s = merged(defaults(), json("{\"sounds\":false,\"hotkey\":\"ctrl+alt+k\",\"mystery\":1}"))?
+    assert !same(s, defaults())
+    assert same(merged(s, json("{\"sounds\":null,\"hotkey\":null,\"mystery\":null}"))?, defaults())
+}
+
+/// Who has a say over `path` on Windows, as identifiers, which are the same in every language and
+/// for every kind of account: who asks, then the owner, then one for each entry of the rights.
+priv fn holders(path: str) -> Vec<str> needs { std.sys.Process, std.test.Asserts } {
+    let sid = "[System.Security.Principal.SecurityIdentifier]"
+    let script = "$$ErrorActionPreference = 'Stop'; $$a = Get-Acl -LiteralPath '${path.replace("'", "''")}'; [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $$a.GetOwner($sid).Value; $$a.GetAccessRules($$true, $$true, $sid) | ForEach-Object { $$_.IdentityReference.Value }"
+    let c = std.sys.command("powershell.exe")
+    for a in ["-NoProfile", "-NonInteractive", "-Command", script] { c.args.push(a.clone()) }
+    let out: Vec<str> = []
+    try { for line in std.sys.Process.run(c)?.stdout.trim().lines() { out.push(line.trim().clone()) } } catch {
+        std.sys.IoError { kind, .. } => std.test.fail_msg("PowerShell did not start: ${kind.message()}"),
+        std.sys.Nonzero { output, .. } => std.test.fail_msg("PowerShell could not read the rights of $path: ${output.stderr}"),
+    }
+    out
+}
+
+/// What is wrong with those rights: the user needs an entry, and only the user, the system and the
+/// administrators may have one. Empty when nothing is.
+priv fn stranger(who: Vec<str>) -> str {
+    if who.len() < 3 { return "nothing but ${who.len()} names" }
+    let mine = false
+    for i in 1..who.len() {
+        if who[i] == who[0] { mine = mine || i > 1 } else if who[i] != "S-1-5-18" && who[i] != "S-1-5-32-544" { return who[i].clone() }
+    }
+    if mine { "" } else { "no entry for the user" }
+}
+
+test "only the user, the system and the administrators pass for private" {
+    // The built-in administrator, another person, and everyone.
+    let of: fn(str) -> str = { who => stranger(who.replace("me", "S-1-5-21-1-2-3-500").replace("other", "S-1-5-21-1-2-3-1001").split(" ")) }
+    assert of("me me S-1-5-18 S-1-5-32-544 me") == "" && of("me S-1-5-32-544 me") == ""
+    assert of("me me me S-1-1-0") == "S-1-1-0"
+    assert of("me me other me") == "S-1-5-21-1-2-3-1001" && of("me other me") == "S-1-5-21-1-2-3-1001"
+    // The user left out, and no answer at all.
+    assert of("me me S-1-5-18") != "" && of("") != ""
+}
+
+/// On Windows the shell keeps its data in the user's Local AppData folder. Windows gives that folder
+/// to the user, the system and the administrators, and what is made in it inherits exactly that. So
+/// the promise to keep is that nothing we make opens it to anybody else.
+test "files are readable by their owner alone" {
+    provide { std.sys.Host } {
+        if std.os.windows() {
+            let dir = std.path.join(std.os.env("LOCALAPPDATA")?, "bloodshed-test-${std.os.current_pid()}")
+            defer { let _ = try std.sys.Fs.remove_tree(dir) }
+            let data = std.path.join(dir, "data")
+            let state = bloodshed.tools.open(data)
+            bloodshed.tools.ingest(mut state, 1, [bloodshed.wire.Record { key: "k", title: "a secret", keywords: "text", stamp: 1 }])
+            save(data, defaults())?
+            for path in [data, std.path.join(data, FILE), std.path.join(data, bloodshed.clip.FILE), std.path.join(data, "clips")] {
+                let who = holders(path)
+                let wrong = stranger(who)
+                std.test.assert_msg(wrong.is_empty(), "$path is not private because of $wrong. User, owner, entries: ${std.json.encode(who)}")
+            }
+            return
+        }
+        let dir = std.test.TempDir.with_prefix("bloodshed")?
+        defer dir.close_quiet()
+        let data = "${dir.path()}/a/data"
+        bloodshed.store.prepare(data)?
+        save(data, defaults())?
+        let folder = std.sys.Fs.stat(data)?.mode & 0o777
+        let file = std.sys.Fs.stat("$data/settings.json")?.mode & 0o777
+        assert folder == 0o700 && file == 0o600
+    }
+}
+
+test "a file that cannot be read is never written over" {
+    provide { std.sys.MemFs } {
+        // A folder where the file should be: reading fails and it is not ours to move.
+        bloodshed.store.prepare("/data/settings.json")?
+        let opened = open("/data")
+        assert !opened.writable && opened.problems.len() == 1 && same(opened.settings, defaults())
+    }
+}

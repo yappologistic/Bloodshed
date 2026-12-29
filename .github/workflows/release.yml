@@ -1,0 +1,57 @@
+# A tag builds everything, uses the packages once more, checks every file, and makes the release.
+# Started by hand it does all of that except make the release. So does the label "rehearsal" on a pull
+# request, because GitHub starts nothing by hand that is not on the default branch yet.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  packages:
+    name: Packages
+    # Everything below needs this job, so another label starts nothing, nor does any label on a pull
+    # request from a fork.
+    if: >-
+      github.repository == 'yappologistic/Bloodshed' && (github.event_name != 'pull_request' ||
+      (github.event.label.name == 'rehearsal' && github.event.pull_request.head.repo.full_name == github.repository))
+    uses: ./.github/workflows/build.yml
+    with: { release: true }
+
+  desktop:
+    name: Desktop
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: packages
+    uses: ./.github/workflows/desktop-check.yml
+
+  install:
+    name: Install
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: packages
+    uses: ./.github/workflows/distro-check.yml
+
+  publish:
+    name: Check and publish
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: [packages, desktop, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # makes the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'package-*', path: dist, merge-multiple: true }
+      - run: bash packaging/checksums.sh write && bash packaging/checksums.sh complete
+      - name: Create the release
+        if: github.ref_type == 'tag'
+        run: bash packaging/release.sh "$GITHUB_REF_NAME"
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type != 'tag'
+        with: { name: release-rehearsal, path: dist/, retention-days: 7 }

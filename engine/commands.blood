@@ -1,0 +1,154 @@
+/// Everything Bloodshed can do by name. A command's key is what aliases, hotkeys and scripts refer
+/// to, so keys never change once shipped.
+namespace bloodshed.commands
+
+/// What running a command comes to.
+@derive(Copy, Eq)
+pub enum Does {
+    /// Open a page, `what`, given `arg`.
+    View,
+    /// Ask the system for `what`.
+    System,
+    /// The same, after a question: what it would lose is gone for good.
+    Ask,
+    /// Put the active window where `what` says.
+    Snap,
+    /// Wear `what`.
+    Skin,
+    /// Empty the clipboard history, after a question.
+    ClearClips,
+}
+
+pub struct Command {
+    pub key: str
+    pub title: str
+    pub subtitle: str = ""
+    pub glyph: str
+    /// What people type when they do not know the title.
+    pub words: str
+    pub does: Does
+    pub what: str = ""
+    pub arg: str = ""
+}
+
+/// In a row's flags: running it needs the work area of the active window's screen.
+pub const NEEDS_SCREEN: u32 = 1
+
+priv fn snap(place: str, title: str, words: str) -> Command {
+    Command { key: "snap-${place}", title: title.clone(), subtitle: "Move the active window", glyph: "snap", words: "${words} snap tile window arrange resize", does: .Snap, what: place.clone() }
+}
+
+priv fn skin(name: str, title: str, look: str) -> Command {
+    Command { key: "skin-${name}", title: "Skin: ${title}", subtitle: look.clone(), glyph: "color", words: "theme look appearance colours colors", does: .Skin, what: name.clone() }
+}
+
+/// The whole list, plus one command for each of the user's own zones.
+pub fn all(zones: Vec<str>) -> Vec<Command> {
+    let out: Vec<Command> = [
+        Command { key: "files", title: "Search files", subtitle: "Find files and folders by name", glyph: "file", words: "find documents folders disk open", does: .View, what: "files" },
+        Command { key: "clipboard", title: "Clipboard history", subtitle: "Everything you copied", glyph: "clipboard", words: "paste copied clips pasteboard history cut", does: .View, what: "clipboard" },
+        Command { key: "clear-clipboard", title: "Clear clipboard history", subtitle: "Pinned clips stay", glyph: "trash", words: "delete wipe erase copied privacy forget", does: .ClearClips, what: "clear-clipboard" },
+        Command { key: "emoji", title: "Emoji and symbols", subtitle: "Find one by name", glyph: "emoji", words: "emoticon smiley character arrow symbol unicode kaomoji", does: .View, what: "emoji" },
+        Command { key: "snippets", title: "Snippets", subtitle: "Text you use again and again", glyph: "snippet", words: "templates canned replies text expansion", does: .View, what: "snippets" },
+        Command { key: "new-snippet", title: "New snippet", subtitle: "Save a piece of text to paste later", glyph: "snippet", words: "create add template", does: .View, what: "snippet" },
+        Command { key: "quicklinks", title: "Quicklinks", subtitle: "Pages you open by name", glyph: "link", words: "bookmarks favourites favorites urls sites", does: .View, what: "quicklinks" },
+        Command { key: "new-quicklink", title: "New quicklink", subtitle: "Open a page or a search by name", glyph: "link", words: "create add bookmark url site", does: .View, what: "quicklink" },
+        Command { key: "windows", title: "Switch window", subtitle: "Go to an open window", glyph: "window", words: "open windows switcher alt tab focus", does: .View, what: "windows" },
+        Command { key: "zones", title: "Window zones", subtitle: "Draw your own places for windows", glyph: "zones", words: "layout grid custom areas snap tile", does: .View, what: "zones" },
+        Command { key: "processes", title: "Processes", subtitle: "See what is running and stop it", glyph: "process", words: "kill task manager activity monitor cpu memory quit force end hung frozen", does: .View, what: "processes" },
+        Command { key: "text", title: "Text tools", subtitle: "Format, encode, hash and convert", glyph: "text", words: "developer tools convert string", does: .View, what: "text" },
+        Command { key: "format-json", title: "Format JSON", subtitle: "Text tools", glyph: "text", words: "pretty print beautify indent lint", does: .View, what: "text", arg: "json.format" },
+        Command { key: "minify-json", title: "Minify JSON", subtitle: "Text tools", glyph: "text", words: "compact compress", does: .View, what: "text", arg: "json.minify" },
+        Command { key: "encode-base64", title: "Encode Base64", subtitle: "Text tools", glyph: "text", words: "b64", does: .View, what: "text", arg: "base64.encode" },
+        Command { key: "decode-base64", title: "Decode Base64", subtitle: "Text tools", glyph: "text", words: "b64", does: .View, what: "text", arg: "base64.decode" },
+        Command { key: "encode-url", title: "Encode for a URL", subtitle: "Text tools", glyph: "text", words: "percent escape uri query", does: .View, what: "text", arg: "url.encode" },
+        Command { key: "decode-url", title: "Decode a URL", subtitle: "Text tools", glyph: "text", words: "percent unescape uri", does: .View, what: "text", arg: "url.decode" },
+        Command { key: "hash", title: "Hash text", subtitle: "Text tools", glyph: "text", words: "sha256 sha512 sha1 md5 checksum digest", does: .View, what: "text", arg: "hash.sha256" },
+        Command { key: "uuid", title: "Make a UUID", subtitle: "Text tools", glyph: "text", words: "guid unique id random generate", does: .View, what: "text", arg: "uuid.v4" },
+        Command { key: "password", title: "Make a password", subtitle: "Text tools", glyph: "text", words: "random generate secure secret passphrase", does: .View, what: "text", arg: "password" },
+        Command { key: "change-case", title: "Change case", subtitle: "Text tools", glyph: "text", words: "upper lower title camel snake kebab capital letters", does: .View, what: "text", arg: "case.title" },
+        Command { key: "timestamp", title: "Convert a timestamp", subtitle: "Text tools", glyph: "text", words: "unix epoch date time", does: .View, what: "text", arg: "timestamp" },
+        Command { key: "decode-jwt", title: "Decode a JWT", subtitle: "Text tools", glyph: "text", words: "token json web", does: .View, what: "text", arg: "jwt.decode" },
+        Command { key: "regex", title: "Test a regular expression", subtitle: "Text tools", glyph: "text", words: "regexp pattern match", does: .View, what: "text", arg: "regex.test" },
+        Command { key: "lorem", title: "Lorem ipsum", subtitle: "Text tools", glyph: "text", words: "placeholder dummy filler text", does: .View, what: "text", arg: "lorem" },
+        Command { key: "count", title: "Count words", subtitle: "Text tools", glyph: "text", words: "characters letters lines length", does: .View, what: "text", arg: "count" },
+        Command { key: "qr", title: "Make a QR code", subtitle: "From text or a link", glyph: "qr", words: "barcode scan phone share", does: .View, what: "qr" },
+        Command { key: "color", title: "Colours", subtitle: "Convert and keep colours", glyph: "color", words: "color palette hex rgb hsl oklch convert", does: .View, what: "color" },
+        Command { key: "pick-color", title: "Pick a colour from the screen", glyph: "loupe", words: "color picker eyedropper pipette sample hex", does: .View, what: "pick-color" },
+        Command { key: "ruler", title: "Measure the screen", glyph: "ruler", words: "ruler pixels distance size width height", does: .View, what: "ruler" },
+        Command { key: "capture", title: "Capture part of the screen", glyph: "capture", words: "screenshot snip grab print screen region image", does: .View, what: "capture" },
+        Command { key: "find-pointer", title: "Find the pointer", glyph: "pointer", words: "mouse cursor lost where locate highlight", does: .View, what: "find-pointer" },
+        Command { key: "rename", title: "Rename files", subtitle: "Many at once, with a preview", glyph: "rename", words: "bulk batch file names", does: .View, what: "rename" },
+        Command { key: "resize", title: "Resize images", subtitle: "Many at once", glyph: "resize", words: "scale shrink photos pictures convert png jpg webp", does: .View, what: "resize" },
+        Command { key: "hosts", title: "Hosts file", subtitle: "Edit which names go where", glyph: "hosts", words: "etc hosts dns domain block localhost", does: .View, what: "hosts" },
+        Command { key: "notes", title: "Notes", glyph: "notes", words: "write memo scratchpad jot", does: .View, what: "notes" },
+        Command { key: "timers", title: "Timers and stopwatch", glyph: "timer", words: "countdown alarm clock pomodoro remind", does: .View, what: "timers" },
+        Command { key: "scripts", title: "Script commands", subtitle: "Run your own scripts by name", glyph: "script", words: "shell bash python automate custom", does: .View, what: "scripts" },
+        Command { key: "lock", title: "Lock the screen", glyph: "lock", words: "lock computer away", does: .System, what: "lock" },
+        Command { key: "sleep", title: "Sleep", glyph: "power", words: "suspend standby", does: .System, what: "sleep" },
+        Command { key: "restart", title: "Restart", glyph: "power", words: "reboot", does: .Ask, what: "restart" },
+        Command { key: "shutdown", title: "Shut down", glyph: "power", words: "power off turn off halt shutdown", does: .Ask, what: "shutdown" },
+        Command { key: "logout", title: "Log out", glyph: "power", words: "sign out log off logout session", does: .Ask, what: "logout" },
+        Command { key: "empty-trash", title: "Empty the trash", glyph: "trash", words: "recycle bin delete rubbish", does: .Ask, what: "empty-trash" },
+        Command { key: "volume-up", title: "Volume up", glyph: "volume", words: "louder sound", does: .System, what: "volume-up" },
+        Command { key: "volume-down", title: "Volume down", glyph: "volume", words: "quieter softer sound", does: .System, what: "volume-down" },
+        Command { key: "mute", title: "Mute or unmute", glyph: "volume", words: "silence sound volume audio", does: .System, what: "mute" },
+        Command { key: "keep-awake", title: "Keep the computer awake", subtitle: "Run it again to let it sleep", glyph: "awake", words: "caffeine prevent sleep insomnia stay on", does: .System, what: "keep-awake" },
+        Command { key: "always-on-top", title: "Keep window on top", subtitle: "The active window stays above the others", glyph: "pin", words: "always on top pin float above", does: .System, what: "always-on-top" },
+        Command { key: "always-on-top-off", title: "Stop keeping window on top", glyph: "pin", words: "always on top unpin", does: .System, what: "always-on-top-off" },
+        snap("left-half", "Snap window left", "left half"),
+        snap("right-half", "Snap window right", "right half"),
+        snap("top-half", "Snap window to the top", "top half upper"),
+        snap("bottom-half", "Snap window to the bottom", "bottom half lower"),
+        snap("top-left", "Snap window top left", "corner quarter"),
+        snap("top-right", "Snap window top right", "corner quarter"),
+        snap("bottom-left", "Snap window bottom left", "corner quarter"),
+        snap("bottom-right", "Snap window bottom right", "corner quarter"),
+        snap("left-third", "Snap window to the left third", "first"),
+        snap("center-third", "Snap window to the middle third", "centre center"),
+        snap("right-third", "Snap window to the right third", "last"),
+        snap("left-two-thirds", "Snap window to the left two thirds", "first"),
+        snap("right-two-thirds", "Snap window to the right two thirds", "last"),
+        snap("center", "Centre window", "center middle"),
+        snap("maximize", "Maximise window", "maximize full screen fill"),
+        snap("almost-maximize", "Almost maximise window", "maximize large"),
+        Command { key: "settings", title: "Settings", glyph: "settings", words: "preferences options configure hotkey shortcut", does: .View, what: "settings" },
+        Command { key: "change-skin", title: "Change skin", subtitle: "Settings", glyph: "color", words: "theme skin look appearance colours colors dark mode", does: .View, what: "settings", arg: "appearance" },
+        skin("garnet", "Garnet", "Black iron and garnet"),
+        skin("reliquary", "Reliquary", "Old gold and oxblood"),
+        skin("nightshade", "Nightshade", "Violet chrome and obsidian"),
+        skin("ossuary", "Ossuary", "Carved bone and dull silver"),
+        skin("plague", "Plague", "Green copper and wet slate"),
+        skin("ashen", "Ashen", "Burnt iron and embers"),
+        Command { key: "keyboard-settings", title: "Shortcuts and aliases", subtitle: "Settings", glyph: "keyboard", words: "hotkey keybinding shortcut alias", does: .View, what: "settings", arg: "hotkeys" },
+        Command { key: "export-settings", title: "Import or export settings", subtitle: "Settings", glyph: "backup", words: "backup restore move", does: .View, what: "settings", arg: "backup" },
+        Command { key: "welcome", title: "Welcome tour", glyph: "about", words: "introduction help getting started onboarding", does: .View, what: "welcome" },
+        Command { key: "about", title: "About Bloodshed", glyph: "about", words: "version licence license help", does: .View, what: "about" },
+        Command { key: "quit", title: "Quit Bloodshed", glyph: "power", words: "exit close stop", does: .System, what: "quit" },
+    ]
+    for z in zones {
+        if z.is_empty() { continue }
+        let c = snap("zone:${z}", "Snap window to ${z}", "zone custom")
+        c.subtitle = "Your zone"
+        out.push(c)
+    }
+    out
+}
+
+pub fn records(commands: Vec<Command>) -> Vec<bloodshed.wire.Record> {
+    let out: Vec<bloodshed.wire.Record> = Vec.with_capacity(commands.len())
+    for c in commands {
+        out.push(bloodshed.wire.Record { key: c.key.clone(), title: c.title.clone(), subtitle: c.subtitle.clone(), keywords: c.words.clone(),
+            icon: "glyph:${c.glyph}", flags: if c.does == .Snap { NEEDS_SCREEN } else { 0 } })
+    }
+    out
+}
+
+/// The question before something that cannot be taken back, and the button's promise.
+pub fn question(key: str) -> str {
+    if key == "restart" { return "Restart now? Anything unsaved is lost." }
+    if key == "shutdown" { return "Shut down now? Anything unsaved is lost." }
+    if key == "logout" { return "Log out now? Anything unsaved is lost." }
+    if key == "empty-trash" { return "Empty the trash? Its files are gone for good." }
+    "Clear the clipboard history? Pinned clips stay."
+}

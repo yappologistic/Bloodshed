@@ -1,0 +1,401 @@
+namespace bloodshed.files
+
+const NOW: u64 = 4_000_000_000_000
+
+priv fn found(f: Files, q: str) -> Vec<str> {
+    let top = bloodshed.index.Top.new()
+    top.reset(10)
+    let none: Vec<bloodshed.index.Boost> = []
+    search(f, ask(q), none, mut top)
+    let out: Vec<str> = []
+    for k in top.drain() { out.push(f.path(bloodshed.index.key_item(k))) }
+    out
+}
+
+priv fn paths(f: Files) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..f.len() { out.push(f.path(i)) }
+    out.sort()
+    out
+}
+
+/// A folder of its own for a test, spelled as the walk spells it.
+priv fn scratch(what: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let dir = tidy(std.path.join(std.sys.temp_dir(), "bloodshed-${what}-${std.os.current_pid()}"), std.os.windows())
+    let _ = try std.sys.Fs.remove_tree(dir)
+    dir
+}
+
+/// `rel` below `root`, with the separator of this system.
+priv fn at(root: str, rel: str) -> str { join(root, if std.os.windows() { rel.replace("/", "\\") } else { rel.clone() }) }
+
+priv fn all_at(root: str, rels: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rels { out.push(at(root, r)) }
+    out.sort()
+    out
+}
+
+priv fn plant(root: str, names: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for n in names {
+        let path = at(root, n)
+        std.sys.Fs.make_dir_all(split(path).0)?
+        std.sys.Fs.write_atomic(path, b"x")?
+    }
+}
+
+priv fn listed(xs: Vec<str>) -> str {
+    let s = ""
+    for x in xs {
+        if !s.is_empty() { s.push(" | ") }
+        s.push(x)
+    }
+    s
+}
+
+/// Says what was found and what should have been, for a machine nobody can look into.
+priv fn same(what: str, got: Vec<str>, want: Vec<str>) needs { std.test.Asserts } {
+    std.test.assert_msg(got == want, "${what}\n  found    ${listed(got)}\n  expected ${listed(want)}")
+}
+
+/// Runs a line in the Windows shell and answers what it said if it went wrong.
+priv fn shell(line: str) -> str needs { std.sys.Process } {
+    try {
+        let _ = std.sys.Process.run(std.sys.Command.win_shell("cmd.exe", line))?
+        ""
+    } catch {
+        std.sys.IoError { kind, path } => "$line: ${kind.message()} $path",
+        std.sys.Nonzero { output, .. } => "$line: ${output.stdout} ${output.stderr}",
+    }
+}
+
+/// Makes `link` lead to the folder `to`: a junction on Windows, which needs no special right.
+priv fn lead(link: str, to: str) needs { std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    if std.os.windows() {
+        let trouble = shell("mklink /J \"${link}\" \"${to}\"")
+        std.test.assert_msg(trouble.is_empty(), trouble)
+    } else { std.sys.Fs.symlink(to, link)? }
+}
+
+test "a walk finds what people made and skips what tools made" {
+    provide { std.sys.Host } {
+        let root = scratch("walk")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        plant(root, ["docs/plan.txt", "docs/.secret", ".git/config", "app/Cargo.toml", "app/target/x.o", "app/src/main.rs",
+            "app/node_modules/a.js", "target/shoot.txt", "Paint.app/Contents/Info.plist", "плани.txt"])?
+        let f = refresh(empty(), [root.clone()], NOW)
+        same("walk", paths(f), all_at(root, ["Paint.app", "app", "app/Cargo.toml", "app/src", "app/src/main.rs", "docs", "docs/plan.txt", "target", "target/shoot.txt", "плани.txt"]))
+        same("a word in Cyrillic", found(f, "пла"), [at(root, "плани.txt")])
+        for (q, first) in [("docs plan", "docs/plan.txt"), ("src/main", "app/src/main.rs"), ("src\\main", "app/src/main.rs")] {
+            let got = found(f, q)
+            same(q, if got.is_empty() { [] } else { [got[0].clone()] }, [at(root, first)])
+        }
+    }
+}
+
+test "what the system hides stays hidden" {
+    provide { std.sys.Host } {
+        if !std.os.windows() {
+            // Elsewhere a leading dot is the only way, and the walk above has some.
+            assert is_noise(".profile", false, false, std.sys.DirEntry { name: ".profile", kind: .File, hidden: false })
+            return
+        }
+        let root = scratch("hidden")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        plant(root, ["plain.txt", "desktop.ini", "Vault/key.txt", "Mine/a.txt"])?
+        // Windows marks folders with an icon of their own as system or read-only. Those are no secret.
+        for line in ["attrib +h \"${at(root, "desktop.ini")}\"", "attrib +h \"${at(root, "Vault")}\"", "attrib +s \"${at(root, "Mine")}\"", "attrib +r \"${at(root, "Mine")}\""] {
+            let trouble = shell(line)
+            std.test.assert_msg(trouble.is_empty(), trouble)
+        }
+        same("hidden", paths(refresh(empty(), [root.clone()], NOW)), all_at(root, ["Mine", "Mine/a.txt", "plain.txt"]))
+        let _ = shell("attrib -s \"${at(root, "Mine")}\"")
+        let _ = shell("attrib -r \"${at(root, "Mine")}\"")
+    }
+}
+
+test "a refresh reads only what changed and forgets what went" {
+    provide { std.sys.Host } {
+        let root = scratch("again")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        plant(root, ["a/one.txt", "b/two.txt"])?
+        let first = refresh(empty(), [root.clone()], NOW)
+        same("first", paths(first), all_at(root, ["a", "a/one.txt", "b", "b/two.txt"]))
+        plant(root, ["a/three.txt"])?
+        std.sys.Fs.remove_tree(at(root, "b"))?
+        assert !still(first, [root.clone()], NOW)
+        let second = refresh(first, [root.clone()], NOW)
+        assert still(second, [root.clone()], NOW) && !still(second, [], NOW) && !still(second, [root.clone(), at(root, "a")], NOW)
+        same("second", paths(second), all_at(root, ["a", "a/one.txt", "a/three.txt"]))
+        // An unchanged folder is believed, not read: a name only the old index had stays.
+        let i = folder_at(second, at(root, "a"), "one.txt") ?? { std.test.fail_msg("folder a is not in the index")
+            return }
+        let stamp = second.folders[i].changed
+        std.test.assert_msg(stamp != 0, "the time of folder a was not believed: ${std.sys.Fs.stat(at(root, "a"))?.modified.ns}")
+        let odd = extended(second, [bloodshed.wire.Record { key: at(root, "a/ghost.txt"), title: "" }], Set.new())
+        let j = folder_at(odd, at(root, "a"), "ghost.txt") ?? { std.test.fail_msg("the ghost is not in the index")
+            return }
+        odd.folders[j].changed = stamp
+        let third = refresh(odd, [root.clone()], NOW)
+        same("believed", found(third, "ghost"), [at(root, "a/ghost.txt")])
+        // The same folder, changed a moment ago, is read however its clock looks.
+        let fourth = refresh(odd, [root.clone()], (stamp / 1_000_000).to_u64() + 1)
+        same("just changed", found(fourth, "ghost"), [])
+    }
+}
+
+/// The block of the folder `path` that holds `name`.
+priv fn folder_at(f: Files, path: str, name: str) -> Option<u64> {
+    for d in 0..f.folders.len() {
+        if f.folders[d].path != path { continue }
+        for i in f.folders[d].from.to_u64()..f.folders[d].to.to_u64() { if f.name(i) == name { return .Some(d) } }
+    }
+    .None
+}
+
+/// Each path, with a mark on folders.
+priv fn whole(f: Files) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..f.len() { out.push("${f.path(i)}${if f.is_dir(i) { " (folder)" } else { "" }}") }
+    out.sort()
+    out
+}
+
+const PLACES: [str; 6] = ["", "a", "b", "a/c", "a/c/d", "node_modules"]
+const NAMES: [str; 7] = ["one.txt", "two.txt", "Cargo.toml", "target", "c", ".hidden", "d"]
+
+/// The rule every walking bug broke. The disk's clock is ours here: each change moves the time of the
+/// folder it happens in, to the nearest two seconds or finer, as file systems do.
+test "a refresh always finds what a fresh walk finds" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Host } {
+        let root = scratch("any-${seed}")
+        let disk = scratch("any-disk-${seed}")
+        defer {
+            let _ = try std.sys.Fs.remove_tree(root)
+            let _ = try std.sys.Fs.remove_tree(disk)
+        }
+        plant(root, ["a/c/d/one.txt", "b/two.txt"])?
+        plant(disk, ["far/one.txt"])?
+        // Milliseconds. The grain is that of NTFS and ext4, of HFS+, or of the coarsest Unix has seen.
+        let now: u64 = 1_000_000_000_000
+        let grain: u64 = [1u64, 1000, 2000][t.pick(3)]
+        for p in PLACES { stamp(at_or(root, p), now)? }
+        stamp(at(disk, "far"), now)?
+        if !std.os.windows() && t.pick(2) == 0 { link_at(at(root, "d"), at(disk, "far"), now)? }
+        let kept = refresh(empty(), [root.clone()], now)
+        let story = "grain ${grain}"
+        for _step in 0..1 + t.pick(8) {
+            now += [1u64, 700, 2900, 60_000][t.pick(4)]
+            let place = PLACES[t.pick(6)].clone()
+            let home = if t.pick(3) == 0 { at(disk, "far") } else { at_or(root, place) }
+            let what = t.pick(6)
+            // What a link leads to can go as well, and come back.
+            let path = if what == 5 { at(disk, "far") } else { at(home, NAMES[t.pick(7)]) }
+            let done = match what {
+                0 | 1 => (try std.sys.Fs.write_atomic(path, b"x")) is .Ok(_),
+                2 => (try std.sys.Fs.make_dir_all(path)) is .Ok(_),
+                3 => (try std.sys.Fs.remove_tree(path)) is .Ok(_),
+                4 => !std.os.windows() && (try link_at(path, if t.pick(3) == 0 { root } else { at(disk, "far") }, now / grain * grain)) is .Ok(_),
+                _ => (try std.sys.Fs.remove_tree(path)) is .Ok(_),
+            }
+            story.push("\n  at ${now}: ${["write", "write", "folder", "remove", "link", "remove"][what]} ${path}${if done { "" } else { " refused" }}")
+            if (try std.sys.Fs.exists(home)).ok() ?? false { stamp(home, now / grain * grain)? }
+            if done && what == 2 { stamp(path, now / grain * grain)? }
+            if t.pick(3) == 0 { continue }
+            // Sometimes the app was closed in between, and the index comes from the disk.
+            if t.pick(4) == 0 { kept = restore(save(kept)) ?? empty() }
+            let fresh = refresh(empty(), [root.clone()], now)
+            if still(kept, [root.clone()], now) { same("${story}\n  taken for unchanged", whole(kept), whole(fresh)) }
+            kept = refresh(kept, [root.clone()], now)
+            same(story, whole(kept), whole(fresh))
+        }
+    }
+}
+
+priv fn link_at(path: str, to: str, ms: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.symlink(to, path)?
+    let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: ms.to_i64() * 1_000_000 + 100 } }
+    std.sys.Fs.set_times_nofollow(path, time, time)?
+}
+
+priv fn at_or(root: str, rel: str) -> str { if rel.is_empty() { root.clone() } else { at(root, rel) } }
+
+/// Sets when a folder last changed. A file or a missing one is left alone.
+priv fn stamp(path: str, ms: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.kind != .Dir { return }
+    // Never on a hundredth of a second, or Windows would take the disk for one that keeps no time.
+    let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: ms.to_i64() * 1_000_000 + 100 } }
+    std.sys.Fs.set_times(path, time, time)?
+}
+
+test "a link that loops, a root inside a root and a missing root are all fine" {
+    provide { std.sys.Host } {
+        let root = scratch("loop")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        plant(root, ["a/one.txt"])?
+        lead(at(root, "a/loop"), root)?
+        lead(at(root, "self"), at(root, "a"))?
+        lead(at(root, "nowhere"), at(root, "gone"))?
+        let f = refresh(empty(), [root.clone(), at(root, "a"), at(root, "nope"), ""], NOW)
+        same("links", paths(f), all_at(root, ["a", "a/loop", "a/one.txt", "nowhere", "self"]))
+    }
+}
+
+test "a link that led nowhere is followed once there is a folder behind it" {
+    provide { std.sys.Host } {
+        let root = scratch("early")
+        let disk = scratch("late")
+        defer {
+            let _ = try std.sys.Fs.remove_tree(root)
+            let _ = try std.sys.Fs.remove_tree(disk)
+        }
+        plant(root, ["here.txt"])?
+        plant(disk, ["other/two.txt"])?
+        lead(at(root, "Documents"), at(disk, "Documents"))?
+        let f = refresh(empty(), [root.clone()], NOW)
+        assert still(f, [root.clone()], NOW)
+        // The disk is plugged in: nothing in the folder itself changed.
+        plant(disk, ["Documents/letter.txt"])?
+        assert !still(f, [root.clone()], NOW)
+        same("late", paths(refresh(f, [root.clone()], NOW)), all_at(root, ["Documents", "Documents/letter.txt", "here.txt"]))
+    }
+}
+
+test "a folder moved to another disk is still found where its link is" {
+    provide { std.sys.Host } {
+        let root = scratch("home")
+        let disk = scratch("disk")
+        defer {
+            let _ = try std.sys.Fs.remove_tree(root)
+            let _ = try std.sys.Fs.remove_tree(disk)
+        }
+        plant(root, ["here.txt"])?
+        plant(disk, ["Documents/letter.txt", "Documents/old/tax.ods"])?
+        lead(at(disk, "Documents/old/up"), disk)?
+        lead(at(root, "Documents"), at(disk, "Documents"))?
+        lead(at(root, "Papers"), at(disk, "Documents"))?
+        let want = ["Documents", "Documents/letter.txt", "Documents/old", "Documents/old/tax.ods", "Documents/old/up", "Papers", "here.txt"]
+        let f = refresh(empty(), [root.clone()], NOW)
+        same("moved", paths(f), all_at(root, want))
+        same("again", paths(refresh(f, [root.clone()], NOW)), all_at(root, want))
+        // A root that is a link itself.
+        same("root", paths(refresh(empty(), [at(root, "Documents")], NOW)), all_at(root, ["Documents/letter.txt", "Documents/old", "Documents/old/tax.ods", "Documents/old/up"]))
+        // Something new behind the link shows up, and what is gone goes.
+        plant(disk, ["Documents/new.txt"])?
+        std.sys.Fs.remove(at(disk, "Documents/letter.txt"))?
+        let g = refresh(f, [root.clone()], NOW)
+        same("new", found(g, "new"), [at(root, "Documents/new.txt")])
+        same("letter", found(g, "letter"), [])
+    }
+}
+
+test "paths longer than Windows used to allow are walked" {
+    provide { std.sys.Host } {
+        let root = scratch("deep")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let rel = ""
+        for i in 0u64..6 { rel.push("${"folder with quite a long name ".repeat(2)}$i/") }
+        plant(root, ["${rel}treasure.txt"])?
+        let want = at(root, "${rel}treasure.txt")
+        assert want.len() > 380
+        let f = refresh(empty(), [root.clone()], NOW)
+        same("deep", found(f, "treasure"), [want.clone()])
+        same("deep again", found(refresh(f, [root.clone()], NOW), "treasure"), [want])
+    }
+}
+
+test "every spelling of a root is the same root" {
+    assert tidy("C:/Users/me/", true) == "C:\\Users\\me" && tidy("C:\\Users\\me\\", true) == "C:\\Users\\me"
+    assert tidy("D:", true) == "D:\\" && tidy("D:\\", true) == "D:\\" && tidy("D:/", true) == "D:\\"
+    assert tidy("\\\\server\\share\\", true) == "\\\\server\\share"
+    assert tidy("/", false) == "/" && tidy("/home/me//", false) == "/home/me" && tidy("/odd\\", false) == "/odd\\"
+    assert sameness("C:\\Users\\Me", true) == sameness("c:\\users\\me", true) && sameness("/A", false) != sameness("/a", false)
+    assert within("/home/me/x", "/home/me") && within("/home/me", "/home/me") && within("/x", "/") && !within("/home/meg", "/home/me")
+    assert within("c:\\users", "c:\\") && !within("c:\\users2", "c:\\users")
+    provide { std.sys.Host } {
+        let root = scratch("twice")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        plant(root, ["one.txt"])?
+        let roots: Vec<str> = [root.clone(), "${root}/"]
+        if std.os.windows() { for r in [root.replace("\\", "/"), std.text.lower(root), std.text.upper(root)] { roots.push(r.clone()) } }
+        same("twice", paths(refresh(empty(), roots, NOW)), [at(root, "one.txt")])
+    }
+}
+
+test "a drive whose folders keep no time is looked at every time" {
+    // FAT counts two seconds, exFAT hundredths, NTFS ten-millionths.
+    assert !keeps_time(1_700_000_002_000_000_000, true) && !keeps_time(1_700_000_002_340_000_000, true)
+    assert keeps_time(1_700_000_002_345_678_900, true) && keeps_time(1_700_000_002_000_000_000, false) && !keeps_time(0, false)
+}
+
+test "the top of a drive leaves out the system's own folders" {
+    let dir = std.sys.DirEntry { name: "Windows", kind: .Dir, hidden: false }
+    assert is_noise("Windows", false, is_drive("C:\\"), dir) && !is_noise("Windows", false, is_drive("C:\\Pictures"), dir)
+    assert !is_drive("/") && !is_drive("ab") && is_drive("C:")
+}
+
+priv fn sample() -> Files {
+    let rs: Vec<bloodshed.wire.Record> = []
+    for (p, dir) in [("/home/me/Work", 1u32), ("/home/me/Work/invoices", 1), ("/home/me/Work/invoices/2024 May.pdf", 0),
+        ("/home/me/Work/invoices/2025 May.pdf", 0), ("/home/me/2024 taxes.ods", 0), ("/home/me/Work/été.txt", 0)] {
+        rs.push(bloodshed.wire.Record { key: p.clone(), title: "", flags: dir })
+    }
+    extended(empty(), rs, Set.new())
+}
+
+test "words may name the folder" {
+    let f = sample()
+    assert found(f, "invoices 2024") == ["/home/me/Work/invoices/2024 May.pdf"]
+    assert found(f, "2024 inv") == ["/home/me/Work/invoices/2024 May.pdf"]
+    assert found(f, "work ete") == ["/home/me/Work/été.txt"]
+    assert found(f, "invoices nothing").is_empty()
+}
+
+test "what is saved comes back the same" {
+    let f = sample()
+    let bytes = save(f)
+    let .Some(g) = restore(bytes) else { assert false
+        return }
+    assert paths(g) == paths(f)
+    assert save(g) == bytes
+    assert found(g, "invoices 2024") == found(f, "invoices 2024")
+    for i in 0..f.len() { assert g.is_dir(i) == f.is_dir(i) }
+}
+
+test "a damaged file is refused, whatever the damage" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let bytes = save(sample())
+    let n = bytes.len()
+    for cut in 0..n { assert restore(bytes.view_of()[0..cut]) is .None }
+    let i = t.pick(n)
+    bytes[i] = bytes[i] ^ (1 + t.pick(255)).to_u8()
+    assert restore(bytes) is .None
+    // Damage that a new hash hides must still not trap.
+    let raw = save(sample())
+    let body: Vec<u8> = []
+    body.push_bytes(raw.view_of()[16..n - 8])
+    for _k in 0..1 + t.pick(4) {
+        let j = t.pick(body.len())
+        body[j] = t.pick(256).to_u8()
+    }
+    if restore(bloodshed.sealed.seal(MAGIC, VERSION, move body)) is .Some(g) {
+        for i in 0..g.len() { let _ = g.path(i) }
+        let _ = found(g, "invoices 2024")
+    }
+}
+
+test "records can be taken away" {
+    let gone: std.Set<str> = Set.new()
+    gone.insert("/home/me/2024 taxes.ods")
+    let f = extended(sample(), [], gone)
+    assert f.len() == 5 && found(f, "taxes").is_empty()
+}
+
+test "paths keep the separator they came with" {
+    assert join("C:\\Users", "a") == "C:\\Users\\a"
+    assert join("C:\\", "a") == "C:\\a"
+    assert join("/", "a") == "/a"
+    assert split("C:\\a") == ("C:\\", "a")
+    assert split("/a") == ("/", "a")
+    assert split("/a/b") == ("/a", "b")
+}

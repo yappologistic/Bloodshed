@@ -1,0 +1,24 @@
+/// Small binary files that never lie: a magic, a version, the payload, and a hash of all of it.
+/// Anything that does not check out reads as `.None`, and the caller starts over.
+namespace bloodshed.sealed
+
+pub fn seal(magic: u32, version: u32, move payload: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(payload.len() + 24)
+    out.push_u32_le(magic)
+    out.push_u32_le(version)
+    out.push_u64_le(payload.len())
+    out.push_bytes(payload)
+    let sum = std.hash.wyhash(out, 0)
+    out.push_u64_le(sum)
+    out
+}
+
+/// The payload of a sealed file, or nothing if a single bit of it is wrong.
+pub fn open(bytes: [u8], magic: u32, version: u32) -> Option<[u8]> from { bytes } {
+    if bytes.len() < 24 { return .None }
+    let end = bytes.len() - 8
+    if std.bytes.load_u32_le(bytes, 0) != magic || std.bytes.load_u32_le(bytes, 4) != version { return .None }
+    if std.bytes.load_u64_le(bytes, 8) != end - 16 { return .None }
+    if std.hash.wyhash(bytes[0..end], 0) != std.bytes.load_u64_le(bytes, end) { return .None }
+    .Some(bytes[16..end])
+}

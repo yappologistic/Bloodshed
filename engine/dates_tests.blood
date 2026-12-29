@@ -1,0 +1,155 @@
+namespace bloodshed.dates
+
+/// Tuesday, 29 December 2026, 12:00 UTC.
+priv const NOW: u64 = 1798545600000
+/// Wednesday, 1 July 2026, 12:00 UTC: summer in the north.
+priv const JULY: u64 = 1782907200000
+
+priv fn said(q: str, now: u64, offset: i64) -> str {
+    if answer(q, now, offset) is .Some(a) { a.title.clone() } else { "none" }
+}
+
+priv fn check_all(now: u64, offset: i64, cases: [(str, str)]) needs { std.test.Asserts } {
+    let bad: Vec<str> = []
+    for (q, want) in cases {
+        let got = said(q, now, offset)
+        if got != want { bad.push("$q -> $got, not $want") }
+    }
+    if !bad.is_empty() { std.test.fail_msg(std.text.join(bad, "\n")) }
+    assert bad.is_empty()
+}
+
+test "times between zones in winter" {
+    check_all(NOW, 60, [
+        ("3pm pst in est", "6:00 PM"), ("3pm PST to EST", "6:00 PM"), ("3 pm pst", "12:00 AM the next day"), ("15:00 london to new york", "10:00"),
+        ("9:30 am new york in tokyo", "11:30 PM"), ("10pm new york in tokyo", "12:00 PM the next day"), ("3pm in tokyo", "11:00 PM"), ("8am tokyo in la", "3:00 PM the day before"),
+        ("noon utc in delhi", "5:30 PM"), ("14:00 utc+5:30 in gmt", "08:30"), ("9:00 kathmandu to utc", "03:15"), ("3pm sydney time in local", "5:00 AM"), ("midnight berlin in nyc", "6:00 PM the day before"),
+        ("time in tokyo", "21:00"), ("what time is it in new york?", "07:00"), ("tokyo time", "21:00"), ("time in são paulo", "09:00"), ("time in tok", "21:00"), ("current time in vancouver", "05:00"),
+    ])
+    let a = answer("3pm pst in est", NOW, 60) ?? fail NotFound {}
+    assert a.subtitle == "3:00 PM PST in Los Angeles is 6:00 PM EST in New York"
+    assert a.copy == "6:00 PM"
+    let b = answer("time in tokyo", NOW, 60) ?? fail NotFound {}
+    assert b.subtitle == "9:00 PM, Tuesday, 29 December in Tokyo  ·  JST, 8 hours ahead"
+}
+
+test "summer time moves each zone by its own rule" {
+    check_all(JULY, 120, [
+        ("3pm pst in est", "6:00 PM"), ("3pm la in phoenix", "3:00 PM"), ("12:00 london in utc", "11:00"), ("time in sydney", "22:00"), ("time in lord howe", "22:30"),
+        ("12:00 new york in london", "17:00"), ("time in santiago", "08:00"), ("time in casablanca", "12:00"),
+    ])
+    let a = answer("3pm pst in est", JULY, 120) ?? fail NotFound {}
+    assert a.subtitle == "3:00 PM PDT in Los Angeles is 6:00 PM EDT in New York"
+}
+
+test "between the American and European changes the gap is an hour less" {
+    // 16 March 2026: New York is already on summer time, London is not.
+    check_all(1773662400000, 0, [("12:00 new york in london", "16:00")])
+    // 16 April 2026: both are.
+    check_all(1776340800000, 0, [("12:00 new york in london", "17:00")])
+}
+
+test "a time the clocks skip moves forward and a repeated one is the first" {
+    // 8 March 2026 in New York, 12:00 UTC.
+    check_all(1772971200000, 0, [("2:30am new york in utc", "7:30 AM")])
+    // 1 November 2026.
+    check_all(1793534400000, 0, [("1:30am new york in utc", "5:30 AM")])
+    let a = answer("2:30am new york in utc", 1772971200000, 0) ?? fail NotFound {}
+    assert a.subtitle == "3:30 AM EDT in New York is 7:30 AM UTC"
+}
+
+test "every zone's rule parses and its names are unique" {
+    let seen: Set<str> = Set.new()
+    for z in ZONES {
+        let zone = zone_from_rule(z.rule) ?? fail NotFound {}
+        let winter = zone.offset_at(1798545600).offset_secs
+        assert winter >= -43200 && winter <= 50400
+        for name in z.names.split("|") {
+            if !name.is_empty() { assert seen.insert(name.clone()) }
+        }
+    }
+}
+
+test "days until, since and between" {
+    check_all(NOW, 0, [
+        ("days until 25 dec", "361 days"), ("days until christmas", "361 days"), ("how many days until 1 jan", "3 days"), ("days to 1 jan 2028", "368 days"),
+        ("weeks until 25 dec", "51 weeks, 4 days"), ("days since 1 jan 2026", "362 days"), ("days since 25 december", "4 days"), ("days between 1 may and 9 jun", "39 days"),
+        ("months between 2026-01-31 and 2026-03-30", "1 month, 30 days"), ("years since 2000-02-29", "26 years, 10 months"), ("days until 29 feb", "427 days"),
+        ("hours until tomorrow", "12 hours"), ("days until friday", "3 days"), ("days until 2020-01-01", "none"), ("days left until new year's eve", "2 days"),
+        ("days until", "none"), ("days until lunch", "none"), ("days gone by", "none"),
+    ])
+}
+
+test "moving by a length of time" {
+    check_all(NOW, 0, [
+        ("in 3 weeks", "Tuesday, 19 January 2027"), ("3 weeks ago", "Tuesday, 8 December 2026"), ("in a week", "Tuesday, 5 January 2027"), ("in 2 months", "Sunday, 28 February 2027"),
+        ("45 days from now", "Friday, 12 February 2027"), ("5 days after 10 may", "Saturday, 15 May 2027"), ("2 weeks before 2026-03-01", "Sunday, 15 February 2026"),
+        ("today + 45 days", "Friday, 12 February 2027"), ("31 jan 2027 + 1 month", "Sunday, 28 February 2027"), ("in 1 year 2 months", "Tuesday, 29 February 2028"), ("in 5 hours", "17:00"),
+        ("30 minutes ago", "11:30"), ("in 999999 years", "none"), ("in 3", "none"), ("in 3 apples", "none"), ("3 weeks", "none"),
+    ])
+    assert (answer("in 3 weeks", NOW, 0) ?? fail NotFound {}).copy == "2027-01-19"
+    assert (answer("in 3 weeks", NOW, 0) ?? fail NotFound {}).subtitle == "In 21 days (3 weeks)"
+}
+
+test "local midnight decides today" {
+    // 23:30 UTC is already the 30th at UTC+1.
+    let late: u64 = NOW + 41400000
+    check_all(late, 0, [("in 1 day", "Wednesday, 30 December 2026")])
+    check_all(late, 60, [("in 1 day", "Thursday, 31 December 2026")])
+}
+
+test "dates on their own" {
+    check_all(NOW, 0, [
+        ("25 dec 2027", "Saturday, 25 December 2027"), ("may 5", "Wednesday, 5 May 2027"), ("5th of may", "Wednesday, 5 May 2027"), ("2026-12-25", "Friday, 25 December 2026"),
+        ("25/12/2026", "Friday, 25 December 2026"), ("12/25/2026", "Friday, 25 December 2026"), ("04/05/2026", "none"), ("25.12.2026", "Friday, 25 December 2026"),
+        ("next friday", "Friday, 1 January 2027"), ("30 feb 2026", "none"), ("2026-13-01", "none"), ("friday 25 december 2026", "Friday, 25 December 2026"),
+    ])
+}
+
+test "unix time both ways" {
+    check_all(NOW, 0, [
+        ("1735689600", "Wednesday, 1 January 2025, 00:00:00"), ("1735689600000", "Wednesday, 1 January 2025, 00:00:00"), ("unix 0", "Thursday, 1 January 1970, 00:00:00"),
+        ("2025-01-01 to unix", "1735689600"), ("unix 2025-01-01 12:30", "1735734600"), ("2025-01-01T12:30:00Z to unix", "1735734600"), ("now in unix", "1798545600"), ("unix time", "1798545600"),
+        ("timestamp", "1798545600"), ("5551234567", "none"), ("0123456789", "none"), ("12345", "none"), ("1 jan 2025 3pm pst to unix", "1735772400"),
+    ])
+    assert said("1735689600", NOW, -300) == "Tuesday, 31 December 2024, 19:00:00"
+    assert said("2025-01-01 to unix", NOW, 60) == "1735686000"
+    assert (answer("1735689600", NOW, 60) ?? fail NotFound {}).copy == "2025-01-01T00:00:00Z"
+}
+
+test "ordinary words get no answer" {
+    for q in [
+        "may", "march", "sun", "sat", "mon", "today", "tomorrow", "time", "timer", "in", "now", "second", "one", "april", "friday", "last", "the", "days", "next", "hours", "unix", "epoch",
+        "time machine", "one time", "big time", "part time", "next up", "in time", "may day", "days of thunder", "christmas", "7zip", "3d", "10 am", "3pm", "4 in 1", "2 in 1 laptop", "time in", "sun and moon",
+        "on the road", "last day", "1password", "24", "2026", "tokyo", "new york", "time tracker", "what time", "12:30", "in a", "a day", "month", "years",
+    ] {
+        if answer(q, NOW, 0) is .Some(a) { std.test.fail_msg("$q -> ${a.title}") }
+        assert answer(q, NOW, 0) is .None
+    }
+}
+
+test "arbitrary phrases never trap" (seed: u64, mut t: std.Tape) {
+    let pieces = ["3", "12", "99", "2026", "-", "/", ":", "pm", " ", " ", " in ", " to ", "pst", "tokyo", "utc", "+", "days", "until", "since", "feb", "29", "week", "ago", "next", "é", "unix", "9999-12-31", "0001-01-01", "999999", "months", "and", "between", "fri", "."]
+    let q: str = ""
+    for _i in 0..t.pick(12) { q.push(pieces[t.pick(pieces.len())]) }
+    let now = if t.pick(2) == 0 { NOW } else { t.pick(253402300799000) }
+    let shown = match answer(q, now, t.pick(2880).to_i64() - 1440) { .Some(a) => !a.title.is_empty() && !a.copy.is_empty(), .None => true }
+    assert shown
+}
+
+/// Any day of years 1 to 9999, written any way, is read back as that day, and moving by days one way
+/// and then the other comes back to it.
+test "written dates read back and moves undo" (seed: u64, mut t: std.Tape) {
+    let day = FIRST_DAY + t.pick((LAST_DAY - FIRST_DAY + 1).to_u64()).to_i64()
+    let clock = t.pick(86400).to_i64()
+    for form in ["%F", "%A, %e %B %Y", "%B %e %Y", "%d.%m.%Y", "%d %b %Y"] {
+        let r = Reader { words: split_words(written(day * DAY, form)) }
+        let read = r.date(0, .Ahead)
+        if read != .Some(day) { std.test.fail_msg(written(day * DAY, form)) }
+        assert read == .Some(day) && r.done()
+    }
+    let a = answer("${written(day * DAY + clock, "%FT%TZ")} to unix", NOW, 0) ?? fail NotFound {}
+    assert a.title == "${day * DAY + clock}"
+    let l = Length { months: 0, days: t.pick(100000).to_i64(), seconds: 0 }
+    if moved(day, l, false) is .Some(later) { assert moved(later, l, true) == .Some(day) }
+}

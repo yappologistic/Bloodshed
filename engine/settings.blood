@@ -1,0 +1,231 @@
+/// Everything the person can choose. Typed, checked, and kept in one JSON file they can read.
+///
+/// Keys nobody knows are kept as they are, so an older version does not strip what a newer one wrote.
+namespace bloodshed.settings
+
+pub const FILE: str = "settings.json"
+priv const VERSION: u64 = 1
+
+/// What Bloodshed can wear. The first is what it wears unless told otherwise.
+pub const SKINS: [str; 6] = ["garnet", "reliquary", "nightshade", "ossuary", "plague", "ashen"]
+
+pub fn is_skin(name: str) -> bool {
+    for known in SKINS { if known == name { return true } }
+    false
+}
+
+/// A region of the screen in thousandths of the work area, so it survives a change of display.
+@derive(Eq, std.Json)
+pub struct Zone {
+    pub name: str
+    pub x: i64
+    pub y: i64
+    pub w: i64
+    pub h: i64
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub hotkey: str = usual_hotkey()
+    pub quality: str = "auto"
+    pub reduced_motion: str = "system"
+    pub sounds: bool = true
+    pub text_scale: f64 = 1.0
+    pub launch_at_login: bool = false
+    pub clip_enabled: bool = true
+    pub clip_limit: u64 = 500
+    pub clip_days: u64 = 30
+    pub clip_excluded: Vec<str> = []
+    pub file_roots: Vec<str> = []
+    pub aliases: std.Map<str, str> = Map.new()
+    pub hotkeys: std.Map<str, str> = Map.new()
+    pub zones: Vec<Zone> = []
+    pub first_run_done: bool = false
+    /// What the user chose. Only [[SKINS]] can be worn.
+    pub skin: str = "garnet"
+    /// 0 is the plain yellow, 1 to 5 light to dark.
+    pub skin_tone: u64 = 0
+    /// Keys this version does not know. They stand beside the others in the file.
+    pub extra: std.Map<str, std.json.Value> = Map.new()
+}
+
+pub struct Invalid {
+    pub message: str
+}
+
+priv fn usual_hotkey() -> str { if std.os.macos() { "alt+space" } else { "ctrl+space" } }
+
+pub fn defaults() -> Settings { Settings {} }
+
+/// What `key` has to be, for the user who wrote something else.
+priv fn wanted(key: str) -> Invalid {
+    let what = match key {
+        "hotkey" | "skin" => "text of at most 4,096 letters",
+        "quality" => "one of auto, full, low",
+        "reduced_motion" => "one of system, on, off",
+        "text_scale" => "a number from 0.5 to 3",
+        "clip_limit" => "a whole number from 1 to 5000",
+        "clip_days" => "a whole number from 0 to 3650",
+        "skin_tone" => "a whole number from 0 to 5",
+        "clip_excluded" | "file_roots" => "a list of at most 1,000 short texts",
+        "aliases" | "hotkeys" => "an object of names and short text",
+        "zones" => "a list of at most 100 zones, each with a name and whole numbers for x, y, w and h",
+        _ => "true or false",
+    }
+    Invalid { message: "$key has to be $what" }
+}
+
+/// Takes out the empty and the double, and answers whether the rest will do.
+priv fn tidy_list(mut list: Vec<str>) -> bool {
+    let kept: Vec<str> = []
+    for item in list {
+        let s = item.trim()
+        if !s.is_empty() && !kept.contains(s) { kept.push(s) }
+    }
+    let fine = list.len() <= 1000 && !kept.any { s => s.len() > 4096 }
+    list = kept
+    fine
+}
+
+/// The same for names and text, where an empty text takes the name away.
+priv fn tidy_pairs(mut pairs: std.Map<str, str>) -> bool {
+    let kept: std.Map<str, str> = Map.new()
+    let fine = true
+    for (name, text) in pairs.entries() {
+        if !text.trim().is_empty() { kept.insert(name.clone(), text.trim()) }
+        fine = fine && text.len() <= 4096
+    }
+    pairs = kept
+    fine
+}
+
+/// Whether a chord can be pressed: at least one modifier, then one key.
+priv fn is_chord(s: str) -> bool {
+    let parts = std.text.lower(s).split("+")
+    if parts.len() < 2 { return false }
+    let last = parts[parts.len() - 1].trim()
+    if last.is_empty() || is_modifier(last) { return false }
+    for i in 0..parts.len() - 1 { if !is_modifier(parts[i].trim()) { return false } }
+    true
+}
+
+priv fn is_modifier(s: str) -> bool {
+    for m in ["ctrl", "control", "alt", "option", "shift", "cmd", "command", "super", "win", "meta", "mod", "primary"] { if s == m { return true } }
+    false
+}
+
+/// Whether `key` now holds something it may hold, tidied.
+priv fn check(mut s: Settings, key: str) fails { Invalid } {
+    let fine = match key {
+        "hotkey" => {
+            s.hotkey = s.hotkey.trim()
+            if !is_chord(s.hotkey) { fail Invalid { message: "A hotkey needs Ctrl, Alt, Shift or the system key, and one more key" } }
+            s.hotkey.len() <= 4096
+        },
+        "quality" => s.quality == "auto" || s.quality == "full" || s.quality == "low",
+        "reduced_motion" => s.reduced_motion == "system" || s.reduced_motion == "on" || s.reduced_motion == "off",
+        "text_scale" => s.text_scale >= 0.5 && s.text_scale <= 3.0,
+        "clip_limit" => s.clip_limit >= 1 && s.clip_limit <= 5000,
+        "clip_days" => s.clip_days <= 3650,
+        "clip_excluded" => tidy_list(mut s.clip_excluded),
+        "file_roots" => tidy_list(mut s.file_roots),
+        "aliases" => tidy_pairs(mut s.aliases),
+        "hotkeys" => {
+            let fine = tidy_pairs(mut s.hotkeys)
+            let seen: Vec<str> = []
+            for (_name, chord) in s.hotkeys.entries() {
+                if !is_chord(chord) { fail Invalid { message: "$chord is not a hotkey: it needs a modifier and one more key" } }
+                if seen.contains(std.text.lower(chord)) { fail Invalid { message: "$chord is used twice" } }
+                seen.push(std.text.lower(chord))
+            }
+            fine
+        },
+        "zones" => {
+            let seen: Vec<str> = []
+            for z in mut s.zones {
+                z.name = z.name.trim()
+                if z.name.is_empty() { fail Invalid { message: "Every zone needs a name" } }
+                if seen.contains(z.name) { fail Invalid { message: "Two zones are called ${z.name}" } }
+                seen.push(z.name.clone())
+                if z.x < 0 || z.y < 0 || z.w < 50 || z.h < 50 || z.w > 1000 - z.x || z.h > 1000 - z.y { fail Invalid { message: "The zone ${z.name} has to lie inside the screen and cover at least a twentieth of each side" } }
+            }
+            s.zones.len() <= 100
+        },
+        // A skin from a newer version is no mistake of the user's: it is kept, and not worn.
+        "skin" => s.skin.len() <= 4096,
+        "skin_tone" => s.skin_tone <= 5,
+        _ => true,
+    }
+    if !fine { fail wanted(key) }
+}
+
+/// Applies every key of an object, or none of them when one is wrong. `null` puts the default back,
+/// or forgets a key this version does not know.
+pub fn merged(s: Settings, changes: std.json.Value) -> Settings fails { Invalid } {
+    let std.json.Value.Object { keys, values } = changes else { fail Invalid { message: "Settings have to be a JSON object" } }
+    let out = s.clone()
+    for i in 0..keys.len() {
+        set(mut out, keys[i], values[i])?
+        if values[i].is_null() { let _ = out.extra.shift_remove(keys[i]) }
+    }
+    out
+}
+
+priv fn members(s: Settings) -> std.Map<str, std.json.Value> {
+    let all = (try std.json.decode<std.Map<str, std.json.Value>>(std.json.encode(s))).ok() ?? Map.new()
+    let _ = all.shift_remove("extra")
+    all
+}
+
+priv fn set(mut s: Settings, key: str, v: std.json.Value) fails { Invalid } {
+    if key == "version" { return }
+    let all = members(s)
+    if !all.contains(key) {
+        s.extra.insert(key.clone(), v.clone())
+        return
+    }
+    if all.get_view(key) is .Some(now) && now == v { return }
+    // A key that is not there reads as its default.
+    if v.is_null() { let _ = all.remove(key) } else { all.insert(key.clone(), v.clone()) }
+    let next = (try std.json.decode<Settings>(std.json.encode(all))).ok() ?? fail wanted(key)
+    check(mut next, key)?
+    next.extra = s.extra
+    s = next
+}
+
+/// The flat object the app sees. The file is the same object with a version, and with the skin as
+/// chosen even when this version does not have it.
+pub fn encode(s: Settings, versioned: bool) -> str {
+    let all = members(s)
+    if versioned { all.insert("version", std.json.Value.from_u64(VERSION)) } else if !is_skin(s.skin) { all.insert("skin", .Str { value: SKINS[0] }) }
+    for (key, v) in s.extra.entries() { all.insert(key.clone(), v.clone()) }
+    std.json.encode(all)
+}
+
+pub struct Opened {
+    pub settings: Settings
+    /// What went wrong, in words for the person.
+    pub problems: Vec<str>
+    /// False when saving would destroy a file that could not be read.
+    pub writable: bool
+}
+
+/// Reads the file. A wrong value costs that value alone.
+pub fn open(dir: str) -> Opened needs { std.sys.Fs } {
+    let file = bloodshed.store.open<std.Map<str, std.json.Value>>(dir, FILE, "settings")
+    let out = Opened { settings: defaults(), problems: file.problems.clone(), writable: file.writable }
+    let .Some(all) = file.found else { return out }
+    for (key, v) in all.entries() {
+        try { set(mut out.settings, key, v)? } catch { Invalid { message } => out.problems.push("$message. The default is used instead") }
+    }
+    // Keep the wrong values too: they may be worth mending by hand.
+    if !out.problems.is_empty() && bloodshed.store.load(dir, FILE) is .Text { text } {
+        try { bloodshed.store.save(dir, "$FILE.broken", text)? } catch { bloodshed.store.Failed { message } => out.problems.push(message) }
+    }
+    out
+}
+
+pub fn save(dir: str, s: Settings) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    let text = encode(s, true)
+    bloodshed.store.save(dir, FILE, (try std.json.format_pretty(text)).ok() ?? text.clone())?
+}

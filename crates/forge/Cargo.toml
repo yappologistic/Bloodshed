@@ -1,0 +1,24 @@
+[package]
+name = "bloodshed-forge"
+description = "Bloodshed's materials, ornament, motion and sound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rune.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "stone"
+path = "tools/stone.rs"
+
+[[example]]
+name = "icon"
+path = "tools/icon.rs"
+
+[[example]]
+name = "sounds"
+path = "tools/sounds.rs"

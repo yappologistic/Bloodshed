@@ -1,0 +1,11 @@
+# Off until you want it. "Start at login" in Bloodshed's settings writes a file of the same name to
+# ~/.config/autostart, which takes the place of this one. To switch it on for every user of this
+# computer, remove the Hidden line.
+[Desktop Entry]
+Type=Application
+Name=Bloodshed
+Comment=Start Bloodshed at login
+Exec=bloodshed --background
+TryExec=bloodshed
+Icon=io.github.yappologistic.Bloodshed
+Hidden=true

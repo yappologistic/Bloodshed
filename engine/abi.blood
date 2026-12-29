@@ -1,0 +1,107 @@
+/// The C interface. See `docs/ABI.md` for the shapes and `crates/engine` for the caller.
+///
+/// Every export is a few lines around an ordinary function, so that tests can call those. A trap
+/// in one ends that call and returns 0; the caller asks `bs_rt_last_trap_code` and goes on. See
+/// `bloodshed.state` for why the engine is still whole afterwards.
+namespace bloodshed.abi
+
+pub const ABI_VERSION: u32 = 1
+
+/// What a call returns when it could not do its work.
+pub const NO_ENGINE: i64 = -1
+pub const BAD_INPUT: i64 = -2
+pub const UNKNOWN: i64 = -3
+
+@export("bs_abi_version")
+pub fn abi_version() -> u32 { ABI_VERSION }
+
+/// `flags` bit 0 lets the call `drill.trap` fail on purpose, so that a test can see what is left.
+@export("bs_open")
+pub fn open(data_dir: [u8], flags: u32) -> u64 { provide { std.sys.Host } { start(data_dir, flags) } }
+
+@export("bs_close")
+pub fn close(h: u64) { bloodshed.state.close(h) }
+
+@export("bs_ingest")
+pub fn ingest(h: u64, kind: u32, mode: u32, bytes: [u8]) -> i64 { provide { std.sys.Host } { learn(h, kind, mode, bytes) } }
+
+@export("bs_query")
+pub fn query(h: u64, scope: u32, now_ms: u64, limit: u32, q: [u8], mut out: [u8]) -> i64 {
+    provide { std.sys.Host } { answer(h, scope, now_ms, limit, q, mut out) }
+}
+
+@export("bs_act")
+pub fn act(h: u64, id: u64, action: u32, now_ms: u64, arg: [u8], mut out: [u8]) -> i64 {
+    provide { std.sys.Host } { perform(h, id, action, now_ms, arg, mut out) }
+}
+
+@export("bs_call")
+pub fn call(h: u64, now_ms: u64, name: [u8], json: [u8], mut out: [u8]) -> i64 {
+    provide { std.sys.Host } { converse(h, now_ms, name, json, mut out) }
+}
+
+fn start(data_dir: [u8], flags: u32) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let dir = std.text.from_utf8_slice(data_dir) catch { std.Malformed { .. } => return 0 }
+    if dir.is_empty() { return 0 }
+    bloodshed.state.open(dir, flags & 1 == 1)
+}
+
+/// The number of records taken in.
+fn learn(h: u64, kind: u32, mode: u32, bytes: [u8]) -> i64 needs { std.sys.Fs } {
+    if mode > 2 || kind == 0 || kind > 6 { return UNKNOWN }
+    let records = bloodshed.wire.decode_records(bytes) catch { bloodshed.wire.Refused.Truncated => return BAD_INPUT, bloodshed.wire.Refused.BadText => return BAD_INPUT, bloodshed.wire.Refused.TooMany => return BAD_INPUT }
+    let n = records.len().to_i64()
+    if bloodshed.state.ingest(h, kind, mode, move records) { n } else { NO_ENGINE }
+}
+
+fn answer(h: u64, scope: u32, now_ms: u64, limit: u32, q: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let since = std.perf.now_ns()
+    if scope > bloodshed.wire.SCOPE_COMMANDS { return UNKNOWN }
+    let .Some(held) = bloodshed.state.take(h) else { return NO_ENGINE }
+    // Nobody types more than this; a pasted book should not stop the launcher.
+    let text = std.text.from_utf8_lossy(q[0..std.num.min(q.len(), 2048)])
+    let rows = bloodshed.root.query(mut held, scope, text, now_ms, std.num.clamp(limit, 1, 1000).to_u64())
+    bloodshed.state.give(h, move held)
+    let reply: Vec<u8> = []
+    bloodshed.wire.encode_rows(rows, 0, std.num.min((std.perf.now_ns() - since) / 1000, 0xFFFF_FFFF).to_u32(), mut reply)
+    hand_over(reply, mut out)
+}
+
+fn perform(h: u64, id: u64, action: u32, now_ms: u64, arg: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if action == 0 || action > 0xFFFF { return UNKNOWN }
+    let text = std.text.from_utf8_slice(arg) catch { std.Malformed { .. } => return BAD_INPUT }
+    once(h, bloodshed.wire.row_id(1, "${id} ${action} ${text}"), now_ms, mut out) { mut held, mut reply =>
+        bloodshed.wire.encode_effects(bloodshed.act.act(mut held, id, action.to_u16(), text, now_ms), mut reply)
+    }
+}
+
+fn converse(h: u64, now_ms: u64, name: [u8], json: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let what = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return BAD_INPUT }
+    let body = std.text.from_utf8_slice(json) catch { std.Malformed { .. } => return BAD_INPUT }
+    if what == "files.refresh" {
+        // On its own thread while queries go on, so it must not take the desk.
+        let .Some(said) = bloodshed.calls.refresh(h, body, now_ms) else { return NO_ENGINE }
+        return hand_over(std.bytes.of_str(said), mut out)
+    }
+    once(h, bloodshed.wire.row_id(2, "${what} ${body}"), now_ms, mut out) { mut held, mut reply => reply.push_str(bloodshed.calls.call(h, mut held, what, body, now_ms)) }
+}
+
+/// Does `work` and hands over its reply. One that does not fit is kept for the same question,
+/// `asked`, coming again with more room, so that nothing is done twice.
+priv fn once(h: u64, asked: u64, now_ms: u64, mut out: [u8], work: |mut bloodshed.state.Held, mut Vec<u8>| -> ()) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(held) = bloodshed.state.take(h) else { return NO_ENGINE }
+    held.desk.tools.tz_offset_min = bloodshed.root.offset_min(now_ms)
+    let reply: Vec<u8> = []
+    if held.desk.owed_to == asked { reply = std.mem.take(mut held.desk.owed) } else { work(mut held, mut reply) }
+    let fits = reply.len() <= out.len()
+    held.desk.owed_to = if fits { 0 } else { asked }
+    held.desk.owed = if fits { [] } else { reply.clone() }
+    bloodshed.state.give(h, move held)
+    hand_over(reply, mut out)
+}
+
+/// The size `reply` needs. It is copied only when all of it fits.
+priv fn hand_over(reply: Vec<u8>, mut out: [u8]) -> i64 {
+    if reply.len() <= out.len() { for i in 0..reply.len() { out[i] = reply[i] } }
+    reply.len().to_i64()
+}

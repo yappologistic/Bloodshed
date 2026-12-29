@@ -1,0 +1,372 @@
+namespace bloodshed.tools
+
+priv const NOW: u64 = 1798531200000
+
+priv fn first(q: str) -> str {
+    let a = answers(q, NOW, 0)
+    if a.is_empty() { "" } else { a[0].title.clone() }
+}
+
+test "answers come from every tool" {
+    for (q, title) in [
+        ("2+2", "4"), ("1000*1000", "1,000,000"), ("=5", "5"), ("5!", "120"), ("5+5=", "10"), ("sqrt 16", "4"), ("max(3)", "3"), ("sqrt(2)^2", "2"), ("10% of 250", "25"), ("1/0", "Cannot divide by zero"), ("5 km in m", "5,000 m"),
+        ("255 in hex", "0xFF"), ("10 to binary", "0b1010"), ("8 in octal", "0o10"), ("0xff to decimal", "255"), ("0xff", "255"), ("0x10 + 1", "17"), ("$$10 * 3", "$$30.00"), ("3 - 5", "-2"), ("=2 +", "The expression ends early"),
+    ] {
+        if first(q) != title { std.test.fail_msg("$q gives “${first(q)}”, not “$title”") }
+        assert first(q) == title
+    }
+    assert !answers("#ff8800", NOW, 0).is_empty()
+    assert !answers("2027-01-01 - today", NOW, 0).is_empty() || !answers("days until 2027-01-01", NOW, 0).is_empty()
+    assert answers("1000*1000", NOW, 0)[0].copy == "1000000"
+    assert answers("1/0", NOW, 0)[0].copy == ""
+}
+
+test "ordinary words and names have no answer" {
+    for q in [
+        "", " ", "a", "may", "in", "7zip", "march", "sun", "now that", "today show", "firefox", "visual studio code", "mail", "e", "pi", "log", "sin", "min", "max", "ln", "word 2019", "file (1)", "notes (copy)", "photo-2024-05-06.jpg", "555-123-4567", "192.168.0.1",
+        "v1.2.3", "1password", "3d viewer", "2024", "12", "c++", "c#", "obs studio", "gimp 2.10", "in 5", "to do", "a - b", "x/y", "readme.md", "http://a.b/c?d=1", "sum of all", "time machine", "date night", "half life 2", "left 4 dead", "me@example.com",
+        "ping 1.1.1.1", "kill 1234", "cm", "ft", "#1", "#general", "teams", "black", "red dead redemption 2", "orange", "day one", "mon", "set", "mod", "am", "pm", "10 pm meeting", "chapter 11", "50 cent", "ip", "port 8080", "()", "(", "=", "= ", "3d", "7z", "sum 41", "max 2", "a=", "2=", "5m", "5'", "1.", "-1", "2x", "日本語 1", "é2",
+    ] {
+        if first(q) != "" { std.test.fail_msg("“$q” should have no answer, and gives “${first(q)}”") }
+        assert first(q) == ""
+    }
+}
+
+test "no text makes the answers trap" (seed: u64, mut t: std.Tape) {
+    let bits = ["1", "0", "9", ".", ",", " ", "+", "-", "*", "/", "^", "%", "(", ")", "=", "#", "$$", "€", "0x", "in", " to ", "hex", "km", "may", "é", "日", ":", "e", "!", "<<", "sqrt", "today", "\n", "99999999999999999999"]
+    let q: str = ""
+    for _i in 0..t.pick(12) { q.push(bits[t.pick(bits.len())]) }
+    assert answers(q, NOW, 120).len() <= 1
+}
+
+test "no line, however hostile, makes the answers trap or keeps the next key waiting" (seed: u64, mut t: std.Tape) {
+    let heads = ["", "=", "days until ", "sqrt ", "0x", "5 km in ", "time in ", "-", "2027-01-01 + ", "$$"]
+    let bits = ["9", "999999999999", "!", "^", "^9", "(", ")", "((((((((((", "))))))))))", "-", "- ", "+", "*", "/", "%", "<<", ">>", "sqrt(", "max(", "min(", ",", ".", "0.0000001", "e99", "e-99", "1e308", "log(", "sin(", "tan(", " in ", " to ", "hex", "km", "days", "weeks", "months", "years", "2027-01-01", "9999-12-31", "0000-00-00", "-99999999999", "today", "tomorrow", "until", "ago", "next friday", "12:00", "25:99", "utc", "tokyo", "london", " ", "é", "日", "\u{0}", "\u{202e}", "👩‍👧", "~", "&", "|", "xor", "mod", "of", "€", "π", "\t", "°", "="]
+    let q: str = heads[t.pick(heads.len())].clone()
+    if t.pick(3) == 0 {
+        let a = bits[t.pick(bits.len())]
+        let b = bits[t.pick(bits.len())]
+        for _i in 0..t.pick(3000) { q.push("$a$b") }
+    } else { for _i in 0..t.pick(60) { q.push(bits[t.pick(bits.len())]) } }
+    // A busy machine may take the processor away once, not three times running.
+    let least: u64 = 1_000_000
+    for _try in 0..3u64 {
+        let began = std.perf.now_ns()
+        assert answers(q, NOW, 120).len() <= 1
+        least = std.num.min(least, (std.perf.now_ns() - began) / 1_000_000)
+        if least <= 50 { break }
+    }
+    if least > 50 { std.test.fail_msg("$least ms for ${q.len()} bytes: ${part(q, 0, q.floor_char_boundary(120))}") }
+    assert least <= 50
+}
+
+priv fn ask(mut s: State, name: str, json: str) -> str needs { std.sys.Fs, std.sys.Random } { call(mut s, name, json, NOW) ?? "not mine" }
+
+test "every call name answers" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        assert s.problems.is_empty()
+        for (name, json, want) in [
+            ("settings.get", "{}", "\"clip_limit\""), ("settings.set", "{\"clip_limit\":42}", "\"clip_limit\":42"), ("settings.export", "{}", "\"json\":"),
+            ("snippet.save", "{\"key\":\"k1\",\"name\":\"Sig\",\"keyword\":\";s\",\"text\":\"Bye {cursor}now\"}", "\"key\":\"k1\""), ("snippet.list", "{}", "\"text\":\"Bye {cursor}now\""), ("snippet.get", "{\"key\":\"k1\"}", "\"name\":\"Sig\""),
+            ("quicklink.save", "{\"key\":\"q1\",\"name\":\"Find\",\"keyword\":\"f\",\"url\":\"https://example.com/?q={query}\"}", "\"url\":"), ("quicklink.list", "", "\"keyword\":\"f\""), ("quicklink.get", "{\"key\":\"q1\"}", "example.com"),
+            ("note.save", "{\"key\":\"n1\",\"text\":\"Milk\\nEggs\"}", "\"stamp\":$NOW"), ("note.list", "{}", "Milk"), ("note.get", "{\"key\":\"n1\"}", "Eggs"), ("clip.clear", "{}", "{\"ok\":{}}"),
+            ("text.list", "{}", "\"live\":"), ("text.run", "{\"id\":\"case.upper\",\"input\":\"abc\"}", "\"output\":\"ABC\""), ("text.run", "{\"id\":\"nope\",\"input\":\"\"}", "\"error\":"),
+            ("qr", "{\"text\":\"hi\"}", "\"size\":21"), ("color.formats", "{\"hex\":\"#ff8800\"}", "\"label\":"),
+            ("rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}", "[{\"from\":\"a.txt\",\"to\":\"b.txt\"}]"),
+            ("rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"prefix\":\"{date} \"}}", "2026-12-29 a.txt"), ("layout.zones", "{}", "left-half"),
+            ("layout.rect", "{\"name\":\"left-half\",\"work\":{\"x\":0,\"y\":0,\"w\":1000,\"h\":800}}", "{\"ok\":{\"x\":0,\"y\":0,\"w\":500,\"h\":800}}"),
+            ("hosts.parse", "{\"text\":\"127.0.0.1 localhost\"}", "\"ip\":\"127.0.0.1\""), ("hosts.write", "{\"rows\":[{\"on\":true,\"ip\":\"127.0.0.1\",\"names\":\"localhost\",\"comment\":\"\"}]}", "localhost"), ("tools.problems", "{}", "{\"ok\":[]}"),
+            ("snippet.delete", "{\"key\":\"k1\"}", "{\"ok\":{}}"), ("quicklink.delete", "{\"key\":\"q1\"}", "{\"ok\":{}}"), ("note.delete", "{\"key\":\"n1\"}", "{\"ok\":{}}"),
+            // And refusals, which are answers too.
+            ("snippet.get", "{\"key\":\"k1\"}", "\"code\":\"not_found\""), ("clip.get", "{\"key\":\"x\"}", "\"code\":\"not_found\""), ("settings.set", "{\"clip_limit\":\"many\"}", "\"err\""), ("settings.set", "[", "not JSON"),
+            ("hosts.write", "{\"rows\":[]}", "\"err\""), ("hosts.write", "{}", "\"err\""), ("layout.rect", "{\"name\":\"nowhere\",\"work\":{\"x\":0,\"y\":0,\"w\":9,\"h\":9}}", "\"err\""), ("color.formats", "{\"hex\":\"soup\"}", "\"err\""), ("settings.import", "{\"json\":\"{}\"}", "not a Bloodshed export"),
+        ] {
+            let got = ask(mut s, name, json)
+            if !got.contains(want) { std.test.fail_msg("$name $json gives $got") }
+            assert got.contains(want)
+            assert (try std.json.Value.parse(got)) is .Ok(_)
+        }
+        for name in ["file.list", "snippet.nope", "settings", ""] { assert call(mut s, name, "{}", NOW) is .None }
+        assert s.settings.clip_limit == 42 && open("/d").settings.clip_limit == 42
+    }
+}
+
+test "rows, their ids and their actions fit together" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "snippet.save", "{\"key\":\"k\",\"name\":\"Greeting\",\"keyword\":\"hi\",\"text\":\"Dear {cursor}you\"}")
+        let _b = ask(mut s, "quicklink.save", "{\"key\":\"q\",\"name\":\"Find\",\"keyword\":\"f\",\"url\":\"https://example.com/?q={query}\"}")
+        let row = rows(s, bloodshed.wire.SCOPE_SNIPPETS, "gree", NOW)[0].clone()
+        assert ask(mut s, "snippet.get", "{\"id\":\"${bloodshed.wire.row_id(row.kind, row.key)}\"}").contains("Greeting")
+        let paste = act(mut s, row.key, row.kind, 1, "", NOW)
+        assert paste.len() == 1 && paste[0].kind == 5 && paste[0].a == "Dear you" && paste[0].n0 == 3
+        let link = rows(s, bloodshed.wire.SCOPE_QUICKLINKS, "f two words", NOW)[0].clone()
+        assert act(mut s, link.key, link.kind, 1, "", NOW)[0].a == "https://example.com/?q=two%20words"
+        // Deleting asks first.
+        let confirm = act(mut s, row.key, row.kind, 5, "", NOW)
+        assert confirm[0].kind == 16 && s.snippets.len() == 1
+        assert act(mut s, row.key, row.kind, 5, confirm[0].b, NOW).is_empty() && s.snippets.is_empty() && open("/d").snippets.is_empty()
+        // Emoji remember what was used, and the chosen skin.
+        let wave = rows(s, bloodshed.wire.SCOPE_EMOJI, "waving hand", NOW)[0].clone()
+        assert act(mut s, wave.key, wave.kind, 12, "", NOW)[0].a == "settings-changed" && s.settings.skin_tone == 2
+        assert act(mut s, wave.key, wave.kind, 2, "", NOW)[0].a == bloodshed.emoji.with_tone(wave.key, 2)
+        assert open("/d").recents == s.recents && s.recents.len() == 1
+        assert act(mut s, "gone", bloodshed.wire.KIND_CLIP, 1, "", NOW)[0].kind == 13
+    }
+}
+
+test "notes come newest first" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        for (key, stamp) in [("a", 1u64), ("b", 3), ("c", 3)] { s.notes.push(bloodshed.snippets.Item { key: key.clone(), stamp }) }
+        assert s.items(.Notes).len() == 3 && listed(s, .Notes).map({ e => e.key.clone() }) == ["b", "c", "a"]
+    }
+}
+
+/// Two things may not answer to one keyword, however they arrive.
+test "an import cannot give one keyword to a snippet and a quicklink" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let got = ask(mut s, "settings.import", "{\"bloodshed\":1,\"snippets\":[{\"name\":\"One\",\"keyword\":\"go\",\"text\":\"x\"}],\"quicklinks\":[{\"name\":\"Two\",\"keyword\":\"GO\",\"url\":\"a.test\"}]}")
+        assert got.contains("Two: One already uses the keyword GO") && s.snippets.len() == 1 && s.quicklinks.is_empty()
+    }
+}
+
+priv fn copied(key: str, text: str, source: str, flags: u32) -> bloodshed.wire.Record { bloodshed.wire.Record { key: key.clone(), title: text.clone(), subtitle: source.clone(), keywords: "text", stamp: NOW, flags } }
+
+test "the clipboard keeps, limits, leaves out and forgets" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        ingest(mut s, 1, [copied("a", "one", "Editor", 0), copied("b", "hunter2", "Editor", 1u32 << 31), copied("c", "three", "Editor", 0)])
+        assert s.clips.len() == 2
+        assert !std.sys.Fs.read_text("/d/clips.json")?.contains("hunter2")
+        let _pin = act(mut s, "a", bloodshed.wire.KIND_CLIP, 3, "", NOW)
+        let ask_first = act(mut s, "a", bloodshed.wire.KIND_CLIP, 9, "", NOW)
+        assert ask_first[0].kind == 16 && s.clips.len() == 2
+        let _cleared = act(mut s, "a", bloodshed.wire.KIND_CLIP, 9, ask_first[0].b, NOW)
+        assert s.clips.len() == 1 && s.clips[0].key == "a"
+        let _set = ask(mut s, "settings.set", "{\"clip_excluded\":[\"Vault\"],\"clip_limit\":10}")
+        ingest(mut s, 1, [copied("d", "secret", "My Vault", 0)])
+        assert s.clips.len() == 1
+        // Where the desktop does not tell where a copy came from, it could be from there.
+        ingest(mut s, 1, [copied("e", "secret", "", 0)])
+        assert s.clips.len() == 1
+        for i in 0..20u64 { ingest(mut s, 1, [copied("k$i", "text $i", "Editor", 0)]) }
+        assert s.clips.len() <= 11 && bloodshed.clip.find(s.clips, "a") is .Some(_) && bloodshed.clip.find(s.clips, "k19") is .Some(_)
+        ingest(mut s, 2, [copied("k19", "", "", 0)])
+        assert bloodshed.clip.find(s.clips, "k19") is .None
+        let _off = ask(mut s, "settings.set", "{\"clip_enabled\":false}")
+        ingest(mut s, 1, [copied("z", "unseen", "", 0)])
+        assert bloodshed.clip.find(open("/d").clips, "z") is .None
+        assert open("/d").clips == s.clips
+    }
+}
+
+test "an export carries everything to another machine" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "snippet.save", "{\"name\":\"Sig\",\"keyword\":\";s\",\"text\":\"Bye\"}")
+        let _b = ask(mut s, "quicklink.save", "{\"name\":\"Find\",\"url\":\"https://example.com/{query}\"}")
+        let _c = ask(mut s, "note.save", "{\"text\":\"Milk\"}")
+        let _d = ask(mut s, "settings.set", "{\"skin_tone\":3,\"skin\":\"plague\"}")
+        let v = std.json.Value.parse(ask(mut s, "settings.export", "{}"))?
+        let file = v.get("ok")?.get("json")?
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("json", file.as_str() ?? "")
+        w.end_object()
+        let request = w.finish()
+        let other = open("/e")
+        let reply = ask(mut other, "settings.import", request)
+        assert reply.contains("\"snippets\":1") && reply.contains("\"skipped\":[]")
+        let again = open("/e")
+        assert again.snippets == s.snippets && again.quicklinks == s.quicklinks && again.notes == s.notes && again.settings.skin_tone == 3 && again.settings.skin == "plague"
+        // A second time changes nothing.
+        assert ask(mut other, "settings.import", request).contains("\"snippets\":0") && other.snippets.len() == 1
+        // One bad entry is named, the rest arrive.
+        let mixed = ask(mut other, "settings.import", "{\"bloodshed\":1,\"snippets\":[{\"name\":\"Empty\",\"text\":\"\"},{\"name\":\"Good\",\"text\":\"x\"}]}")
+        assert mixed.contains("Empty: A snippet needs some text") && other.snippets.len() == 2
+    }
+}
+
+/// Saves over a saved snippet while the power is cut at every step of the way.
+priv layer SaveUnderCuts: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        let s = open("/d")
+        let before: Vec<bloodshed.snippets.Item> = [bloodshed.snippets.Item { key: "k", name: "Before", body: "old" }]
+        if (try s.keep_items(.Snippets, before)) is .Err(_) { fail std.sys.IoError { kind: .Other { code: 1 }, path: "" } }
+    }
+    fn run() fails { std.sys.IoError } {
+        let s = open("/d")
+        let after: Vec<bloodshed.snippets.Item> = [bloodshed.snippets.Item { key: "k", name: "After", body: "new" }]
+        if (try s.keep_items(.Snippets, after)) is .Err(_) { fail std.sys.IoError { kind: .Other { code: 91 }, path: "" } }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let s = open("/d")
+        s.problems.is_empty() && s.snippets.len() == 1 && (s.snippets[0].body == "old" || s.snippets[0].body == "new")
+    }
+}
+
+test "a save cut short at any point leaves the old file or the new one" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, SaveUnderCuts } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline() && sweep.passed()
+    assert sweep.edges() >= 4
+}
+
+test "a failed save changes nothing in memory either" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "snippet.save", "{\"key\":\"k\",\"name\":\"Kept\",\"text\":\"x\"}")
+        s.blocked.push("snippets.json")
+        assert ask(mut s, "snippet.save", "{\"key\":\"k\",\"name\":\"Lost\",\"text\":\"y\"}").contains("\"code\":\"disk\"")
+        assert s.snippets[0].name == "Kept" && open("/d").snippets[0].name == "Kept"
+    }
+}
+
+test "damaged files never make anything trap" (seed: u64, mut t: std.Tape) {
+    let good = [
+        ("settings.json", "{\"version\":1,\"clip_limit\":50,\"zones\":[{\"name\":\"a\",\"x\":0,\"y\":0,\"w\":500,\"h\":500}],\"clip_excluded\":[\"x\"]}"),
+        ("snippets.json", "{\"version\":1,\"items\":[{\"key\":\"k\",\"name\":\"n\",\"keyword\":\"w\",\"body\":\"{date} {cursor}\",\"stamp\":5}]}"), ("quicklinks.json", "{\"version\":1,\"items\":[{\"key\":\"k\",\"name\":\"n\",\"keyword\":\"w\",\"body\":\"https://a.b/{query}\",\"stamp\":5}]}"),
+        ("notes.json", "{\"version\":1,\"items\":[{\"key\":\"k\",\"body\":\"one\",\"stamp\":5}]}"), ("clips.json", "{\"version\":1,\"clips\":[{\"key\":\"k\",\"kind\":\"files\",\"text\":\"/a/b\",\"stamp\":5},{\"key\":\"i\",\"kind\":\"image\",\"path\":\"/d/clips/i.png\"}]}"), ("emoji.json", "{\"version\":1,\"recents\":[\"x\"]}"),
+    ]
+    let junk = ["", "\"", "{", "]", "null", "-1", "99999999999999999999", "[]", "\"\"", ",", "é"]
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.Fs.create_dir_mode("/d", 448)?
+        let hits: u64 = 0
+        for (file, text) in good {
+            let out = text.clone()
+            for _i in 0..t.pick(3) {
+                hits += 1
+                let at = t.pick(out.len() + 1)
+                while !out.is_char_boundary(at) { at -= 1 }
+                let end = std.num.min(at + t.pick(8), out.len())
+                while !out.is_char_boundary(end) { end += 1 }
+                out = "${out[0..at]}${junk[t.pick(junk.len())]}${out[end..out.len()]}"
+            }
+            std.sys.write_text("/d/$file", out)?
+        }
+        let s = open("/d")
+        if hits == 0 { assert s.problems.is_empty() && s.snippets.len() == 1 && s.quicklinks.len() == 1 && s.notes.len() == 1 && s.clips.len() == 2 && s.settings.zones.len() == 1 }
+        for scope in 2..6u32 { for r in rows(s, scope, "", NOW) { if scope != 3 { for a in r.actions { let _e = act(mut s, r.key, r.kind, a.id, "", NOW) } } } }
+        for name in ["settings.get", "snippet.list", "quicklink.list", "note.list", "layout.zones", "settings.export"] { assert ask(mut s, name, "{}").starts_with("{\"ok\":") }
+        // Whatever could be read is still there the next time.
+        assert open("/d").snippets == s.snippets && open("/d").clips == s.clips
+    }
+}
+
+test "a picture that will not go is reported, and so is a folder that cannot be made" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        // A folder with something in it, where the picture should be, cannot be deleted as a file.
+        std.sys.Fs.create_dir_mode("/d/clips/p.png", 448)?
+        std.sys.write_text("/d/clips/p.png/x", "x")?
+        ingest(mut s, 1, [bloodshed.wire.Record { key: "p", title: "p", keywords: "image", icon: "/d/clips/p.png", stamp: NOW, flags: 1u32 << 16 | 1 }])
+        assert s.clips.len() == 1
+        assert act(mut s, "p", bloodshed.wire.KIND_CLIP, 5, "", NOW).is_empty()
+        assert s.clips.is_empty() && ask(mut s, "tools.problems", "{}").contains("could not be deleted")
+        assert ask(mut s, "tools.problems", "{}") == "{\"ok\":[]}"
+        std.sys.write_text("/file", "x")?
+        let nowhere = open("/file")
+        assert !nowhere.problems.is_empty() && ask(mut nowhere, "settings.set", "{\"sounds\":false}").contains("\"code\":\"disk\"")
+        assert std.sys.Fs.read_text("/file")? == "x"
+    }
+}
+
+/// A few keys, names and keywords in every order, so that entries clash, move and take over.
+priv fn some_entry(mut t: std.Tape, field: str) -> str {
+    let keyword = ["", "a", "A", "b", "c"][t.pick(5)]
+    "{\"key\":\"${["1", "2", "3", ""][t.pick(4)]}\",\"name\":\"${["x", "y"][t.pick(2)]}\",\"keyword\":\"$keyword\",\"$field\":\"${["p.test", "q.test"][t.pick(2)]}\"}"
+}
+
+priv fn some_entries(mut t: std.Tape, field: str) -> str {
+    let out: Vec<str> = []
+    for _i in 0..t.pick(5) { out.push(some_entry(mut t, field)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+test "saves, deletes and imports keep keys and keywords apart, and an export brings all of it back" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = open("/d")
+        for _i in 0..1 + t.pick(6) {
+            let link = t.pick(2) == 1
+            let (one, field): (str, str) = if link { ("quicklink", "url") } else { ("snippet", "text") }
+            let _reply = match t.pick(3) {
+                0 => ask(mut s, "$one.save", some_entry(mut t, field)),
+                1 => ask(mut s, "$one.delete", some_entry(mut t, field)),
+                _ => {
+                    let doc = "{\"bloodshed\":1,\"snippets\":${some_entries(mut t, "text")},\"quicklinks\":${some_entries(mut t, "url")},\"notes\":${some_entries(mut t, "text")}}"
+                    let reply = ask(mut s, "settings.import", doc)
+                    // Only a keyword that is really taken may stand in the way.
+                    let refused = std.json.Value.parse(reply)?.get("ok")?.get("skipped")?
+                    if refused.len() > 0 && !reply.contains("already uses the keyword") { std.test.fail_msg("$doc gives $reply") }
+                    for i in 0..refused.len() { assert (refused.at(i)?.as_str() ?? "").contains("already uses the keyword") }
+                    reply
+                },
+            }
+            let words: Set<str> = Set.new()
+            for k in SHELVES {
+                let keys: Set<str> = Set.new()
+                for i in s.items(k) { assert keys.insert(i.key.clone()) && (i.keyword.is_empty() || words.insert(std.text.lower(i.keyword))) }
+            }
+        }
+        assert open("/d").snippets == s.snippets && open("/d").quicklinks == s.quicklinks && open("/d").notes == s.notes
+        // A new machine ends up with the same, and the old one learns nothing new.
+        let held = std.json.encode(Held { json: .Some(std.json.encode(exported(s))) })
+        let other = open("/e")
+        let brought = ask(mut other, "settings.import", held)
+        if !brought.contains("\"skipped\":[]") { std.test.fail_msg("$held gives $brought") }
+        assert brought.contains("\"skipped\":[]")
+        for k in SHELVES { assert other.items(k).map({ i => content(i) }).len() <= s.items(k).len() }
+        let again = ask(mut s, "settings.import", held)
+        if !again.contains("\"snippets\":0") { std.test.fail_msg("$held gives $again") }
+        assert again.contains("\"snippets\":0") && again.contains("\"quicklinks\":0") && again.contains("\"notes\":0") && again.contains("\"skipped\":[]")
+    }
+}
+
+test "a keyword given up in an import is free for the next entry" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "snippet.save", "{\"key\":\"1\",\"name\":\"One\",\"keyword\":\"a\",\"text\":\"x\"}")
+        let got = ask(mut s, "settings.import", "{\"bloodshed\":1,\"snippets\":[{\"key\":\"1\",\"name\":\"One\",\"keyword\":\"b\",\"text\":\"x\"},{\"key\":\"2\",\"name\":\"Two\",\"keyword\":\"a\",\"text\":\"y\"}]}")
+        assert got.contains("\"skipped\":[]") && s.snippets.len() == 2
+    }
+}
+
+test "an import never puts something older in the place of what is here" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = open("/d")
+        for _i in 0..4u64 {
+            let before: Vec<Vec<bloodshed.snippets.Item>> = []
+            for k in SHELVES { before.push(s.items(k)) }
+            let doc = "{\"bloodshed\":1,\"snippets\":${dated_entries(mut t, "text")},\"quicklinks\":${dated_entries(mut t, "url")},\"notes\":${dated_entries(mut t, "text")}}"
+            assert ask(mut s, "settings.import", doc).starts_with("{\"ok\"")
+            for at in 0..3u64 {
+                let now = s.items(SHELVES[at])
+                for old in before[at] {
+                    let kept = now.any { i => i.key == old.key && (i.stamp > old.stamp || i.stamp == old.stamp) }
+                    if !kept { std.test.fail_msg("${old.key} of ${old.stamp} is gone after $doc") }
+                    assert kept
+                }
+            }
+        }
+    }
+}
+
+priv fn dated_entries(mut t: std.Tape, field: str) -> str {
+    let out: Vec<str> = []
+    for _i in 0..t.pick(5) { out.push("{\"key\":\"${["1", "2"][t.pick(2)]}\",\"name\":\"n\",\"$field\":\"${["p.test", "q.test", "r.test"][t.pick(3)]}\",\"stamp\":${1 + t.pick(4)}}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+test "what an import leaves alone because it is older is named" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "note.save", "{\"key\":\"1\",\"text\":\"Milk\\nand eggs, today\"}")
+        let _b = ask(mut s, "snippet.save", "{\"key\":\"2\",\"name\":\"Sign-off\",\"text\":\"new\"}")
+        let doc = "{\"bloodshed\":1,\"notes\":[{\"key\":\"1\",\"text\":\"Milk\",\"stamp\":5},{\"key\":\"3\",\"text\":\"Milk\",\"stamp\":5}],\"snippets\":[{\"key\":\"2\",\"name\":\"Sign-off\",\"text\":\"old\",\"stamp\":5}]}"
+        let got = ask(mut s, "settings.import", doc)
+        assert s.notes.len() == 2 && s.notes[0].body == "Milk\nand eggs, today" && s.snippets[0].body == "new"
+        assert got.contains("\"snippets\":0") && got.contains("\"notes\":1") && got.contains("Milk: The one here is newer") && got.contains("Sign-off: The one here is newer")
+    }
+}
