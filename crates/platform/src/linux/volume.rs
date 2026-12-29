@@ -68,15 +68,12 @@ fn pactl_level(env: &Env) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn env(programs: &[(&str, &str)]) -> (tempfile::TempDir, Env) {
         let dir = tempfile::tempdir().unwrap();
         for (name, body) in programs {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\necho \"$0 $*\" >> {}/log\n{body}\n", dir.path().display()))
-                .unwrap();
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+            let text = format!("#!/bin/sh\necho \"$0 $*\" >> {}/log\n{body}\n", dir.path().display());
+            crate::linux::program(&dir.path().join(name), &text);
         }
         let env = Env::from(|name| (name == "PATH").then(|| dir.path().into()));
         (dir, env)

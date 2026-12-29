@@ -358,6 +358,15 @@ impl Platform for Linux {
     }
 }
 
+/// A program for a test to run. Another process writes it: were it open here, a test that starts
+/// something at that moment would pass it on, and nobody can run a file that is open for writing.
+#[cfg(test)]
+fn program(path: &std::path::Path, text: &str) {
+    let write = r#"printf %s "$2" > "$1" && chmod 755 "$1""#;
+    let done = std::process::Command::new("sh").args(["-c", write, "sh"]).arg(path).arg(text).status().unwrap();
+    assert!(done.success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

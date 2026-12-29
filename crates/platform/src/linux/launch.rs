@@ -268,7 +268,6 @@ pub fn uri_path(uri: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     struct Box_ {
         dir: tempfile::TempDir,
@@ -281,9 +280,7 @@ mod tests {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
         for (name, body) in programs {
-            let path = dir.path().join("bin").join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+            crate::linux::program(&dir.path().join("bin").join(name), &format!("#!/bin/sh\n{body}\n"));
         }
         let env = Env::from(|name| match name {
             "HOME" => Some(dir.path().into()),
