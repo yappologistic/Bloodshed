@@ -21,7 +21,6 @@ pub mod name {
     pub const NOTE_SAVE: &str = "note.save";
     pub const NOTE_DELETE: &str = "note.delete";
     pub const CLIP_GET: &str = "clip.get";
-    pub const CLIP_CLEAR: &str = "clip.clear";
     pub const TEXT_LIST: &str = "text.list";
     pub const TEXT_RUN: &str = "text.run";
     pub const QR: &str = "qr";

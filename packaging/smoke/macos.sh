@@ -95,6 +95,18 @@ echo "hidden: $memory MB resident, CPU time $before then $after"
 ask ctl show; wait_for 5 "the window returns" window
 sleep 1; screencapture -x "$out/again.png"
 
+say "show and hide in a hurry"
+for word in hide show hide show hide show hide; do ask ctl "$word"; done
+wait_for 5 "the window hides" hidden
+sleep 1
+hidden || die "hide was asked last, and the window is there"
+for word in show hide show hide show; do ask ctl "$word"; done
+wait_for 5 "the window returns" window
+sleep 1
+box=$(window) || die "show was asked last, and the window is gone"
+screencapture -x -R "$box" "$work/look.png"
+[ "$("$work/desk" colours "$work/look.png")" -gt 24 ] || die "the window came back blank"
+
 say "quit"
 began=$(now) asked=0 code=0
 ask ctl quit || asked=$?

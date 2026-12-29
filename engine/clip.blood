@@ -228,7 +228,7 @@ priv fn actions(c: Clip) -> Vec<bloodshed.wire.Action> {
     if c.kind == "files" || c.kind == "image" { out.push(bloodshed.wire.Action { id: 7, label: "Show in its folder", shortcut: "mod+o" }) }
     if c.kind == "color" { out.push(bloodshed.wire.Action { id: 8, label: "Convert this colour", shortcut: "mod+o" }) }
     if c.kind == "files" { out.push(bloodshed.wire.Action { id: 4, label: "Paste the paths as text", shortcut: "mod+shift+v" }) }
-    out.push(bloodshed.wire.Action { id: 3, label: if c.pinned { "Unpin" } else { "Pin" }, shortcut: "mod+p" })
+    out.push(bloodshed.wire.Action { id: 3, label: if c.pinned { "Unpin" } else { "Pin" }, shortcut: "mod+shift+p" })
     out.push(bloodshed.wire.Action { id: 5, label: "Delete", shortcut: "mod+shift+delete" })
     out.push(bloodshed.wire.Action { id: 9, label: "Delete everything not pinned" })
     out

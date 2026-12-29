@@ -264,6 +264,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("timers", "Timers", "timer"),
     ("empty-trash", "Empty the trash", "trash"),
     ("settings", "Settings", "settings"),
+    ("clear-clipboard", "Clear clipboard history", "trash"),
 ];
 const EMOJI: &str = "😀 grinning face|😂 tears of joy|🥲 smiling with a tear|😍 heart eyes|😎 sunglasses|🤔 thinking|😴 sleeping|🥳 party|😭 crying|😡 angry|👍 thumbs up|👎 thumbs down|👏 clapping|🙏 folded hands|💪 strong arm|👀 eyes|❤️ red heart|🖤 black heart|💔 broken heart|🩸 drop of blood|🔥 fire|✨ sparkles|🎉 confetti|☕ hot drink|🍕 pizza|🍎 apple|🌍 earth|🌙 moon|⭐ star|⚡ lightning|☔ rain|❄️ snow|🐈 cat|🐕 dog|🦇 bat|🌹 rose|🕯️ candle|🗝️ old key|⚔️ crossed swords|🏰 castle|→ arrow right|← arrow left|✓ check mark|× multiplication sign|€ euro sign|° degree sign|— long dash|… ellipsis";
 
@@ -287,6 +288,13 @@ impl Demo {
                 row(1, (6, RowKind::Answer, "155.40", "129.50 × 1.2", "Sum", "glyph:answer"), vec![]),
                 row(2, (14, RowKind::Fallback, "Search the web", "129.50 * 1.2", "", "glyph:search"), vec![]),
             ];
+        }
+        if let Some(i) = COMMANDS.iter().position(|c| c.2 == "trash" && c.1.to_lowercase() == q) {
+            return vec![row(
+                100 + i as u64,
+                (1, RowKind::Command, COMMANDS[i].1, "", "Command", "glyph:trash"),
+                vec![],
+            )];
         }
         let lines: Vec<Line> = match scope {
             Scope::Root if q.starts_with("long") => LONG.to_vec(),
@@ -400,6 +408,8 @@ impl Engine for Demo {
             (_, 2, "") => vec![Effect::Confirm { prompt: "Stop files?".into(), token: "sure".into() }],
             (_, 2, "sure") => vec![Effect::KillProcess { pid: 42, force: true }],
             (3, 1, _) => vec![Effect::LaunchApp("gone".into())],
+            (100, 1, _) => vec![Effect::PushView { view: "clipboard".into(), arg: String::new() }],
+            (115 | 117, 1, "") => vec![Effect::Confirm { prompt: "Is that all right?".into(), token: "sure".into() }],
             (5 | 103, 1, area) => {
                 let v: Value = serde_json::from_str(area).map_err(|_| no("The screen is not known."))?;
                 vec![Effect::MoveWindow(
@@ -480,7 +490,7 @@ impl Engine for Demo {
             "settings.get" => serde_json::to_value(crate::api::Settings { first_run_done: true, skin_tone: SAVED_TONE.get(), ..Default::default() }).unwrap(),
             "settings.import" => json!({ "settings": 4, "snippets": 3, "quicklinks": 1, "notes": 2, "skipped": [] }),
             "tools.problems" => json!([]),
-            "settings.set" | "clip.clear" | "note.delete" => json!({}),
+            "settings.set" | "note.delete" => json!({}),
             "settings.export" => json!({ "json": "{}" }),
             other => return Err(no(&format!("There is no `{other}`."))),
         };

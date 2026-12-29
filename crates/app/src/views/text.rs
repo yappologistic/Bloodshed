@@ -5,7 +5,7 @@ use crate::desk::Slot;
 use crate::look::{self, ink};
 use crate::state::{Page, State, field};
 use crate::ui;
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text};
 use serde_json::{Value, json};
 
 pub struct TextPage {
@@ -171,7 +171,7 @@ pub fn draw(p: &TextPage) -> El {
             },
         );
     if p.reading.is_some() {
-        return col().w_full().h_full().padding(14.0).child(look::well(output));
+        return col().w_full().h_full().padding(14.0).child(look::well(output).w_full().grow(1.0).min_h(0.0));
     }
     let mut tools = col()
         .key("tools")
@@ -228,5 +228,5 @@ pub fn draw(p: &TextPage) -> El {
             ),
         );
     }
-    look::split(tools, work.child(look::well(el().w_full().grow(1.0).min_h(0.0).child(output))))
+    look::split(tools, work.child(look::well(output).w_full().grow(1.0).min_h(0.0)))
 }

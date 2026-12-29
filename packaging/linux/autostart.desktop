@@ -5,7 +5,7 @@
 Type=Application
 Name=Bloodshed
 Comment=Start Bloodshed at login
-Exec=bloodshed
+Exec=bloodshed --background
 TryExec=bloodshed
 Icon=io.github.yappologistic.Bloodshed
 Hidden=true

@@ -31,8 +31,9 @@ fn no_call_waits_for_good_on_a_service_that_hangs() {
     let capture: Call = ("capture", |os| os.capture(None).map(drop));
     let volume: Call = ("volume", |os| os.system(System::VolumeUp));
     let awake: Call = ("awake", |os| os.keep_awake(true));
+    let undrawn: Call = ("undrawn", |_| bloodshed_platform::show_nothing_undrawn());
     let desktops: [(&str, Marks, &[Call]); 5] = [
-        ("x11", &[("DISPLAY", "")], &[windows, displays, capture, volume]),
+        ("x11", &[("DISPLAY", "")], &[windows, displays, capture, volume, undrawn]),
         ("wayland", &[("WAYLAND_DISPLAY", "wayland-9")], &[windows, displays, capture]),
         ("sway", &[("WAYLAND_DISPLAY", "wayland-9"), ("SWAYSOCK", "sway.sock")], &[windows, displays]),
         ("Hyprland", &[("WAYLAND_DISPLAY", "wayland-9"), ("HYPRLAND_INSTANCE_SIGNATURE", "one")], &[windows, displays]),
@@ -48,7 +49,7 @@ fn no_call_waits_for_good_on_a_service_that_hangs() {
         std::fs::write(at("bin/wpctl"), "#!/bin/sh\nsleep 1000\n").unwrap();
         std::fs::set_permissions(at("bin/wpctl"), PermissionsExt::from_mode(0o755)).unwrap();
         // A display number of our own: X11 looks for its socket in one fixed place.
-        let display = 20_000 + std::process::id() % 20_000 * 2 + u32::from(full);
+        let display = 20_000 + std::process::id() % 15_000 * 2 + u32::from(full);
         let x11 = format!("/tmp/.X11-unix/X{display}");
         let sockets =
             [Path::new(&x11).into(), at("wayland-9"), at("sway.sock"), at("bus"), at("hypr/one/.socket.sock")]

@@ -100,6 +100,10 @@ pub struct Toast {
     pub until: f64,
 }
 
+/// How old the list of files may be, in seconds, when the window is shown.
+pub const FILES_AGE: f64 = 30.0;
+/// The most rows a list asks for.
+pub const ROWS: usize = 200;
 const DRY: rune::WakeKey = rune::WakeKey::new(0x6472_795f_626c_6f6f);
 
 pub struct State {
@@ -117,6 +121,11 @@ pub struct State {
     pub visible: bool,
     /// Only a software renderer is there, so the light profile is on unless the user says otherwise.
     pub software: bool,
+    /// The first show has all it needs: the settings, the screen and the metal of the frame.
+    pub staged: bool,
+    /// When the wait for that began.
+    since: Option<f64>,
+    looked: bool,
     /// Whether there is a card to draw with. Automatic quality follows it.
     pub card: bool,
     pub system_reduced_motion: bool,
@@ -148,6 +157,8 @@ pub struct State {
     leaving: bool,
     /// The last key, on the app clock.
     pub touched: f64,
+    /// When the list of files was last brought up to date. None while that goes on, or after it failed.
+    pub files_seen: Option<f64>,
     /// The last page change went back.
     pub back_out: bool,
     /// What everything is drawn in at the moment.
@@ -202,6 +213,9 @@ impl State {
             visible: false,
             software: crate::thrift::driverless(),
             card: true,
+            staged: true,
+            since: None,
+            looked: false,
             system_reduced_motion: false,
             screen_reader: false,
             seq: 0,
@@ -227,6 +241,7 @@ impl State {
             knock: Default::default(),
             leaving: false,
             touched: 0.0,
+            files_seen: None,
             back_out: false,
             dressed: bloodshed_forge::Skin::Garnet,
             worn: bloodshed_forge::Skin::Garnet,
@@ -269,7 +284,7 @@ impl State {
             return false;
         }
         self.dressed = skin;
-        if self.visible {
+        if self.visible && self.staged {
             // Everything in one go, once the metal is ready. The door says when.
             self.door.change(skin, crate::look::of(self), &self.frame, tx);
         } else {
@@ -278,13 +293,21 @@ impl State {
         }
         true
     }
+    #[cfg(test)]
+    pub fn unstage(&mut self, read: bool, looked: bool) {
+        (self.staged, self.since, self.read, self.looked) = (false, None, read, looked);
+    }
     /// Has the metal forged before anybody asks for the window, and put away until then.
     pub fn forge_ahead(&mut self) {
         let Some(screen) = self.displays.iter().find(|d| d.primary).or(self.displays.first()) else { return };
-        if self.read && !self.visible {
-            self.frame.prepare(crate::look::of(self), crate::ui::PANEL, screen.scale as f32);
-            bloodshed_forge::picture::rest();
-            self.desk.trim();
+        if self.read && !(self.visible && self.staged) {
+            let scale = screen.scale as f32 * crate::ui::scale(self);
+            self.frame.prepare(crate::look::of(self), crate::ui::PANEL, scale);
+            // With a show waiting for it, it is needed now.
+            if !self.visible {
+                bloodshed_forge::picture::rest();
+                self.desk.trim();
+            }
         }
     }
     pub fn quality(&self) -> bloodshed_forge::Quality {
@@ -326,7 +349,12 @@ impl State {
         // An empty question is answered from memory; blood runs for the ones being typed.
         let typed = !list.query.text.is_empty();
         let (scope, text) = (list.scope, list.query.text.clone());
-        self.desk.ask(EngineJob::Query { seq, scope, text, limit: if scope == Scope::Emoji { 2000 } else { 200 } });
+        self.desk.ask(EngineJob::Query {
+            seq,
+            scope,
+            text,
+            limit: if scope == Scope::Emoji { 2000 } else { ROWS as _ },
+        });
         // On a processor every frame of these is a frame the next key waits behind.
         if typed && self.quality() == bloodshed_forge::Quality::Full {
             self.heart.work();
@@ -453,12 +481,24 @@ impl State {
         (self.actions, self.hold) = (None, None);
     }
 
+    /// The root search with `text` typed in. The page the user was on stays, one step back.
+    pub fn search(&mut self, text: &str, tx: &mut Tx) {
+        if self.list().is_none_or(|l| l.scope != Scope::Root) {
+            self.push(Page::List(Box::new(ListPage::new(Scope::Root))), tx);
+        }
+        if let Some(list) = self.list_mut() {
+            list.query = field(text);
+            list.query.focused = true;
+        }
+        self.requery();
+    }
+
     /// Clears everything a closed launcher has no business remembering.
     pub fn forget(&mut self) {
         self.actions = None;
         self.hold = None;
         crate::views::notes::save(self);
-        if !self.page().unfinished() {
+        if !self.stack.iter().any(Page::unfinished) {
             self.start_over();
             self.requery();
         }
@@ -479,6 +519,10 @@ impl State {
         }
         tx.focus(self.page().first_focus(), false);
         crate::index::windows(self);
+        // Nobody tells us what changes on disk. Asking again costs little, but not on every show.
+        if self.files_seen.is_some_and(|then| tx.clock() - then >= FILES_AGE) {
+            crate::index::files(self);
+        }
     }
     /// Out of the way at once: something else on the screen is next.
     pub fn hide(&mut self) {
@@ -597,8 +641,31 @@ pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
     changed |= s.dress(tx);
     changed |= s.heart.tick(now, tx);
     changed |= crate::views::tick(s, now, tx);
+    stage(s, now, tx);
     crate::host::settle(s);
     changed
+}
+
+/// The first show waits for what it is to look like, though never for long. Garnet comes with a
+/// frame that is there at once; another skin may still have to be forged.
+fn stage(s: &mut State, now: f64, tx: &mut Tx) {
+    const PATIENCE: f64 = 1.5;
+    if s.staged {
+        return;
+    }
+    for (there, step) in [(s.read, "our.settings"), (s.looked, "our.screen"), (s.frame.ready(), "our.forged")] {
+        if there {
+            crate::trace::mark(step);
+        }
+    }
+    let late = now - *s.since.get_or_insert(now) >= PATIENCE;
+    let metal = s.dressed == bloodshed_forge::Skin::Garnet || s.displays.is_empty() || s.frame.ready();
+    s.staged = late || (s.read && s.looked && metal);
+    if s.staged {
+        crate::trace::mark(if late { "our.staged.late" } else { "our.staged" });
+    } else {
+        tx.wake_at(now + 0.01);
+    }
 }
 
 fn hear(s: &mut State, news: News, tx: &mut Tx) {
@@ -609,9 +676,17 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
             Err(why) => s.complain("That did not work", why, tx),
         },
         News::Reply { slot, seq, value } => crate::views::answer(s, slot, seq, value, tx),
-        News::Records { kind, records } => s.desk.ask(EngineJob::Ingest { kind, mode: IngestMode::Replace, records }),
+        News::Records { kind, records } => {
+            if kind == IngestKind::Apps {
+                crate::trace::mark("our.apps");
+            }
+            s.desk.ask(EngineJob::Ingest { kind, mode: IngestMode::Replace, records })
+        }
         News::Batch { kind, mode, records } => s.desk.ask(EngineJob::Ingest { kind, mode, records }),
         News::Ingested(kind) => {
+            if kind == IngestKind::Files {
+                s.files_seen = Some(tx.clock());
+            }
             let shows = s.list().is_some_and(|l| match kind {
                 IngestKind::Apps | IngestKind::Scripts => l.scope == Scope::Root || l.scope == Scope::Commands,
                 IngestKind::Files => matches!(l.scope, Scope::Root | Scope::Files),
@@ -627,6 +702,7 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
         News::Told { title, body } => s.tell(title, body, tx),
         News::Displays(displays) => {
             s.displays = displays;
+            s.looked = true;
             s.forge_ahead();
         }
         News::Shot(shot) => crate::stage::shot(s, *shot, tx),

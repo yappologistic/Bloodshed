@@ -132,12 +132,35 @@ fn taken(s: &State, chord: &str, me: &str, on: rune::KeyPlatform) -> Option<Stri
 pub fn heard(s: &State, ev: &KeyEvent, me: &str, tx: &Tx) -> Option<Result<String, String>> {
     let on = tx.key_platform();
     Some(match crate::keys::record(ev, tx.physical_key(), on)? {
-        Ok(chord) => match taken(s, &chord, me, on) {
-            Some(who) => Err(format!("{} is already used for {who}.", crate::keys::hotkey_caps(&chord).join(" + "))),
-            None => Ok(chord),
-        },
+        Ok(chord) => free(s, chord, me, on),
         Err(why) => Err(why.to_owned()),
     })
+}
+
+fn free(s: &State, chord: String, me: &str, on: rune::KeyPlatform) -> Result<String, String> {
+    match taken(s, &chord, me, on) {
+        Some(who) => Err(format!("{} is already used for {who}.", crate::keys::hotkey_caps(&chord).join(" + "))),
+        None => Ok(chord),
+    }
+}
+
+/// One of our own hotkeys went off. While another is being recorded that is an answer to the
+/// recorder, which never hears the keys themselves: the system keeps them for the hotkey.
+pub fn caught(s: &mut State, chord: &str, tx: &mut Tx) -> bool {
+    let me = match s.page() {
+        _ if !s.visible => return false,
+        Page::Settings(p) => p.recording.clone(),
+        Page::Welcome(p) => p.recording.then(String::new),
+        _ => None,
+    };
+    let Some(me) = me else { return false };
+    let answer = free(s, chord.to_owned(), &me, tx.key_platform());
+    if matches!(s.page(), Page::Welcome(_)) {
+        super::welcome::recorded(s, answer, tx);
+    } else {
+        recorded(s, me, answer, tx);
+    }
+    true
 }
 
 pub fn record(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -157,6 +180,11 @@ pub fn record(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Some(heard) => heard,
         }
     };
+    recorded(s, me, chord, tx);
+    true
+}
+
+fn recorded(s: &mut State, me: String, chord: Result<String, String>, tx: &mut Tx) {
     match chord {
         Err(why) => {
             tx.announce(why.clone(), rune::LiveRegion::Assertive);
@@ -179,13 +207,18 @@ pub fn record(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             });
         }
     }
-    true
 }
 
 pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let naming = page(s).is_some_and(|p| p.alias.is_some());
+    let naming = page(s).and_then(|p| Some(p.alias.as_ref()?.0.clone()));
     match ev.key {
-        Key::Enter if naming => close_alias(s, tx),
+        Key::Enter if let Some(command) = naming => {
+            close_alias(s, tx);
+            // The field is gone. The keyboard goes on from the button that takes its place.
+            if page(s).is_some_and(|p| p.alias.is_none()) {
+                tx.focus_when_shown(format!("alias-{command}"), true);
+            }
+        }
         Key::Enter if page(s).is_some_and(|p| p.trying.is_some()) => return keep_skin(s, tx),
         // Moved here and not by the focus, which only follows once the page is drawn again: a key
         // held down must not wait for that.
@@ -252,7 +285,8 @@ pub fn recorder(
 ) -> El {
     let mut face = look::sunk(row().h(34.0).min_w(96.0).px(10.0).gap(5.0).center());
     if recording {
-        face = face.border(1.0, ink().ember).child(text("Press the keys").font(look::NOTE).color(ink().bone).nowrap());
+        let edge = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(5.0).border(1.0, ink().ember).inert();
+        face = face.child(edge).child(text("Press the keys").font(look::NOTE).color(ink().bone).nowrap());
     } else if chord.is_empty() {
         face = face.child(text("Set hotkey").font(look::NOTE).color(ink().ash).nowrap());
     } else {
@@ -698,8 +732,8 @@ fn clipboard(s: &State, p: &SettingsPage) -> El {
             .child(ui::button("exclude-add", "Add", Press::Normal, exclude)),
     )
     .child(row().pt(18.0).child(ui::button("clip-clear", "Clear the history", Press::Danger, |s, tx| {
-        s.call(Slot::Quiet, api::name::CLIP_CLEAR, json!({}));
-        s.tell("History cleared", "Pinned items stay.", tx);
+        // The command asks first, and has the key held down.
+        crate::effects::run_command(s, "clear-clipboard", tx);
     })))
 }
 fn exclude(s: &mut State, tx: &mut Tx) {

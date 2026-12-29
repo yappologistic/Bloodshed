@@ -4,6 +4,11 @@
 use bloodshed_forge::{Frame, Heart, Look, Skin, picture, wear};
 use std::time::{Duration, Instant};
 
+const PANEL: (f32, f32) = (780.0, 520.0);
+/// For the many changes: quick to forge, and one set left behind each time still adds up to more
+/// than the limit.
+const SMALL: (f32, f32) = (400.0, 260.0);
+
 fn anonymous_kb() -> i64 {
     let all = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
     let line = all.lines().find(|l| l.starts_with("Anonymous:")).unwrap();
@@ -11,9 +16,9 @@ fn anonymous_kb() -> i64 {
 }
 
 /// Prepares and waits. Milliseconds taken, and the most memory used meanwhile.
-fn prepare(frame: &Frame, scale: f32) -> (f64, i64) {
+fn prepare(frame: &Frame, panel: (f32, f32), scale: f32) -> (f64, i64) {
     let (since, start, mut peak) = (Instant::now(), anonymous_kb(), 0);
-    frame.prepare(Look::default(), (780.0, 520.0), scale);
+    frame.prepare(Look::default(), panel, scale);
     while !frame.ready() {
         assert!(since.elapsed() < Duration::from_secs(60), "never finished");
         peak = peak.max(anonymous_kb() - start);
@@ -30,7 +35,7 @@ fn a_window_costs_little_to_forge_to_keep_and_to_bring_back() {
     let before = anonymous_kb();
     let (frame, _heart) = (Frame::new(), Heart::new());
     for scale in [1.0, 2.0] {
-        let (ms, peak) = prepare(&frame, scale);
+        let (ms, peak) = prepare(&frame, PANEL, scale);
         println!("forged at {scale} in {ms:.0} ms, peak {peak} KB");
         assert!(peak < 40_000, "{peak} KB while forging");
     }
@@ -44,7 +49,7 @@ fn a_window_costs_little_to_forge_to_keep_and_to_bring_back() {
     println!("awake after {:?}", since.elapsed());
     assert!(since.elapsed() < Duration::from_millis(250));
     for scale in [1.0, 2.0] {
-        let best = (0..5).map(|_| prepare(&Frame::new(), scale).0).fold(f64::MAX, f64::min);
+        let best = (0..5).map(|_| prepare(&Frame::new(), PANEL, scale).0).fold(f64::MAX, f64::min);
         println!("from disk at {scale} in {best:.1} ms");
         assert!(best < 250.0);
     }
@@ -58,7 +63,7 @@ fn any_sequence_ends_where_its_last_step_alone_does() {
     let frame = Frame::new();
     let settled = |skin, scale| {
         wear(skin);
-        prepare(&frame, scale);
+        prepare(&frame, SMALL, scale);
         picture::rest();
         std::thread::sleep(Duration::from_millis(60));
         (anonymous_kb(), picture::held() as i64 / 1024)
@@ -72,7 +77,7 @@ fn any_sequence_ends_where_its_last_step_alone_does() {
             dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let (skin, scale) = sets[(dice >> 16) as usize % sets.len()];
             wear(skin);
-            frame.prepare(Look::default(), (780.0, 520.0), scale);
+            frame.prepare(Look::default(), SMALL, scale);
             // Often before the last one is finished.
             std::thread::sleep(Duration::from_millis(u64::from(dice >> 28) * 3));
             if dice >> 8 & 1 == 0 { picture::rest() } else { picture::wake() }

@@ -448,7 +448,7 @@ pub fn input(
         .on_input_change(changed)
 }
 
-/// A field for text of any length. Tab leaves it.
+/// A field for text of any length: it takes the room there is and scrolls the rest. Tab leaves it.
 pub fn area(
     key: &'static str,
     name: &str,
@@ -459,19 +459,30 @@ pub fn area(
 ) -> El {
     look::well(
         // The scrolling belongs around the input: an input that scrolls itself takes no focus.
-        col().w_full().grow(1.0).min_h(0.0).padding(12.0).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).child(
-            text_input(edit, look::MONO)
-                .key(key)
-                .label(name.to_owned())
-                .w_full()
-                .grow(1.0)
-                .return_inserts_newline(true)
-                .color(ink().bone)
-                .placeholder(hint.to_owned(), ink().ash)
-                .on_edit_opt(lens)
-                .on_input_change(changed),
-        ),
+        col()
+            .key(format!("{key}-room"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(12.0)
+            .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.0)
+            .child(
+                text_input(edit, look::MONO)
+                    .key(key)
+                    .label(name.to_owned())
+                    .w_full()
+                    .grow(1.0)
+                    .return_inserts_newline(true)
+                    .color(ink().bone)
+                    .placeholder(hint.to_owned(), ink().ash)
+                    .on_edit_opt(lens)
+                    .on_input_change(changed),
+            ),
     )
+    .w_full()
+    .grow(1.0)
+    .min_h(0.0)
 }
 
 /// A setting: what it is on the left, its control on the right.

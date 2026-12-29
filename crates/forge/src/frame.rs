@@ -81,6 +81,35 @@ pub(crate) struct Next {
 struct Ahead {
     skin: Option<Skin>,
     next: Option<Next>,
+    /// Counts what was asked for, so that work for an older question can stop.
+    asked: u64,
+}
+
+impl Ahead {
+    fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+}
+
+/// Metal nobody waits for yet is made one set at a time.
+static SPARE: Mutex<()> = Mutex::new(());
+
+/// Puts the metal of the skins on either side of `order`'s on disk, and keeps nothing else.
+fn stock(order: Order, ahead: &Mutex<Ahead>, asked: u64) {
+    let at = Skin::ALL.iter().position(|s| *s == order.skin).expect("a skin is one of them");
+    for step in [1, Skin::ALL.len() - 1] {
+        let order = Order { skin: Skin::ALL[(at + step) % Skin::ALL.len()], ..order };
+        // Goes on if somebody has asked for this very skin in the meantime, and is waiting.
+        let wanted = || {
+            let now = lock(ahead);
+            now.asked == asked || now.skin == Some(order.skin)
+        };
+        let _one = lock(&SPARE);
+        if wanted() && !cache::has(&order.name()) {
+            forged(&order, &wanted);
+        }
+    }
 }
 
 /// Holds the forged metal for the size it was last asked for.
@@ -161,6 +190,16 @@ impl Frame {
         lock(&self.ahead)
     }
 
+    /// Forges the skins beside the worn one onto the disk, for when somebody is about to try them:
+    /// the list of skins is open. [`Door::change`](crate::Door::change) does the same around the
+    /// skin it is given. Without [`crate::keep_in`] there is nowhere to put them.
+    pub fn browse(&self) {
+        let Some(order) = self.order.get().filter(|_| cache::keeps()) else { return };
+        let (ahead, order) = (self.ahead.clone(), Order { skin: skins::worn(), ..order });
+        let asked = lock(&ahead).ask();
+        elsewhere(move || stock(order, &ahead, asked));
+    }
+
     /// Starts forging another skin for the window as it is, and changes nothing yet. The newest
     /// call counts. False if there is nothing to forge: it is worn already, or no window was ever
     /// prepared.
@@ -170,20 +209,27 @@ impl Frame {
         let worn = self.flooded.get().map_or(skins::worn(), |(_, to)| to);
         let order = self.order.get().map(|o| Order { skin, ..o }).filter(|_| skin != worn);
         let Some(order) = order else {
-            *ahead = Ahead::default();
+            *ahead = Ahead { asked: ahead.asked + 1, ..Ahead::default() };
             return false;
         };
         if ahead.skin.replace(skin) == Some(skin) {
             return true;
         }
         ahead.next = None;
+        let asked = ahead.ask();
         drop(ahead);
         let shared = self.ahead.clone();
         elsewhere(move || {
+            let one = lock(&SPARE);
             let Some(set) = forged(&order, &|| lock(&shared).skin == Some(skin)) else { return };
+            drop(one);
             let mut ahead = lock(&shared);
             if ahead.skin == Some(skin) {
                 ahead.next = Some(Next { order, set });
+            }
+            drop(ahead);
+            if cache::keeps() {
+                stock(order, &shared, asked);
             }
         });
         true

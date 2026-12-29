@@ -5,13 +5,16 @@ mod common;
 use bloodshed_engine::{Record, Rect};
 use bloodshed_platform::{current, flag};
 use common::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::{Event, randr, xproto::*};
 use x11rb::wrapper::ConnectionExt as _;
 
 #[test]
 fn windows_monitors_pixels_and_keys_on_a_real_server() {
+    if std::env::var_os("BLOODSHED_WELCOME").is_some() {
+        return bloodshed_platform::welcome(50.0);
+    }
     if missing(&["Xvfb", "openbox", "xterm", "xclock", "wmctrl"]) {
         return;
     }
@@ -82,6 +85,8 @@ fn windows_monitors_pixels_and_keys_on_a_real_server() {
     os.paste().unwrap();
     wait("the paste", || std::fs::read_to_string(&log).ok().filter(|t| t == "pasted\n"));
     editor(&conn, screen);
+    keyboard(&conn, screen);
+    undrawn(&conn, screen);
 
     drop(_clock);
     wait("the clock to close", || find("Clock").is_none().then_some(()));
@@ -134,6 +139,163 @@ fn monitors(conn: &impl Connection, screen: usize) {
     conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 321, 234).unwrap();
     conn.flush().unwrap();
     wait("the pointer", || (os.pointer() == Ok((321, 234))).then_some(()));
+}
+
+/// Our own window gets its place and the keyboard whenever it comes, with all that was typed before.
+/// Whatever goes wrong with it, the keyboard is soon free again and nothing typed is lost.
+fn keyboard(conn: &impl Connection, screen: usize) {
+    let root = conn.setup().roots[screen].root;
+    let name = |n: &str| conn.intern_atom(false, n.as_bytes()).unwrap().reply().unwrap().atom;
+    let has = |window: Window| conn.get_input_focus().unwrap().reply().unwrap().focus == window;
+    let key = |kind: u8, code: u8| {
+        x11rb::protocol::xtest::fake_input(conn, kind, code, 0, x11rb::NONE, 0, 0, 0).unwrap();
+        conn.sync().unwrap();
+    };
+    let press = |codes: &[u8]| {
+        for code in codes {
+            key(KEY_PRESS_EVENT, *code);
+            key(KEY_RELEASE_EVENT, *code);
+        }
+    };
+    let arrive = |codes: &[u8], at: Window, what: &str| {
+        let (began, mut got) = (Instant::now(), vec![]);
+        while got.len() < codes.len() && began.elapsed() < Duration::from_secs(2) {
+            while let Some(event) = conn.poll_for_event().unwrap() {
+                if let Event::KeyPress(key) = event {
+                    got.push((key.event, key.detail));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(got, codes.iter().map(|code| (at, *code)).collect::<Vec<_>>(), "{what}");
+        began.elapsed()
+    };
+    let open = || {
+        let ours = window(conn, screen, "Ours", (300, 300, 101, 100));
+        let pid = [std::process::id()];
+        conn.change_property32(PropMode::REPLACE, ours, name("_NET_WM_PID"), AtomEnum::CARDINAL, &pid).unwrap();
+        // Time 0 asks the window manager not to focus it by itself.
+        conn.change_property32(PropMode::REPLACE, ours, name("_NET_WM_USER_TIME"), AtomEnum::CARDINAL, &[0]).unwrap();
+        conn.map_window(ours).unwrap();
+        conn.sync().unwrap();
+        ours
+    };
+    let close = |window: Window| {
+        conn.destroy_window(window).unwrap();
+        conn.sync().unwrap();
+    };
+    let other = window(conn, screen, "Other", (10, 10, 100, 100));
+    conn.map_window(other).unwrap();
+    conn.flush().unwrap();
+    let record = wait("the other", || current().windows().unwrap().into_iter().find(|w| w.title == "Other"));
+    let turn = || {
+        current().focus_window(&record.key).unwrap();
+        wait("the other's turn", || has(other).then_some(()));
+        while conn.poll_for_event().unwrap().is_some() {}
+    };
+    let area = current().displays().unwrap().into_iter().find(|d| d.id == "LEFT").unwrap().work_area;
+    conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 20, 30).unwrap();
+    let welcome = || {
+        let thread = std::thread::spawn(|| bloodshed_platform::welcome(50.0));
+        // It holds the keyboard by then.
+        std::thread::sleep(Duration::from_millis(30));
+        thread
+    };
+    let (early, late) = ([24, 25, 26], [27, 28]);
+
+    for delay in [0, 5, 40, 150] {
+        turn();
+        let welcome = welcome();
+        press(&early);
+        std::thread::sleep(Duration::from_millis(delay));
+        let ours = open();
+        press(&late);
+        welcome.join().unwrap();
+        assert!(has(ours), "after {delay} ms");
+        arrive(&[24, 25, 26, 27, 28], ours, &format!("a window after {delay} ms"));
+        let at = current().window_frame(&format!("x11:{ours:x}")).unwrap();
+        assert!(((at.x - area.x) * 2 + at.w - area.w).abs() <= 1 && at.y == area.y + 50, "{at:?} in {area:?}");
+        close(ours);
+    }
+
+    // The window never comes.
+    turn();
+    let thread = welcome();
+    press(&early);
+    let took = arrive(&early, other, "no window");
+    assert!(took < Duration::from_millis(700), "the keyboard stood still for {took:?}");
+    thread.join().unwrap();
+
+    // It is hidden again at once.
+    turn();
+    let thread = welcome();
+    press(&early);
+    let ours = open();
+    std::thread::sleep(Duration::from_millis(2));
+    close(ours);
+    thread.join().unwrap();
+    wait("the other again", || has(other).then_some(()));
+    press(&late);
+    wait("the last key", || {
+        let mut last = None;
+        while let Some(event) = conn.poll_for_event().unwrap() {
+            if let Event::KeyPress(key) = event {
+                last = Some((key.event, key.detail));
+            }
+        }
+        (last == Some((other, 28))).then_some(())
+    });
+
+    // We are killed while it stands still.
+    turn();
+    let me = std::env::current_exe().unwrap();
+    let mut victim = Running(std::process::Command::new(me).env("BLOODSHED_WELCOME", "1").spawn().unwrap());
+    std::thread::sleep(Duration::from_millis(150));
+    press(&early);
+    victim.0.kill().unwrap();
+    let took = arrive(&early, other, "killed");
+    assert!(took < Duration::from_millis(200), "the keyboard stood still for {took:?}");
+
+    // The hotkey stays down. Whoever heard it holds the keyboard until it comes up.
+    turn();
+    let (mode, hotkey) = (GrabMode::ASYNC, 65);
+    conn.grab_key(false, root, ModMask::from(0u16), hotkey, mode, mode).unwrap().check().unwrap();
+    key(KEY_PRESS_EVENT, hotkey);
+    let thread = welcome();
+    let ours = open();
+    std::thread::sleep(Duration::from_millis(200));
+    key(KEY_RELEASE_EVENT, hotkey);
+    conn.ungrab_key(hotkey, root, ModMask::from(0u16)).unwrap().check().unwrap();
+    thread.join().unwrap();
+    assert!(has(ours), "a hotkey held down");
+    while conn.poll_for_event().unwrap().is_some() {}
+    press(&late);
+    arrive(&late, ours, "after a hotkey held down");
+    assert_eq!(conn.query_keymap().unwrap().reply().unwrap().keys, [0; 32], "no key is stuck");
+    close(ours);
+    close(other);
+}
+
+/// A window of ours that has drawn nothing yet shows what was there before it.
+fn undrawn(conn: &impl Connection, screen: usize) {
+    let area = Rect { x: 610, y: 410, w: 4, h: 4 };
+    let seen = || current().capture(Some(area)).unwrap().rgba;
+    let pid = conn.intern_atom(false, b"_NET_WM_PID").unwrap().reply().unwrap().atom;
+    let before = seen();
+    for ours in [true, false] {
+        let fresh = window(conn, screen, "Fresh", (600, 400, 60, 50));
+        let owner = std::process::id() + u32::from(!ours);
+        conn.change_property32(PropMode::REPLACE, fresh, pid, AtomEnum::CARDINAL, &[owner]).unwrap();
+        conn.change_window_attributes(fresh, &ChangeWindowAttributesAux::new().override_redirect(1)).unwrap();
+        conn.sync().unwrap();
+        bloodshed_platform::show_nothing_undrawn().unwrap();
+        conn.map_window(fresh).unwrap();
+        conn.sync().unwrap();
+        assert_eq!(seen() == before, ours, "only our own window loses its background");
+        conn.destroy_window(fresh).unwrap();
+        conn.sync().unwrap();
+        wait("the old picture", || (seen() == before).then_some(()));
+    }
 }
 
 fn window(conn: &impl Connection, screen: usize, title: &str, (x, y, w, h): (i16, i16, u16, u16)) -> Window {

@@ -166,6 +166,36 @@ fn opening_again_starts_at_the_search_unless_work_is_unfinished() {
 }
 
 #[test]
+fn files_are_looked_through_again_when_it_is_shown_a_while_later() {
+    let mut p = Play::new();
+    p.rt.update(|s, _| s.files_seen = Some(0.0));
+    let mut show_after = |seconds: f64| {
+        p.rt.update(|s, _| s.hide());
+        p.rt.frame(seconds);
+        p.rt.update(|s, tx| s.show(None, tx));
+        p.see(|s| s.files_seen.is_none())
+    };
+    assert!(!show_after(5.0), "not on every show");
+    assert!(show_after(crate::state::FILES_AGE), "new files are found without a restart");
+}
+
+#[test]
+fn a_list_cut_short_does_not_pass_for_the_whole() {
+    let mut p = Play::new();
+    let mut said = |n: usize| {
+        p.rt.update(move |s, tx| {
+            let row = s.list().unwrap().rows[0].clone();
+            s.open_view("files", "", tx);
+            s.list_mut().unwrap().rows = vec![row; n].into();
+        });
+        let said = p.see(|s| s.list().unwrap().status());
+        p.run(0.1);
+        said
+    };
+    assert_eq!([said(1), said(199), said(200)], ["1 file", "199 files", "First 200 files"]);
+}
+
+#[test]
 fn shown_again_while_it_leaves_it_comes_back_ready() {
     let mut p = Play::new();
     p.type_in("fi").rt.update(|s, tx| {
@@ -352,6 +382,63 @@ fn a_destructive_action_needs_the_key_held() {
     assert_eq!(p.said(), ["act 1 2 sure", "kill 42 true"]);
 }
 
+/// Runs a command by its key while the window is hidden, as its hotkey does.
+fn by_hotkey(key: &'static str) -> Play {
+    let mut p = Play::new();
+    p.rt.update(|s, _| s.hide());
+    p.run(0.1);
+    p.rt.update(move |s, tx| assert!(crate::effects::run_command(s, key, tx)));
+    p.run(0.2);
+    p
+}
+
+#[test]
+fn a_command_run_by_its_hotkey_shows_its_page() {
+    let mut p = by_hotkey("clipboard");
+    assert_eq!((p.see(|s| s.visible), p.scope()), (true, Some(Scope::Clipboard)));
+}
+
+#[test]
+fn a_command_run_by_its_hotkey_asks_where_the_question_can_be_seen() {
+    let mut p = by_hotkey("empty-trash");
+    assert!(p.see(|s| s.visible));
+    assert_eq!(p.title(), "Empty the trash");
+    assert_eq!(p.see(|s| s.hold.as_ref().map(|h| h.row)), Some(115));
+    p.said();
+    p.rt.key(event("enter"));
+    p.run(HOLD_SECONDS + 0.1);
+    assert_eq!(p.said(), ["act 115 1 sure"]);
+}
+
+#[test]
+fn the_button_that_clears_the_history_asks_first() {
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        s.open_view("settings", "clipboard", tx);
+    });
+    p.run(0.1);
+    p.said();
+    p.rt.update(|_, tx| tx.focus("clip-clear", true));
+    p.run(0.1);
+    p.press("enter").run(0.2);
+    assert_eq!(p.said(), ["act 117 1", "act 117 1"], "it is looked up, then it asks");
+    assert_eq!((p.title().as_str(), p.see(|s| s.hold.is_some())), ("Clear clipboard history", true));
+    p.press("escape").press("escape").press("escape");
+    assert!(matches!(p.rt.state.page(), Page::Settings(_)), "back where the button is");
+}
+
+#[test]
+fn a_search_from_outside_leaves_unfinished_work_one_step_back() {
+    let mut p = Play::new();
+    p.open("snippet").type_in("Dear").rt.update(|s, tx| {
+        crate::cli::obey(s, crate::cli::Order::Query("fi".into()), None, None, tx);
+    });
+    p.run(0.1);
+    assert_eq!(p.see(|s| s.list().map(|l| l.query.text.clone())).as_deref(), Some("fi"));
+    p.press("escape").press("escape");
+    assert!(matches!(p.rt.state.page(), Page::Form(f) if f.name.text == "Dear"));
+}
+
 #[test]
 fn moving_on_lets_a_question_go() {
     let mut p = Play::new();
@@ -479,6 +566,45 @@ fn a_hotkey_in_use_is_refused_with_a_reason() {
     }
 }
 
+/// The system gives our own hotkeys to us as hotkeys, never as keys the recorder could hear.
+#[test]
+fn a_hotkey_of_ours_pressed_while_recording_is_an_answer_and_does_not_go_off() {
+    let mut p = Play::new();
+    p.open("settings").rt.update(|s, tx| {
+        s.settings.hotkeys.insert("emoji".into(), "ctrl+alt+e".into());
+        assert!(!crate::views::settings::caught(s, "ctrl+alt+e", tx), "nothing is being recorded");
+        let Page::Settings(q) = s.page_mut() else { unreachable!() };
+        q.recording = Some("notes".into());
+        assert!(crate::views::settings::caught(s, "ctrl+alt+e", tx));
+        let Page::Settings(q) = s.page_mut() else { unreachable!() };
+        assert!(q.trouble.as_ref().unwrap().contains("already used for “Emoji”"));
+        q.recording = Some("emoji".into());
+        assert!(crate::views::settings::caught(s, "ctrl+alt+e", tx));
+        let Page::Settings(q) = s.page_mut() else { unreachable!() };
+        assert_eq!((&q.recording, &q.trouble), (&None, &None), "its own hotkey again is no trouble");
+        q.recording = Some("notes".into());
+        s.hide();
+        assert!(!crate::views::settings::caught(s, "ctrl+alt+e", tx), "nobody can see the recorder");
+    });
+}
+
+#[test]
+fn the_keyboard_goes_on_from_a_new_alias() {
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        s.open_view("settings", "hotkeys", tx);
+    });
+    p.run(0.1);
+    p.rt.update(|s, tx| {
+        let Page::Settings(q) = s.page_mut() else { unreachable!() };
+        q.alias = Some(("notes".into(), crate::state::field("nn")));
+        tx.focus_when_shown("alias-edit", false);
+    });
+    p.run(0.1);
+    p.press("enter").run(0.1);
+    p.rt.update(|_, tx| assert!(tx.focused().is_some_and(|k| k.ends_with("alias-notes")), "{:?}", tx.focused()));
+}
+
 #[test]
 fn the_first_run_can_be_skipped_and_stays_away() {
     let mut p = Play::new();
@@ -501,6 +627,24 @@ fn zones_move_with_the_arrows_and_undo() {
     assert_eq!(p.see(|s| s.settings.zones[1].x), 475);
     p.press("ctrl+z");
     assert_eq!(p.see(|s| s.settings.zones[1].x), 500);
+}
+
+#[test]
+fn a_long_text_scrolls_in_its_field_and_stays_off_the_footer() {
+    for (view, field) in [("notes", "note-body"), ("text", "text-in"), ("qr", "qr-in"), ("snippet", "form-2")] {
+        let mut p = Play::new();
+        p.open(view).rt.update(move |_, tx| tx.focus(field, true));
+        p.run(0.1);
+        for _ in 0..60 {
+            p.rt.key(event("x"));
+            p.rt.key(event("enter"));
+        }
+        p.run(1.0);
+        let room = p.rt.find(&format!("{field}-room")).unwrap();
+        let text = p.rt.find(field).unwrap();
+        assert!(room.1 < crate::ui::window(1.0).1 * 0.7, "{view}: the field ends inside the page, not at {room:?}");
+        assert!(text.1 < room.1 - 100.0, "{view}: the line being typed is in sight: {text:?} in {room:?}");
+    }
 }
 
 #[test]
@@ -540,4 +684,19 @@ fn a_software_adapter_means_low_unless_full_was_asked_for() {
         p.rt.update(move |s, _| (s.software, s.card, s.settings.quality) = (false, card, choice));
         assert_eq!(p.see(|s| s.quality()), wanted, "card: {card}, chosen: {choice:?}");
     }
+}
+
+#[test]
+fn the_first_show_waits_for_its_looks_but_not_for_long() {
+    let mut p = Play::new();
+    let mut again = |read, looked| {
+        p.rt.update(move |s, _| s.unstage(read, looked));
+        p.run(0.1);
+        let soon = p.see(|s| s.staged);
+        p.run(2.0);
+        (soon, p.see(|s| s.staged))
+    };
+    assert_eq!(again(true, true), (true, true));
+    assert_eq!(again(false, true), (false, true), "the settings say which skin");
+    assert_eq!(again(true, false), (false, true), "the screen says how sharp");
 }

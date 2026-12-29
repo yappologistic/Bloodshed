@@ -117,18 +117,21 @@ impl ListPage {
         }
     }
     pub fn status(&self) -> String {
-        match self.scope {
-            Scope::Emoji => self.row().map(|r| r.title.clone()).unwrap_or_default(),
-            Scope::Root => "Bloodshed".into(),
-            _ if self.rows.is_empty() => String::new(),
-            Scope::Clipboard => ui::count(self.rows.len(), "item", "items"),
-            Scope::Files => ui::count(self.rows.len(), "file", "files"),
-            Scope::Windows => ui::count(self.rows.len(), "window", "windows"),
-            Scope::Processes => ui::count(self.rows.len(), "process", "processes"),
-            Scope::Commands => ui::count(self.rows.len(), "command", "commands"),
-            Scope::Snippets => ui::count(self.rows.len(), "snippet", "snippets"),
-            Scope::Quicklinks => ui::count(self.rows.len(), "quicklink", "quicklinks"),
-        }
+        let (one, many) = match self.scope {
+            Scope::Emoji => return self.row().map(|r| r.title.clone()).unwrap_or_default(),
+            Scope::Root => return "Bloodshed".into(),
+            _ if self.rows.is_empty() => return String::new(),
+            Scope::Clipboard => ("item", "items"),
+            Scope::Files => ("file", "files"),
+            Scope::Windows => ("window", "windows"),
+            Scope::Processes => ("process", "processes"),
+            Scope::Commands => ("command", "commands"),
+            Scope::Snippets => ("snippet", "snippets"),
+            Scope::Quicklinks => ("quicklink", "quicklinks"),
+        };
+        // A full list was cut short, and is not the number there are.
+        let first = if self.rows.len() < crate::state::ROWS { "" } else { "First " };
+        format!("{first}{}", ui::count(self.rows.len(), one, many))
     }
     pub fn hints(&self) -> Vec<(String, &'static str)> {
         let mut out = vec![];
@@ -635,7 +638,7 @@ fn preview(s: &State, list: &ListPage, scale: f32) -> El {
     if !clip.source.is_empty() {
         facts.push(("From", clip.source.clone()));
     }
-    if clip.stamp > 0 {
+    if clip.stamp > 0 && list.scope == Scope::Clipboard {
         facts.push(("Copied", crate::clock::ago(clip.stamp, crate::clock::unix_ms())));
     }
     let content = match clip.kind.as_str() {

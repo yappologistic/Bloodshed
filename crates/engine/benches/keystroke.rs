@@ -1,6 +1,6 @@
 //! What a keystroke costs: from the text to decoded rows, through the C interface, with apps,
 //! windows, commands and habits in place as well as the files. Run with
-//! `cargo bench -p bloodshed-engine`; add a folder to index that one for real too.
+//! `cargo bench -p bloodshed-engine`, or `-- 100000 /usr` for other sizes and a real folder.
 
 use bloodshed_engine::{Blood, Engine, IngestKind, IngestMode, Record, Scope};
 use std::path::PathBuf;
@@ -221,8 +221,13 @@ fn measure(engine: &mut Blood, what: &str) {
 
 fn main() {
     let dir = std::env::temp_dir().join(format!("bloodshed-bench-{}", std::process::id()));
-    let folder = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-    for n in [1_000, 10_000, 100_000, 1_000_000] {
+    let asked: Vec<_> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
+    let folder = asked.iter().find(|a| a.parse::<usize>().is_err());
+    let mut sizes: Vec<usize> = asked.iter().filter_map(|a| a.parse().ok()).collect();
+    if asked.is_empty() {
+        sizes = vec![1_000, 10_000, 100_000, 1_000_000];
+    }
+    for n in sizes {
         std::fs::remove_dir_all(&dir).ok();
         let mut engine = Blood::open(&dir).unwrap();
         lists(&mut engine);
@@ -239,7 +244,7 @@ fn main() {
     }
     if let Some(folder) = folder {
         std::fs::remove_dir_all(&dir).ok();
-        let roots = [PathBuf::from(&folder)];
+        let roots = [PathBuf::from(folder)];
         let engine = Blood::open(&dir).unwrap();
         for what in ["first walk", "nothing changed"] {
             let since = Instant::now();
@@ -259,7 +264,7 @@ fn main() {
         engine.query(Scope::Root, "f", 30, NOW).unwrap();
         println!("first keystroke: {:.2} ms", since.elapsed().as_secs_f64() * 1e3);
         lists(&mut engine);
-        measure(&mut engine, &folder);
+        measure(&mut engine, folder);
     }
     std::fs::remove_dir_all(&dir).ok();
 }

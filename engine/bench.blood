@@ -39,13 +39,13 @@ priv fn typing(mut b: std.perf.Bencher, n: u64) -> u64 {
     for word in TYPED {
         for end in 1..word.len() + 1 { keys.push(word[0..end].clone()) }
     }
-    let later = bloodshed.index.Later.new()
+    let sheet = bloodshed.index.Sheet.new(bloodshed.index.STRETCH)
     let top = bloodshed.index.Top.new()
     let sum: u64 = 0
     let i: u64 = 0
     while b.step() {
         top.reset(20)
-        bloodshed.index.search(ix, bloodshed.rank.compile(keys[i % keys.len()]), [], mut top, mut later)
+        bloodshed.index.search(ix, bloodshed.rank.compile(keys[i % keys.len()]), [], mut top, mut sheet)
         sum = sum.wrapping_add(top.drain().len())
         i += 1
     }
@@ -67,7 +67,7 @@ pub fn main() fails { std.sys.IoError } {
             for t in titles { ix.push(t, 0) }
             ix.seal()
             std.sys.Stdio.write_out("$n titles, built in ${(std.perf.now_ns() - t0) / 1000} us\n")?
-            let later = bloodshed.index.Later.new()
+            let sheet = bloodshed.index.Sheet.new(bloodshed.index.STRETCH)
             let top = bloodshed.index.Top.new()
             for word in TYPED {
                 let line = "  $word:"
@@ -78,7 +78,7 @@ pub fn main() fails { std.sys.IoError } {
                     for _r in 0u64..30 {
                         let a = std.perf.now_ns()
                         top.reset(20)
-                        bloodshed.index.search(ix, bloodshed.rank.compile(word[0..end]), [], mut top, mut later)
+                        bloodshed.index.search(ix, bloodshed.rank.compile(word[0..end]), [], mut top, mut sheet)
                         count = top.drain().len()
                         let took = std.perf.now_ns() - a
                         best = std.num.min(best, took)

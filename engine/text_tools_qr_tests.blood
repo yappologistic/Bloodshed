@@ -129,8 +129,17 @@ priv const ALIGNED: [(u64, u64); 39] = [
     (26, 24), (30, 24), (26, 26), (30, 26), (34, 26), (30, 28), (34, 28), (30, 24), (24, 26), (28, 26), (32, 26), (26, 28), (30, 28),
 ]
 
-priv fn near_mark(version: u64, size: u64, x: u64, y: u64) -> bool {
-    if version == 1 { return false }
+/// For each module, whether it carries data. Worked out once for a code.
+priv fn data_map(version: u64, size: u64) -> Vec<bool> {
+    let out = Vec.filled<bool>(size * size, true)
+    for y in 0..size {
+        for x in 0..size {
+            let corner = x < 9 && y < 9 || x < 9 && y >= size - 8 || x >= size - 8 && y < 9
+            let number = version >= 7 && (x < 6 && y >= size - 11 || y < 6 && x >= size - 11)
+            if x == 6 || y == 6 || corner || number { out[y * size + x] = false }
+        }
+    }
+    if version == 1 { return out }
     let (first, step) = ALIGNED[version - 2]
     let on: Vec<u64> = [6]
     let at = first
@@ -141,17 +150,13 @@ priv fn near_mark(version: u64, size: u64, x: u64, y: u64) -> bool {
     }
     for cx in on {
         for cy in on {
-            let corner = cx == 6 && (cy == 6 || cy == size - 7) || cx == size - 7 && cy == 6
-            if !corner && far(x, cx) <= 2 && far(y, cy) <= 2 { return true }
+            if cx == 6 && (cy == 6 || cy == size - 7) || cx == size - 7 && cy == 6 { continue }
+            for y in cy - 2..cy + 3 {
+                for x in cx - 2..cx + 3 { out[y * size + x] = false }
+            }
         }
     }
-    false
-}
-
-priv fn is_data(version: u64, size: u64, x: u64, y: u64) -> bool {
-    if x == 6 || y == 6 || x < 9 && y < 9 || x < 9 && y >= size - 8 || x >= size - 8 && y < 9 { return false }
-    if version >= 7 && (x < 6 && y >= size - 11 || y < 6 && x >= size - 11) { return false }
-    !near_mark(version, size, x, y)
+    out
 }
 
 priv fn flipped(mask: u64, i: u64, j: u64) -> bool {
@@ -181,13 +186,14 @@ priv fn scanned(c: Code) -> str {
     if !low && format >> 3 != 0 { return "wrong level" }
     let shape = Shape { version, low }
     let read = Bits { bytes: [], len: 0 }
+    let is_data = data_map(version, c.size)
     let x = c.size - 1
     let up = true
     loop {
         if x == 6 { x -= 1 }
         for step in 0..c.size {
             let y = if up { c.size - 1 - step } else { step }
-            for col in [x, x - 1] { if is_data(version, c.size, col, y) { read.push((c.modules[y * c.size + col] ^ (if flipped(format & 7, y, col) { 1 } else { 0 })).to_u64(), 1) } }
+            for col in [x, x - 1] { if is_data[y * c.size + col] { read.push((c.modules[y * c.size + col] ^ (if flipped(format & 7, y, col) { 1 } else { 0 })).to_u64(), 1) } }
         }
         up = !up
         if x < 3 { break }
@@ -266,33 +272,53 @@ priv fn Taker.next(mut t: Taker, n: u64) -> u64 {
     out
 }
 
-/// For each version, level and mode, the longest text that uses it. All eight masks were tried on
-/// each once; every day the mask goes round.
-test "every shape of code reads back" {
+/// For each version and level, the longest text of one kind that uses it, and how many there were. All
+/// eight masks were tried on each once; every day the mask goes round.
+priv fn shapes_read(kind: u8) -> u64 fails { bloodshed.settings.Invalid } {
     let seen: u64 = 0
+    let mode: Mode = if kind == 'n' { .Numeric } else if kind == 'a' { .Alphanumeric } else { .Bytes }
     let widest = Shape { version: 40, low: false }
-    for kind in [110u8, 97, 98] {
-        let mode: Mode = if kind == 'n' { .Numeric } else if kind == 'a' { .Alphanumeric } else { .Bytes }
-        for low in [false, true] {
-            for version in 1..41u64 {
-                let shape = Shape { version, low }
-                let room = shape.data_bytes() * 8 - 4 - length_bits(mode, version)
-                let n = room / 3
-                while payload_bits(mode, n) > room { n -= 1 }
-                // Level L is only for what level M cannot hold at any size.
-                if low && 4 + length_bits(mode, 40) + payload_bits(mode, n) <= widest.data_bytes() * 8 { continue }
-                let text = sample(n, kind)
-                let c = encoded(text, .Some(seen % 8))?
-                assert c.size == version * 4 + 17 && scanned(c) == text
-                seen += 1
-            }
+    for low in [false, true] {
+        for version in 1..41u64 {
+            let shape = Shape { version, low }
+            let room = shape.data_bytes() * 8 - 4 - length_bits(mode, version)
+            let n = room / 3
+            while payload_bits(mode, n) > room { n -= 1 }
+            // Level L is only for what level M cannot hold at any size.
+            if low && 4 + length_bits(mode, 40) + payload_bits(mode, n) <= widest.data_bytes() * 8 { continue }
+            let text = sample(n, kind)
+            let c = encoded(text, .Some((seen + kind.to_u64()) % 8))?
+            if c.size != version * 4 + 17 || scanned(c) != text { return 0 }
+            seen += 1
         }
     }
-    assert seen >= 40 * 3
+    seen
 }
 
+test "every shape of code reads back, digits" { assert shapes_read('n')? > 40 }
+
+test "every shape of code reads back, capitals" { assert shapes_read('a')? > 40 }
+
+test "every shape of code reads back, bytes" { assert shapes_read('b')? > 40 }
+
+/// Short, because tests with a seed run in the interpreter. Long texts are in the next test.
 test "any text that is accepted reads back" (seed: u64, mut t: std.Tape) {
-    let text = if t.pick(4) == 0 { t.ascii(400) } else { t.utf8(300) }
-    if t.pick(4) == 0 { text = sample(t.pick(3000), if t.bool() { 'n' } else { 'a' }) }
+    let text = if t.pick(4) == 0 { t.ascii(60) } else { t.utf8(40) }
     assert scanned(encode(text)?) == text
+}
+
+/// Digits, capitals, small letters, and any characters there are, up to the longest that fits.
+test "long texts read back" {
+    let r = std.rand.seeded(20261229)
+    for i in 0..48u64 {
+        let text = if i % 4 == 0 { sample(r.below(7090), 'n') } else if i % 4 == 1 { sample(r.below(4297), 'a') } else if i % 4 == 2 { sample(r.below(2954), 'b') } else { "" }
+        if i % 4 == 3 {
+            for _k in 0..r.below(700) {
+                let c = r.below(0x10f800)
+                std.text.push_scalar(mut text, std.text.Char((if c < 0xd800 { c } else { c + 0x800 }).to_u32()))
+            }
+        }
+        // Trying all eight masks on a large code is most of the work, so every third text does.
+        assert scanned(encoded(text, if i % 3 == 0 { .None } else { .Some(i % 8) })?) == text
+    }
 }

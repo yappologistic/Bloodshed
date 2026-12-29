@@ -6,11 +6,12 @@ use bloodshed_engine::IngestKind;
 use std::path::PathBuf;
 
 pub fn everything(s: &mut State) {
+    // The window waits for this one.
+    s.desk.deed(|os| Some(News::Displays(os.displays().unwrap_or_default())));
     apps(s);
     windows(s);
     crate::scripts::index(s);
     files(s);
-    s.desk.deed(|os| Some(News::Displays(os.displays().ok()?)));
 }
 
 pub fn apps(s: &mut State) {
@@ -37,5 +38,6 @@ pub fn processes(s: &mut State) {
 }
 
 pub fn files(s: &mut State) {
+    s.files_seen = None;
     s.desk.index_files(s.settings.file_roots.iter().map(PathBuf::from).collect());
 }

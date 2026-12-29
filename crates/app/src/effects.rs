@@ -71,17 +71,16 @@ pub fn perform(s: &mut State, effects: Vec<Effect>, from: Option<(u64, u16)>, ag
             // Most systems do these at once. Unless the question was already answered, ask it.
             Effect::System(verb) if !agreed && final_words(&verb).is_some() => {
                 if let Some((row, action)) = from {
-                    let prompt = final_words(&verb).unwrap_or_default().to_owned();
-                    tx.announce(&prompt, rune::LiveRegion::Assertive);
-                    s.hold = Some(Hold { row, action, token: AGREED.into(), prompt, stage: HoldStage::Asked });
-                    if !s.visible {
-                        s.show(None, tx);
-                    }
+                    question(s, row, action, final_words(&verb).unwrap_or_default().to_owned(), AGREED.into(), tx);
                 }
             }
             Effect::System(verb) => system(s, &verb, tx),
             Effect::RunScript { path, args } => crate::scripts::run(s, path, args),
             Effect::PushView { view, arg } => {
+                // Run by its hotkey, it finds the window hidden.
+                if !s.visible && !is_overlay(&view) {
+                    s.show(None, tx);
+                }
                 if !s.open_view(&view, &arg, tx) {
                     s.complain("That page does not exist", view, tx);
                 }
@@ -94,8 +93,7 @@ pub fn perform(s: &mut State, effects: Vec<Effect>, from: Option<(u64, u16)>, ag
             Effect::Hide => s.hide(),
             Effect::Confirm { prompt, token } => {
                 if let Some((row, action)) = from {
-                    tx.announce(&prompt, rune::LiveRegion::Assertive);
-                    s.hold = Some(Hold { row, action, token, prompt, stage: HoldStage::Asked });
+                    question(s, row, action, prompt, token, tx);
                 }
             }
         }
@@ -104,6 +102,23 @@ pub fn perform(s: &mut State, effects: Vec<Effect>, from: Option<(u64, u16)>, ag
     if !asks && s.visible {
         s.requery();
     }
+}
+
+/// Asks on the row itself, where the answer is given. A command run by its hotkey has no row on
+/// screen yet: it is looked up by name first, and asks again from there.
+fn question(s: &mut State, row: u64, action: u16, prompt: String, token: String, tx: &mut Tx) {
+    let there = s.visible && s.list().and_then(|l| l.row()).is_some_and(|r| r.id == row);
+    let command = s.commands.iter().find(|c| c.id == row.to_string()).map(|c| c.title.clone());
+    if let Some(title) = command.filter(|t| !there && s.list().is_none_or(|l| l.query.text != *t)) {
+        s.show(None, tx);
+        s.search(&title, tx);
+        if let Some(list) = s.list_mut() {
+            list.eager = Some(0);
+        }
+        return;
+    }
+    tx.announce(&prompt, rune::LiveRegion::Assertive);
+    s.hold = Some(Hold { row, action, token, prompt, stage: HoldStage::Asked });
 }
 
 /// Puts what was just copied into the app underneath.

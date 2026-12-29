@@ -46,6 +46,24 @@ function Back {
   if ($answer.Code -ne 0) { throw 'ctl show failed' }
   if ($drawn + $offset -gt 5000) { throw "the window took $($drawn + $offset) ms to come back; 5000 is the most" }
 }
+# The steps of a start, and what memory did beside them.
+function Steps([string]$Log) {
+  [Desk]::Watched() | Write-Host
+  Get-Content $Log | Where-Object { $_ -like 'trace*' -or $_ -like 'rune: *' } | Write-Host
+}
+# Starts it once more, tells where the time went, and ends it.
+function Again([string]$Name) {
+  Say "one more start: $Name"
+  $script:process = Start-Process $App -PassThru -RedirectStandardError "$Out\again-$Name.log" -RedirectStandardOutput "$Out\again.out.log"
+  $null = $script:process.Handle
+  [Desk]::Watch($script:process.Id)
+  $shown, $drawn = [Desk]::Appear($script:process.Id, 24, 40000)
+  Write-Host "window after about $shown ms, its picture after $drawn ms"
+  Start-Sleep 5
+  Steps "$Out\again-$Name.log"
+  $null = Ctl 'ctl', 'quit'
+  if (-not $script:process.WaitForExit(5000)) { throw 'the app did not quit' }
+}
 function Window { [Desk]::Window($script:process.Id) }
 
 $process = $null; $video = $null
@@ -66,9 +84,11 @@ try {
   Say 'start'
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $env:RUNE_GPU_LOG = '1' # Which adapter draws goes into the app's log.
+  $env:BLOODSHED_TRACE = '1' # So do the steps of the start.
   $process = Start-Process $App -PassThru -RedirectStandardError "$Out\app.log" -RedirectStandardOutput "$Out\app.out.log"
   $null = $process.Handle # Without this, PowerShell forgets the exit code.
   $offset = $clock.ElapsedMilliseconds
+  [Desk]::Watch($process.Id)
   $shown, $drawn = [Desk]::Appear($process.Id, 24, 40000)
   if ($shown -lt 0) { throw 'the window never appeared' }
   if ($drawn -lt 0) { throw "the window appeared after $($shown + $offset) ms and stayed blank" }
@@ -98,7 +118,8 @@ try {
   $process.Refresh(); $memory = [math]::Round($process.WorkingSet64 / 1MB); $before = $process.TotalProcessorTime
   Start-Sleep 4
   $process.Refresh(); $used = [math]::Round(($process.TotalProcessorTime - $before).TotalMilliseconds)
-  Write-Host "hidden: $memory MB in memory, $used ms of CPU in 4 s"
+  Write-Host "hidden: $memory MB in memory, $([math]::Round($process.PrivateMemorySize64 / 1MB)) MB of its own, $used ms of CPU in 4 s"
+  Steps "$Out\app.log"
   Back
   Start-Sleep 1
   [Desk]::Shot("$Out\again.png")
@@ -125,6 +146,13 @@ try {
   if ($code -ne 0 -or $quit.Code -ne 0) { throw 'quitting went wrong' }
   if ($ended -gt 1000) { throw "quitting took $ended ms; 1000 is the most" }
   if ($env:GITHUB_STEP_SUMMARY) { "**Windows**: window after $($shown + $offset) ms, picture $blank ms later, quit in $ended ms, $memory MB while hidden, $used ms of CPU in 4 s at rest" >> $env:GITHUB_STEP_SUMMARY }
+  $caches = "$env:LOCALAPPDATA\rune", "$env:LOCALAPPDATA\Bloodshed", "$env:LOCALAPPDATA\D3DSCache", "$env:LOCALAPPDATA\io.github.yappologistic.Bloodshed"
+  foreach ($cache in $caches | Where-Object { Test-Path $_ }) {
+    Get-ChildItem $cache -Recurse -File -Force -ErrorAction SilentlyContinue |
+      Sort-Object Length -Descending | Select-Object -First 12 | ForEach-Object { Write-Host "$($_.Length) $($_.FullName)" }
+  }
+  Again 'with-caches'
+  Again 'with-caches-2'
   Say 'passed'
 } catch {
   try { [Desk]::Shot("$Out\failure.png") } catch { Write-Host "no screenshot: $_" }

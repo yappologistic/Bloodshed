@@ -93,6 +93,14 @@ test "what is shown is right to half its last digit" (seed: u64, mut t: std.Tape
     assert off.cmp(step.mul(bloodshed.calc.Num.from_table("0.5000001"))) != .Greater
 }
 
+test "a long whole part shows no digits that were made up" {
+    for (over, under, want) in [("2117272986054960173", "10", "211727298605496017"), ("2000000000000000000", "3", "666666666666666667"), ("4000000.5", "4", "1000000")] {
+        let x = bloodshed.calc.Num.from_table(over).div(bloodshed.calc.Num.from_table(under))?
+        if x.brief() != want { std.test.fail_msg("$over / $under is shown as ${x.brief()}") }
+        assert x.brief() == want
+    }
+}
+
 test "each spelling names one unit" {
     let seen: Map<str, str> = Map.new()
     for u in UNITS {

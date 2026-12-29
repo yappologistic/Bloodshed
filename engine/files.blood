@@ -391,24 +391,25 @@ pub fn ask(q: str) -> bloodshed.rank.Query {
 }
 
 /// The best files for `q`.
-pub fn search(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut later: bloodshed.index.Later) {
-    bloodshed.index.search(f.ix, q, boosts, mut top, mut later)
-    if q.terms.len() > 1 { by_place(f, q, boosts, mut top) }
+pub fn search(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut sheet: bloodshed.index.Sheet) {
+    bloodshed.index.search(f.ix, q, boosts, mut top, mut sheet)
+    if q.terms.len() > 1 { by_place(f, q, boosts, mut top, mut sheet) }
 }
 
 /// Nothing contained it, so try what was meant.
-pub fn search_typo(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
-    bloodshed.index.search_typo(f.ix, q, boosts, mut top, 40_000)
+pub fn search_typo(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut sheet: bloodshed.index.Sheet) {
+    bloodshed.index.search_typo(f.ix, q, boosts, mut top, mut sheet, 40_000)
 }
 
 /// "invoices 2024": some of the words name the folder, the rest the file.
-priv fn by_place(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
+priv fn by_place(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut sheet: bloodshed.index.Sheet) {
     let have: Vec<u64> = Vec.with_capacity(f.folders.len())
+    let traces = bloodshed.index.traces(f.ix, q, mut sheet)
     for d in f.folders {
         let mine: u64 = if d.parent == NONE { 0 } else { have[d.parent.to_u64()] }
-        if d.spot != NONE { mine |= bloodshed.index.answered(f.ix, q, d.spot.to_u64()) }
+        if d.spot != NONE { mine |= bloodshed.index.answered(f.ix, q, traces, d.spot.to_u64()) }
         have.push(mine)
-        if mine != 0 { bloodshed.index.search_placed(f.ix, q, mine, d.from.to_u64(), d.to.to_u64(), boosts, mut top) }
+        if mine != 0 { bloodshed.index.search_placed(f.ix, q, traces, mine, d.from.to_u64(), d.to.to_u64(), boosts, mut top) }
     }
 }
 

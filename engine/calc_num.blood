@@ -142,7 +142,10 @@ pub fn Num.fixed(n: Num, places: u64) -> str {
 pub fn Num.brief(n: Num) -> str {
     let plain = n.plain()
     if plain.len() <= 7 || n is .Exact(r) && r.is_int() && plain.len() <= MAX_PLAIN { return plain }
-    figures(n.to_f64(), std.num.clamp(power_of_ten(n.to_f64()) + 1, 6, 21).to_u64())
+    let power = power_of_ten(n.to_f64())
+    // An `f64` would make up the last digits of a long whole part, so a fraction rounds itself.
+    if n is .Exact(r) && power >= 5 && power <= 20 { return r.to_decimal_str(0) }
+    figures(n.to_f64(), std.num.clamp(power + 1, 6, 15).to_u64())
 }
 
 /// `brief`, with separators.

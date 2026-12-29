@@ -72,6 +72,12 @@ pub fn beside_panels(monitor: Rect, whole: Rect, panels: &[[i64; 12]]) -> Rect {
     free
 }
 
+/// Where a window of this size hangs: in the middle, `top` below the upper edge, and inside.
+pub fn hang(area: Rect, size: Rect, top: i64) -> Rect {
+    let (w, h) = (size.w.min(area.w), size.h.min(area.h));
+    Rect { x: area.x + (area.w - w) / 2, y: area.y + top.min(area.h - h), w, h }
+}
+
 /// AppKit measures up from the bottom of the primary display, everything else here measures down
 /// from its top. Gives the whole points inside: the Dock can end between two, and a window asked to
 /// reach under it is made smaller.
@@ -307,6 +313,21 @@ mod tests {
                 let inside = from >= x - slack && to <= x + w + slack && low >= y - slack && high <= y + h + slack;
                 assert!(inside, "{ours:?} leaves {:?}", (x, y, w, h));
                 assert!(ours.w as f64 > w - 2.0 && ours.h as f64 > h - 2.0, "no more than a point is lost a side");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_of_any_size_hangs_inside_any_display() {
+        let mut dice = Dice(5);
+        for _ in 0..20_000 {
+            for area in dice.monitors() {
+                let (size, top) = (Rect { w: dice.roll(1, 5000), h: dice.roll(1, 5000), ..area }, dice.roll(0, 500));
+                let at = hang(area, size, top);
+                assert!(holds(area, at), "{size:?} hangs out of {area:?}: {at:?}");
+                assert!((at.w, at.h) == (size.w, size.h) || size.w > area.w || size.h > area.h);
+                assert!(((at.x - area.x) - (area.x + area.w - at.x - at.w)).abs() <= 1, "in the middle");
+                assert!(at.y == area.y + top || at.y + at.h == area.y + area.h, "as low as asked, or as it can");
             }
         }
     }

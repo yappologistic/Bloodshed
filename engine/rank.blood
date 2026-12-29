@@ -184,7 +184,7 @@ pub fn score_within(t: [u8], text: [u8], h: Hay, most: i32) -> Found {
     }
     let share = (60 * n / h.len).to_i32()
     if run & 1 == 1 {
-        let whole = if ends_word(text, h, n) { 20i32 } else { 0i32 }
+        let whole = if n > 1 && ends_word(text, h, n) { 20i32 } else { 0i32 }
         let score = if n == h.len { BEST } else { 900 + share + whole }
         return Found { score, bits: low_bits(n) }
     }
@@ -192,7 +192,7 @@ pub fn score_within(t: [u8], text: [u8], h: Hay, most: i32) -> Found {
     if heads != 0 {
         let p = heads.trailing_zeros()
         let word = (h.starts & low_bits(p)).popcount()
-        let whole = if ends_word(text, h, p + n) { 20i32 } else { 0i32 }
+        let whole = if n > 1 && ends_word(text, h, p + n) { 20i32 } else { 0i32 }
         let score = 780 + share + whole - std.num.min(word * 8, 40).to_i32()
         return Found { score, bits: low_bits(n) << p }
     }
@@ -420,6 +420,27 @@ pub fn slips_for(n: u64) -> u64 { if n < 4 { 0 } else if n < 8 { 1 } else { 2 } 
 /// Whether a title holding `have` could contain the term despite `slips` mistakes.
 @inline(always)
 pub fn could_slip(term: u64, have: u64, slips: u64) -> bool { (term & ~have).popcount() <= slips }
+
+/// Whether some word of the title could start with `t` give or take `most` slips: all but so many of
+/// its letters lie within that many places of where they belong. Works for every word at once.
+@inline(always) @overflow(wrap)
+pub fn may_slip(t: [u8], h: Hay, most: u64) -> bool {
+    let one: u64 = 0
+    let two: u64 = 0
+    let more: u64 = 0
+    for k in 0..std.num.min(t.len(), 62) {
+        let p = h.places(t[k])
+        let near = p | (p << 1) | (p >> 1)
+        if most == 2 { near |= (p << 2) | (p >> 2) }
+        // Bit s: letter `k` of a word that begins at s is missing.
+        let gone = ~(near >> k)
+        let carry = one & gone
+        one ^= gone
+        more |= two & carry
+        two ^= carry
+    }
+    h.starts & ~(more | two & (if most == 2 { one } else { std.u64.MAX })) != 0
+}
 
 /// Score a term that matched nothing as typed: some word of the title starts with something close.
 @overflow(wrap)

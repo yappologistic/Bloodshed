@@ -22,6 +22,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod thrift;
+mod trace;
 mod tray;
 mod ui;
 mod views;
@@ -55,6 +56,7 @@ fn main() {
     };
     let control = args.first().is_some_and(|a| a == "ctl");
     if !control {
+        trace::begin();
         thrift::begin();
     }
     // One name for the desktop entry, the login item and the taskbar.
@@ -72,23 +74,39 @@ fn main() {
         eprintln!("Bloodshed is not running. Start it with `bloodshed` or `bloodshed --background`.");
         std::process::exit(1);
     }
+    trace::mark("our.alone");
     let data = desk::data_dir(platform.as_ref());
     let cache = platform.paths().cache;
     bloodshed_forge::keep_in(cache.join("skins"));
-    let desk = Desk::threads(move || open_engine(&data), platform);
+    let desk = Desk::threads(
+        move || {
+            trace::mark("our.engine.begin");
+            let engine = open_engine(&data);
+            trace::mark("our.engine.end");
+            engine
+        },
+        platform,
+    );
     let app = App::new(spec()).init(move || {
         let mut s = State::new(desk, host::Host::default());
         s.cache = cache;
+        trace::mark("our.card.begin");
         s.card = thrift::has_card();
+        trace::mark("our.card.end");
+        s.staged = false;
         s
     });
     let first = app.handle();
     let app = window(app).app_id(ID).on_ready(move |_| {
         let (handle, order) = (first.clone(), order.clone());
         first.update(move |s, tx| {
+            trace::mark("our.ready");
             tray::start(handle.clone(), tx);
+            trace::mark("our.tray");
+            _ = bloodshed_platform::show_nothing_undrawn();
             s.host.handle = Some(handle);
             start(s, tx);
+            trace::mark("our.started");
             cli::obey(s, order, std::env::var("XDG_ACTIVATION_TOKEN").ok(), None, tx);
         });
     });

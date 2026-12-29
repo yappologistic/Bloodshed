@@ -41,7 +41,7 @@ pub struct Desk {
     pub aliases: Vec<Alias> = []
     pub chords: std.Map<str, str> = Map.new()
     pub zones: Vec<str> = []
-    pub later: bloodshed.index.Later = bloodshed.index.Later.new()
+    pub sheet: bloodshed.index.Sheet = bloodshed.index.Sheet.new(bloodshed.index.STRETCH)
     pub top: bloodshed.index.Top = bloodshed.index.Top.new()
     /// The last few answers, newest last.
     pub shown: Vec<Batch> = []

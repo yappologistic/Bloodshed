@@ -50,6 +50,30 @@ pub fn clean(command: &mut std::process::Command) -> &mut std::process::Command 
     command
 }
 
+/// Hangs our window that is just opening `top` below the upper edge of the display the pointer is
+/// on, and gets it the keyboard with all that is typed meanwhile, where the toolkit cannot: on X11.
+/// It may take two seconds, so give it a thread of its own.
+pub fn welcome(top: f64) {
+    #[cfg(target_os = "linux")]
+    linux::welcome(top);
+    #[cfg(not(target_os = "linux"))]
+    let _ = top;
+}
+
+/// The same, until the app says where its window hangs.
+pub fn claim_keyboard() {
+    welcome(120.0);
+}
+
+/// Keeps our window from appearing as a black box before its first picture, which X11 does without a
+/// compositor. Call it while the window exists and has not been shown.
+pub fn show_nothing_undrawn() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::show_nothing_undrawn();
+    #[cfg(not(target_os = "linux"))]
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Lock,

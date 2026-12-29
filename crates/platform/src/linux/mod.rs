@@ -18,6 +18,7 @@ mod volume;
 mod watch;
 mod wayland;
 mod x11;
+mod x11_backdrop;
 
 use crate::shared::{arrange, bounds, crop};
 use crate::*;
@@ -28,6 +29,16 @@ use std::time::{Duration, Instant};
 
 pub fn platform() -> Box<dyn Platform> {
     Box::new(Linux::new(Env::read()))
+}
+
+pub fn welcome(top: f64) {
+    if Env::read().session == Session::X11 {
+        _ = x11::welcome(top);
+    }
+}
+
+pub fn show_nothing_undrawn() -> Result<()> {
+    if Env::read().session == Session::X11 { x11_backdrop::clear() } else { Ok(()) }
 }
 
 struct Linux {

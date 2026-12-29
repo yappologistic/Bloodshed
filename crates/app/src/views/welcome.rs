@@ -48,21 +48,26 @@ pub fn record(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    match crate::views::settings::heard(s, ev, "", tx) {
-        None => {}
-        Some(Err(why)) => {
+    if let Some(heard) = crate::views::settings::heard(s, ev, "", tx) {
+        recorded(s, heard, tx);
+    }
+    true
+}
+
+pub fn recorded(s: &mut State, chord: Result<String, String>, tx: &mut Tx) {
+    match chord {
+        Err(why) => {
             if let Some(p) = page(s) {
                 p.trouble = Some(why);
             }
         }
-        Some(Ok(chord)) => {
+        Ok(chord) => {
             if let Some(p) = page(s) {
                 (p.recording, p.trouble) = (false, None);
             }
             s.change(tx, |set| set.hotkey = chord);
         }
     }
-    true
 }
 
 pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {

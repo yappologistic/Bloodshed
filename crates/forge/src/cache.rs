@@ -68,6 +68,11 @@ fn path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{}{name}.forged", version()))
 }
 
+/// Whether anything is kept at all.
+pub(crate) fn keeps() -> bool {
+    DIR.get().is_some()
+}
+
 /// Whether [`kept`] is going to be quick.
 pub(crate) fn has(name: &str) -> bool {
     DIR.get().is_some_and(|dir| path(dir, name).exists())

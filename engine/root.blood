@@ -229,11 +229,11 @@ priv fn find_files(files: bloodshed.files.Files, mut d: bloodshed.state.Desk, q:
     let boosts = file_boosts(files, mut d, lifts, serial)
     let c = bloodshed.files.ask(q)
     d.top.reset(most)
-    bloodshed.files.search(files, c, boosts, mut d.top, mut d.later)
+    bloodshed.files.search(files, c, boosts, mut d.top, mut d.sheet)
     let keys = d.top.drain()
     if typos && keys.is_empty() {
         d.top.reset(most)
-        bloodshed.files.search_typo(files, c, boosts, mut d.top)
+        bloodshed.files.search_typo(files, c, boosts, mut d.top, mut d.sheet)
         keys = d.top.drain()
     }
     keys

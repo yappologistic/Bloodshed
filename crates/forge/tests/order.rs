@@ -38,5 +38,19 @@ fn the_last_order_wins() {
         }
         assert_eq!(settle("the last"), alone[last], "another set hangs in round {round}");
     }
+    // Looking at a skin puts the two beside it on disk, and nothing more in memory.
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    order(1);
+    settle("the worn one");
+    let held = picture::held();
+    std::fs::remove_dir_all(&dir).unwrap();
+    frame.browse();
+    let since = Instant::now();
+    while !dir.exists() || files() < 2 {
+        assert!(since.elapsed() < Duration::from_secs(20), "the neighbours never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!((files(), picture::held()), (2, held));
     std::fs::remove_dir_all(dir).unwrap();
 }

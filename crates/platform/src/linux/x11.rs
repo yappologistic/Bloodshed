@@ -4,7 +4,7 @@
 //! leaves nothing behind that could wake the hidden app.
 
 use super::limit::{Alarm, hang_up, reach};
-use crate::shared::{Edges, beside_panels, meet, outside};
+use crate::shared::{Edges, beside_panels, hang, meet, outside};
 use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -204,6 +204,27 @@ impl X {
         Ok(shadow.within(frame.around(self.client(window)?)))
     }
 
+    /// Asks once for the visible frame to be `to`.
+    fn put(&self, window: Window, to: Rect) -> Result<()> {
+        let (frame, shadow) = self.edges(window);
+        let (corner, client) = (shadow.around(to), frame.within(shadow.around(to)));
+        let size = |v: i64| v.clamp(1, 32_767) as u32;
+        // Gravity 1 places the frame's top left corner; then x, y, width and height are given.
+        let what = 1 | 0xf << 8 | 2 << 12;
+        let data = [what, corner.x as i32 as u32, corner.y as i32 as u32, size(client.w), size(client.h)];
+        self.tell(window, self.atoms._NET_MOVERESIZE_WINDOW, data)
+    }
+
+    fn focus(&self) -> Result<Window> {
+        Ok(self.conn.get_input_focus().map_err(broken)?.reply().map_err(broken)?.focus)
+    }
+
+    fn hold_keyboard(&self) -> Result<xproto::GrabStatus> {
+        let (others, keys) = (xproto::GrabMode::ASYNC, xproto::GrabMode::SYNC);
+        let asked = self.conn.grab_keyboard(false, self.root, x11rb::CURRENT_TIME, others, keys).map_err(broken)?;
+        Ok(asked.reply().map_err(broken)?.status)
+    }
+
     fn until(&self, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let began = Instant::now();
         loop {
@@ -286,6 +307,55 @@ pub fn focus(key: &str) -> Result<()> {
     x.tell(window, x.atoms._NET_ACTIVE_WINDOW, [2, x11rb::CURRENT_TIME, 0, 0, 0])
 }
 
+/// Puts the window we are opening where it belongs and gives it the keyboard. A window manager
+/// places a new window as it likes and does not focus one that does not ask, and it listens only
+/// once the window is mapped.
+///
+/// Until then the server keeps what is typed, and hands it to whoever has the focus at the end.
+pub fn welcome(top: f64) -> Result<()> {
+    let (x, me) = (X::open()?, std::process::id());
+    let ours = || x.describe(&x.stack()).into_iter().rev().find(|seen| seen.pid == Some(me)).map(|seen| seen.window);
+    let focused = |window| x.active() == Some(window) && x.focus().is_ok_and(|focus| focus == window);
+    let (began, mut held, mut window, mut place) = (Instant::now(), false, None, None::<Display>);
+    x.until(Duration::from_secs(2), || {
+        if window.is_some_and(focused) {
+            return true;
+        }
+        // It stands still for the whole desktop, so not for long, even if no window ever comes.
+        if began.elapsed() > Duration::from_millis(500) {
+            if std::mem::take(&mut held) {
+                _ = x.conn.ungrab_keyboard(x11rb::CURRENT_TIME).map(|sent| sent.check());
+            }
+        } else if !held {
+            // The key that called us keeps the keyboard until it is let go.
+            held = x.hold_keyboard().is_ok_and(|status| status == xproto::GrabStatus::SUCCESS);
+        }
+        let now = ours();
+        if window.is_some() && now != window {
+            return true; // Hidden again: nothing is left to do.
+        }
+        let Some(found) = now else {
+            place = place.take().or_else(|| at_pointer().ok());
+            return false;
+        };
+        if window.replace(found).is_none()
+            && let (Some(display), Ok(size)) = (place.take().or_else(|| at_pointer().ok()), x.frame(found))
+        {
+            _ = x.put(found, hang(display.work_area, size, (top * display.scale).round() as i64));
+        }
+        x.tell(found, x.atoms._NET_ACTIVE_WINDOW, [2, x11rb::CURRENT_TIME, 0, 0, 0]).is_err()
+    });
+    // Closing the connection lets the keyboard go, whatever happened.
+    Ok(())
+}
+
+/// The display the pointer is on.
+fn at_pointer() -> Result<Display> {
+    let ((x, y), all) = (pointer()?, crate::shared::arrange(displays()?)?);
+    let on = |d: &&Display| meet(d.frame, Rect { x, y, w: 1, h: 1 }).is_some();
+    Ok(all.iter().find(on).unwrap_or(&all[0]).clone())
+}
+
 pub fn set_always_on_top(key: &str, on: bool) -> Result<()> {
     let (x, window) = (X::open()?, parse(key)?);
     x.supports(x.atoms._NET_WM_STATE_ABOVE)?;
@@ -312,20 +382,7 @@ pub fn move_window(key: &str, to: Rect) -> Result<()> {
 
     let mut ask = to;
     for attempt in 0..2 {
-        let (f, s) = x.edges(window);
-        let size = |v: i64| v.clamp(1, 32_767) as u32;
-        // Gravity 1 places the frame's top left corner; then x, y, width and height are given.
-        x.tell(
-            window,
-            a._NET_MOVERESIZE_WINDOW,
-            [
-                1 | 0xf << 8 | 2 << 12,
-                (ask.x - s.left) as i32 as u32,
-                (ask.y - s.top) as i32 as u32,
-                size(ask.w - f.left - f.right + s.left + s.right),
-                size(ask.h - f.top - f.bottom + s.top + s.bottom),
-            ],
-        )?;
+        x.put(window, ask)?;
         if x.until(Duration::from_millis(250), || x.frame(window).is_ok_and(|now| now == to)) {
             return Ok(());
         }
@@ -567,8 +624,7 @@ pub fn paste() -> Result<()> {
     }
     key(false, control)?;
     // A round trip, so everything has arrived before the connection closes.
-    x.conn.get_input_focus().map_err(broken)?.reply().map_err(broken)?;
-    Ok(())
+    x.focus().map(drop)
 }
 
 /// Keeps a bare X server from blanking. It lasts as long as this connection, which has no alarm.

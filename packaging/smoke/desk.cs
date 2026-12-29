@@ -69,4 +69,30 @@ public static class Desk {
     }
     return new long[] { shown, -1 };
   }
+
+  // Memory of a process over its first moments, one line for every step of 8 MB. The milliseconds count
+  // from its birth, as in the app's own trace.
+  static volatile bool watching;
+  static readonly List<string> seen = new List<string>();
+  public static void Watch(int process) {
+    seen.Clear(); watching = true;
+    new Thread(() => {
+      try {
+        var it = Process.GetProcessById(process);
+        long last = 0;
+        while (watching && !it.HasExited) {
+          it.Refresh();
+          long mine = it.PrivateMemorySize64 >> 20;
+          if (Math.Abs(mine - last) >= 8) {
+            last = mine;
+            seen.Add(string.Format("memory {0,6:0} ms {1,4} MB of its own, {2,4} MB resident",
+              (DateTime.Now - it.StartTime).TotalMilliseconds, mine, it.WorkingSet64 >> 20));
+          }
+          Thread.Sleep(20);
+        }
+      } catch (Exception e) { seen.Add("memory: " + e.Message); }
+      watching = false;
+    }) { IsBackground = true }.Start();
+  }
+  public static string[] Watched() { watching = false; Thread.Sleep(100); return seen.ToArray(); }
 }

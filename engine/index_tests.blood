@@ -24,8 +24,8 @@ priv fn build(titles: Vec<str>) -> Index {
     ix
 }
 
-/// The answer without any of the shortcuts.
-priv fn plain(titles: Vec<str>, q: str, boosts: Vec<Boost>, cap: u64) -> Vec<u64> {
+/// The answer without any of the shortcuts, all of it. `lengths` are those of the folded titles.
+priv fn plain(titles: Vec<str>, lengths: Vec<u64>, q: str, boosts: Vec<Boost>) -> Vec<u64> {
     let c = bloodshed.rank.compile(q)
     let all: Vec<u64> = []
     for i in 0..titles.len() {
@@ -33,10 +33,9 @@ priv fn plain(titles: Vec<str>, q: str, boosts: Vec<Boost>, cap: u64) -> Vec<u64
         if s == 0 { continue }
         let add: i32 = 0
         for b in boosts { if b.item.to_u64() == i { add = b.add } }
-        all.push(key_of(s + add + (i % 7).to_i32(), bloodshed.fold.text(titles[i]).text.len(), i))
+        all.push(key_of(s + add + (i % 7).to_i32(), lengths[i], i))
     }
     all.sort_by { a, b => b.cmp(a) }
-    all.truncate(cap)
     all
 }
 
@@ -44,13 +43,15 @@ const ASKED: [str; 16] = ["report", "co st", "über", "invoice", "mapl", "图", 
 
 test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: u64, mut t: std.Tape) {
     let _ = seed
-    let titles = made(mut t, 100 + t.pick(60))
+    // The sheet holds 256 titles, so the long list takes more than one.
+    let long = t.pick(4) == 0
+    let titles = made(mut t, if long { 300 } else { 70 + t.pick(60) })
     // Past 64 bytes and past 255, where less is known about a title.
     for _i in 0..t.pick(6) {
-        let long = "photos-from-the-last-time-we-went-to-the-lake-house-in-the-summer"
-        if t.pick(3) == 0 { for _k in 0u64..4 { long.push("-and-then-once-more-with-the-whole-family-because-it-was-good") } }
-        long.push(["-report", "invoice", " final draft", "-irc"][t.pick(4)])
-        titles[t.pick(titles.len())] = long
+        let name = "photos-from-the-last-time-we-went-to-the-lake-house-in-the-summer"
+        if t.pick(3) == 0 { for _k in 0u64..4 { name.push("-and-then-once-more-with-the-whole-family-because-it-was-good") } }
+        name.push(["-report", "invoice", " final draft", "-irc"][t.pick(4)])
+        titles[t.pick(titles.len())] = name
     }
     let ix = build(titles)
     let boosts: Vec<Boost> = []
@@ -59,36 +60,54 @@ test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: 
         boosts.push(Boost { item: at.to_u32(), add: t.pick(900).to_i32() })
         at += 1 + t.pick(90)
     }
-    let later = Later {}
+    let lengths: Vec<u64> = []
+    for x in titles { lengths.push(bloodshed.fold.text(x).text.len()) }
+    let sheet = Sheet.new(4)
     let top = Top {}
     let wrong = ""
-    for _k in 0u64..3 {
+    for _k in 0..if long { 1u64 } else { 3 } {
         // Type it letter by letter, the way it arrives.
         let word = ASKED[t.pick(16)]
         let end: u64 = 0
         while end < word.len() {
             end = std.text.next_grapheme(word, end)
             let q = word[0..end]
-            for cap in [2u64, 30] {
+            let best = plain(titles, lengths, q, boosts)
+            for cap in [400u64, 30, 2] {
+                best.truncate(cap)
                 top.reset(cap)
-                search(ix, bloodshed.rank.compile(q), boosts, mut top, mut later)
-                if top.drain() != plain(titles, q, boosts, cap) { wrong = "the best $cap for '$q'" }
+                search(ix, bloodshed.rank.compile(q), boosts, mut top, mut sheet)
+                if top.drain() != best { wrong = "the best $cap for '$q'" }
             }
         }
     }
     std.test.assert_msg(wrong.is_empty(), "$wrong are not the best")
 }
 
+test "a long list hides nothing: the weakest matches are all found, and so is what one more letter leaves" {
+    let titles: Vec<str> = []
+    for i in 0u64..5000 { titles.push("r${i}ut") }
+    titles.push("read-the-quiet-letters")
+    let ix = build(titles)
+    let sheet = Sheet.new(4)
+    let top = Top.new()
+    for (q, n) in [("rt", 5001u64), ("rtq", 1)] {
+        top.reset(6000)
+        search(ix, bloodshed.rank.compile(q), [], mut top, mut sheet)
+        assert top.drain().len() == n
+    }
+}
+
 test "a changed index is searched afresh" {
     let one = build(["alpha"])
     let two = build(["beta", "alpine"])
-    let later = Later {}
+    let sheet = Sheet.new(STRETCH)
     let top = Top {}
     top.reset(5)
-    search(one, bloodshed.rank.compile("al"), [], mut top, mut later)
+    search(one, bloodshed.rank.compile("al"), [], mut top, mut sheet)
     assert top.drain().len() == 1
     top.reset(5)
-    search(two, bloodshed.rank.compile("alp"), [], mut top, mut later)
+    search(two, bloodshed.rank.compile("alp"), [], mut top, mut sheet)
     let got = top.drain()
     assert got.len() == 1 && key_item(got[0]) == 1
 }
@@ -97,7 +116,7 @@ test "typos are found when nothing else is" {
     let ix = build(["Firefox", "Files", "Google Chrome"])
     let top = Top {}
     top.reset(5)
-    search_typo(ix, bloodshed.rank.compile("chorme"), [], mut top, 1000)
+    search_typo(ix, bloodshed.rank.compile("chorme"), [], mut top, mut Sheet.new(STRETCH), 1000)
     let got = top.drain()
     assert got.len() == 1 && key_item(got[0]) == 2
 }
@@ -105,10 +124,10 @@ test "typos are found when nothing else is" {
 test "an empty index and an empty query are quiet" {
     let ix = build([])
     let top = Top {}
-    let later = Later {}
+    let sheet = Sheet.new(STRETCH)
     top.reset(5)
-    search(ix, bloodshed.rank.compile("a"), [], mut top, mut later)
-    search(ix, bloodshed.rank.compile(""), [], mut top, mut later)
+    search(ix, bloodshed.rank.compile("a"), [], mut top, mut sheet)
+    search(ix, bloodshed.rank.compile(""), [], mut top, mut sheet)
     assert top.drain().is_empty()
 }
 
@@ -133,7 +152,7 @@ test "the typing-mistake pass misses nothing the scorer would accept" (seed: u64
     let top = Top.new()
     top.reset(60)
     let none: Vec<Boost> = []
-    search_typo(ix, q, none, mut top, 1000)
+    search_typo(ix, q, none, mut top, mut Sheet.new(STRETCH), 1000)
     let found: std.Set<u64> = Set.new()
     for k in top.drain() { found.insert(key_item(k)) }
     for i in 0..titles.len() {

@@ -159,13 +159,8 @@ pub fn obey(s: &mut State, order: Order, activation: Option<String>, token: Opti
             }
         }
         Order::Query(text) => {
-            s.start_over();
-            if let Some(list) = s.list_mut() {
-                list.query = crate::state::field(&text);
-                list.query.focused = true;
-            }
-            s.requery();
             s.show(activation, tx);
+            s.search(&text, tx);
             // Answered when the rows are there.
             if let Some(token) = token {
                 s.reply = s.list().map(|l| (l.asked, token));

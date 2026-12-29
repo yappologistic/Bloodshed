@@ -2,48 +2,70 @@
 /// `Proved` here means that nothing was left out below the bound each test names.
 namespace bloodshed.proofs
 
-/// Every row of moves up to `longest`, each move one of `kinds`. Rows of one move are plain numbers.
+/// Every row of moves up to `longest`. What the moves led to is carried along, so that each row costs
+/// one move more than the row before it, not all of them again.
 @derive(Copy)
 priv struct Rows {
     kinds: u64
     longest: u64
-    holds: fn(Vec<u64>) -> bool
+    /// Makes a move, and tells whether the rule still holds.
+    go: fn(mut State, u64) -> bool
 }
 
-impl verify.Model<Vec<u64>, u64> for Rows {
-    fn init(_m: Rows, mut out: Vec<Vec<u64>>) { out.push([]) }
-    fn actions(m: Rows, s: Vec<u64>, mut out: Vec<u64>) { if s.len() < m.longest { for a in 0..m.kinds { out.push(a) } } }
-    fn step(_m: Rows, s: Vec<u64>, a: u64) -> Option<Vec<u64>> {
+/// Where a row of moves led; each proof uses the part that is its own. Two are the same when the
+/// moves are.
+priv struct State {
+    row: Vec<u64> = []
+    holds: bool = true
+    /// Going on from here would show nothing that another row does not.
+    done: bool = false
+    offered: Vec<u64> = []
+    title: str = ""
+    typed: str = ""
+    typing: bool = false
+    found: bool = true
+    usage: bloodshed.usage.Usage = bloodshed.usage.Usage {}
+    clips: Vec<bloodshed.clip.Clip> = []
+    clock: u64 = 1_000_000_000
+    bytes: Vec<u8> = []
+}
+
+impl std.Eq for State { fn eq(a: State, b: State) -> bool { a.row == b.row } }
+
+impl std.Hash for State { fn hash(a: State) -> u64 { a.row.hash() } }
+
+impl verify.Model<State, u64> for Rows {
+    fn init(_m: Rows, mut out: Vec<State>) { out.push(State {}) }
+    fn actions(m: Rows, s: State, mut out: Vec<u64>) { if s.row.len() < m.longest && !s.done { for a in 0..m.kinds { out.push(a) } } }
+    fn step(m: Rows, s: State, a: u64) -> Option<State> {
         let next = s.clone()
-        next.push(a)
+        next.row.push(a)
+        next.holds = (m.go)(mut next, a)
         .Some(next)
     }
-    fn check(m: Rows, s: Vec<u64>, mut broken: Vec<verify.FailureId>) { if !(m.holds)(s) { broken.push(verify.FailureId.invariant("holds", .Custom("broken"))) } }
+    fn check(_m: Rows, s: State, mut broken: Vec<verify.FailureId>) { if !s.holds { broken.push(verify.FailureId.invariant("holds", .Custom("broken"))) } }
 }
 
 /// Fails with the shortest row that breaks the rule.
-priv fn every(name: str, kinds: u64, longest: u64, holds: fn(Vec<u64>) -> bool) needs { std.test.Asserts } {
-    let proof = verify.spec<Rows, Vec<u64>, u64>(Rows { kinds, longest, holds }).try_explore(.{ name: name.clone() }).verdict
-    proof.assert_proved()
+priv fn every(name: str, kinds: u64, longest: u64, go: fn(mut State, u64) -> bool) needs { std.test.Asserts } {
+    verify.spec<Rows, State, u64>(Rows { kinds, longest, go }).try_explore(.{ name: name.clone() }).verdict.assert_proved()
 }
 
 test "any order of offers leaves the same best keys, best first" {
-    every("top", 6, 6) { row: Vec<u64> =>
+    every("top", 6, 6) { mut s: State, m: u64 =>
+        // An item is offered once.
+        s.done = s.offered.contains(m + 1)
+        if s.done { return true }
+        s.offered.push(m + 1)
+        let sorted = s.offered.clone()
+        sorted.sort_by { a, b => b.cmp(a) }
         let top = bloodshed.index.Top.new()
-        let all: Vec<u64> = []
         for cap in 0u64..4 {
             top.reset(cap)
-            all.clear()
-            for k in row {
-                // An item is offered once.
-                if !all.contains(k + 1) {
-                    top.offer(k + 1)
-                    all.push(k + 1)
-                }
-            }
-            all.sort_by { a, b => b.cmp(a) }
-            all.truncate(cap)
-            if top.drain() != all { return false }
+            for k in s.offered { top.offer(k) }
+            let best = sorted.clone()
+            best.truncate(cap)
+            if top.drain() != best { return false }
         }
         true
     }
@@ -51,29 +73,23 @@ test "any order of offers leaves the same best keys, best first" {
 
 const LETTERS: [str; 5] = ["a", "b", " ", "B", "1"]
 
-priv fn spelled(row: Vec<u64>, from: u64, to: u64) -> str {
-    let out = ""
-    for i in from..to { out.push(LETTERS[row[i]]) }
-    out
-}
-
 test "one more letter never finds what the shorter text refused" {
     // Five letters; the sixth move ends the title and begins what is typed.
-    every("letters", 6, 7) { row: Vec<u64> =>
-        let split: Option<u64> = .None
-        for i in 0..row.len() {
-            if row[i] == 5 {
-                if split is .Some(_) { return true }
-                split = .Some(i)
-            }
+    every("letters", 6, 7) { mut s: State, m: u64 =>
+        if m == 5 {
+            s.done = s.typing
+            s.typing = true
         }
-        let .Some(at) = split else { return true }
-        if row.len() < at + 3 { return true }
-        let title = spelled(row, 0, at)
-        let long = bloodshed.rank.compile(spelled(row, at + 1, row.len())).score(title, "")
-        let short = bloodshed.rank.compile(spelled(row, at + 1, row.len() - 1))
-        // Nothing typed yet finds everything.
-        long >= 0 && long < 1 << 20 && (long == 0 || short.is_empty() || short.score(title, "") > 0)
+        else if !s.typing { s.title.push(LETTERS[m]) }
+        else {
+            s.typed.push(LETTERS[m])
+            let score = bloodshed.rank.compile(s.typed).score(s.title, "")
+            // Nothing typed yet finds everything.
+            let was = s.found
+            s.found = score > 0 || bloodshed.rank.compile(s.typed).is_empty()
+            return score >= 0 && score < 1 << 20 && (score == 0 || was)
+        }
+        true
     }
 }
 
@@ -122,71 +138,78 @@ test "on a side of any length every tile lies inside, neighbours meet and none o
     verify.spec<Sides, i64, bool>(sides).try_explore(.{ name: "sides" }).verdict.assert_proved()
 }
 
-test "what is remembered holds together after any picks, forgetting and clocks" {
-    every("usage", 13, 5) { row: Vec<u64> =>
-        let u = bloodshed.usage.Usage {}
-        let clock: u64 = 1_000_000_000
-        for m in row {
-            // Three things under two texts, on a clock that went on or was set back; or one forgotten.
-            if m == 12 {
-                u.forget(bloodshed.wire.row_id(1, "k0"))
-                continue
-            }
-            clock = if m >= 6 { clock - 9_000 } else { clock + 1000 }
-            let key = "k${m % 3}"
-            let typed = std.bytes.of_str(if m % 6 < 3 { "f" } else { "" })
-            u.learn(1, key, typed, clock)
-            if !typed.is_empty() {
-                // The last choice for a text comes first for it, whatever the clock says.
-                let best: i32 = -1
-                let first: u64 = 0
-                for l in u.lifts(typed, clock) {
-                    if l.add > best {
-                        best = l.add
-                        first = l.id
-                    }
-                }
-                if first != bloodshed.wire.row_id(1, key) { return false }
+priv fn remember(mut s: State, m: u64) -> bool {
+    // Three things under two texts, on a clock that went on or was set back; or one forgotten.
+    // The last two differ in name alone, so of two rows that only swap them one is enough.
+    s.done = m % 3 == 2 && !(s.row.any { k => k % 3 == 1 })
+    if s.done { return true }
+    if m == 12 {
+        s.usage.forget(bloodshed.wire.row_id(1, "k0"))
+        return bloodshed.usage.whole(s.usage)
+    }
+    s.clock = if m >= 6 { s.clock - 9_000 } else { s.clock + 1000 }
+    let key = "k${m % 3}"
+    let typed = std.bytes.of_str(if m % 6 < 3 { "f" } else { "" })
+    s.usage.learn(1, key, typed, s.clock)
+    if !typed.is_empty() {
+        // The last choice for a text comes first for it, whatever the clock says.
+        let best: i32 = -1
+        let first: u64 = 0
+        for l in s.usage.lifts(typed, s.clock) {
+            if l.add > best {
+                best = l.add
+                first = l.id
             }
         }
-        bloodshed.usage.whole(u)
+        if first != bloodshed.wire.row_id(1, key) { return false }
+    }
+    bloodshed.usage.whole(s.usage)
+}
+
+test "what is remembered holds together after any picks, forgetting and clocks: first a pick while the clock goes on" {
+    every("usage on", 13, 5) { mut s: State, m: u64 =>
+        s.done = s.row[0] >= 6
+        s.done || remember(mut s, m)
+    }
+}
+
+test "what is remembered holds together after any picks, forgetting and clocks: first a clock set back or something forgotten" {
+    every("usage back", 13, 5) { mut s: State, m: u64 =>
+        s.done = s.row[0] < 6
+        s.done || remember(mut s, m)
     }
 }
 
 test "the clipboard keeps to its limits, and never lets a pinned clip go" {
-    every("clips", 7, 6) { row: Vec<u64> =>
-        let clips: Vec<bloodshed.clip.Clip> = []
-        for i in 0..row.len() {
-            let m = row[i]
-            let now = 1_000_000_000 + i * 40_000_000
-            let pinned: Vec<str> = []
-            for c in clips { if c.pinned && m != 6 { pinned.push(c.key.clone()) } }
-            if m == 6 { if !clips.is_empty() { clips[clips.len() - 1].pinned = !clips[clips.len() - 1].pinned } }
-            else { bloodshed.clip.add(mut clips, bloodshed.clip.Clip { key: "c${m % 5}", kind: "text", text: "t", stamp: now }) }
-            let before = clips.len()
-            let gone = bloodshed.clip.trim(mut clips, 2, 1, now)
-            if gone.len() + clips.len() != before { return false }
-            let loose: u64 = 0
-            for a in 0..clips.len() {
-                for b in 0..a { if clips[a].key == clips[b].key { return false } }
-                if !clips[a].pinned {
-                    loose += 1
-                    if clips[a].stamp + 86_400_000 < now { return false }
-                }
+    every("clips", 7, 6) { mut s: State, m: u64 =>
+        let now = s.clock
+        s.clock += 40_000_000
+        let pinned: Vec<str> = []
+        for c in s.clips { if c.pinned && m != 6 { pinned.push(c.key.clone()) } }
+        if m == 6 { if !s.clips.is_empty() { s.clips[s.clips.len() - 1].pinned = !s.clips[s.clips.len() - 1].pinned } }
+        else { bloodshed.clip.add(mut s.clips, bloodshed.clip.Clip { key: "c${m % 5}", kind: "text", text: "t", stamp: now }) }
+        let before = s.clips.len()
+        let gone = bloodshed.clip.trim(mut s.clips, 2, 1, now)
+        if gone.len() + s.clips.len() != before { return false }
+        let loose: u64 = 0
+        for a in 0..s.clips.len() {
+            for b in 0..a { if s.clips[a].key == s.clips[b].key { return false } }
+            if !s.clips[a].pinned {
+                loose += 1
+                if s.clips[a].stamp + 86_400_000 < now { return false }
             }
-            if loose > 2 { return false }
-            for p in pinned { if !(clips.any { c => c.key == p && c.pinned }) { return false } }
         }
+        if loose > 2 { return false }
+        for p in pinned { if !(s.clips.any { c => c.key == p && c.pinned }) { return false } }
         true
     }
 }
 
 test "any few bytes are refused or are exactly what they say" {
-    every("wire", 4, 8) { row: Vec<u64> =>
-        let bytes: Vec<u8> = []
-        for m in row { bytes.push([0u8, 1, 97, 255][m]) }
-        let got = try bloodshed.wire.decode_records(bytes)
-        if got is .Ok(records) { bloodshed.wire.encode_records(records) == bytes } else { true }
+    every("wire", 4, 8) { mut s: State, m: u64 =>
+        s.bytes.push([0u8, 1, 97, 255][m])
+        let got = try bloodshed.wire.decode_records(s.bytes)
+        if got is .Ok(records) { bloodshed.wire.encode_records(records) == s.bytes } else { true }
     }
 }
 

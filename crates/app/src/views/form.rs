@@ -163,7 +163,7 @@ pub fn draw(p: &FormPage) -> El {
             ))),
     );
     let about = if snippet {
-        "Text. {date}, {time} and {clipboard} are filled in when you paste, and {cursor} marks where typing goes on."
+        "Text. {date}, {time} and {clipboard} are filled in when you paste, {argument} with what you type after the keyword."
     } else {
         "Link. Put {query} where the words you type should go."
     };

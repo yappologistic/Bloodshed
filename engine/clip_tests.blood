@@ -133,3 +133,12 @@ test "no time on a clip or on the clock can stop the history" {
         }
     }
 }
+
+test "no action of a clip has a key that moves through the list" {
+    for kind in ["text", "link", "files", "image", "color"] {
+        for pinned in [false, true] {
+            let rows = rows([Clip { key: "a", kind: kind.clone(), text: "x", pinned }], "", NOW)
+            for a in rows[0].actions { assert a.shortcut != "mod+n" && a.shortcut != "mod+p" }
+        }
+    }
+}
