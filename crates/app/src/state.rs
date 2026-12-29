@@ -48,6 +48,38 @@ impl Page {
         !matches!(self, Page::List(_) | Page::About | Page::Timers(_))
     }
 
+    /// Whether this is the page [`State::open_view`] opens by that name.
+    fn is(&self, view: &str) -> bool {
+        view == match self {
+            Page::List(l) => match l.scope {
+                Scope::Root => return false,
+                Scope::Files => "files",
+                Scope::Clipboard => "clipboard",
+                Scope::Emoji => "emoji",
+                Scope::Snippets => "snippets",
+                Scope::Quicklinks => "quicklinks",
+                Scope::Windows => "windows",
+                Scope::Processes => "processes",
+                Scope::Commands => "commands",
+            },
+            Page::Text(p) if p.is_reading() => return false,
+            // Each is about another entry.
+            Page::Form(_) => return false,
+            Page::Text(_) => "text",
+            Page::Zones(_) => "zones",
+            Page::Qr(_) => "qr",
+            Page::Color(_) => "color",
+            Page::Rename(_) => "rename",
+            Page::Resize(_) => "resize",
+            Page::Hosts(_) => "hosts",
+            Page::Notes(_) => "notes",
+            Page::Timers(_) => "timers",
+            Page::Settings(_) => "settings",
+            Page::Welcome(_) => "welcome",
+            Page::About => "about",
+        }
+    }
+
     /// The field that has the keyboard when the page opens.
     pub fn first_focus(&self) -> &'static str {
         match self {
@@ -175,6 +207,10 @@ pub struct State {
     pub under: Option<Record>,
     /// When the action under way was chosen, and over which window.
     pub aim: Option<(Instant, Option<Record>)>,
+    /// The row and action the engine was given the text on the clipboard for.
+    pub live: Option<(u64, u16)>,
+    /// The hash of a copy that is not the user's own, and stays out of the history.
+    pub unkept: Option<String>,
     /// Why this desktop does not tell which app is in front, if it does not.
     pub front_hidden: Option<String>,
     /// The last key, on the app clock.
@@ -266,6 +302,8 @@ impl State {
             leaving: false,
             under: None,
             aim: None,
+            live: None,
+            unkept: None,
             front_hidden: None,
             touched: 0.0,
             files_seen: None,
@@ -460,6 +498,10 @@ impl State {
         self.actions = None;
         self.hold = None;
         tx.focus(self.page().first_focus(), false);
+        if let Some(list) = self.list_mut() {
+            // It may have been changed on the page that closed.
+            list.detail = None;
+        }
         self.requery();
         true
     }
@@ -467,6 +509,9 @@ impl State {
     /// Opens a page by the name the engine uses for it. False if there is none.
     pub fn open_view(&mut self, view: &str, arg: &str, tx: &mut Tx) -> bool {
         // One page per kind: opening settings from settings changes nothing.
+        if arg.is_empty() && self.page().is(view) {
+            return true;
+        }
         let list = |scope| {
             let mut p = ListPage::new(scope);
             if !arg.is_empty() {
@@ -497,7 +542,11 @@ impl State {
             "rename" => Page::Rename(Box::default()),
             "resize" => Page::Resize(Box::default()),
             "hosts" => Page::Hosts(Box::new(HostsPage::new(self))),
-            "notes" => Page::Notes(Box::new(NotesPage::new(self))),
+            "notes" => {
+                // One further down would come back with older text, and save it.
+                self.stack.retain(|p| !matches!(p, Page::Notes(_)));
+                Page::Notes(Box::new(NotesPage::new(self)))
+            }
             "timers" => Page::Timers(Box::new(field(""))),
             "settings" => crate::views::settings::open(self, arg),
             "welcome" => Page::Welcome(Box::default()),
@@ -649,6 +698,12 @@ impl State {
 pub fn field(text: &str) -> rune::TextEdit {
     rune::TextEdit::new(text)
 }
+/// Fills a field anew. If the keyboard was in it, it stays there.
+pub fn refill(edit: &mut rune::TextEdit, text: &str) {
+    let focused = edit.focused;
+    *edit = field(text);
+    edit.focused = focused;
+}
 
 /// Runs at the start of every frame and on every wake.
 pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
@@ -737,7 +792,11 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
     match news {
         News::Rows { seq, rows } => crate::views::list::land(s, seq, rows, tx),
         News::Effects { row, action, agreed, effects } => match effects {
-            Ok(effects) => crate::effects::perform(s, effects, Some((row, action)), agreed, tx),
+            Ok(effects) if crate::clip::asked_for(&effects) => crate::clip::live(row, action, tx),
+            Ok(effects) => {
+                crate::clip::answered(s, (row, action), &effects);
+                crate::effects::perform(s, effects, Some((row, action)), agreed, tx);
+            }
             Err(why) => s.complain("That did not work", why, tx),
         },
         News::Reply { slot, seq, value } => crate::views::answer(s, slot, seq, value, tx),

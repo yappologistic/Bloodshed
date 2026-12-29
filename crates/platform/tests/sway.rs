@@ -3,7 +3,7 @@
 
 mod common;
 use bloodshed_engine::Rect;
-use bloodshed_platform::{Failure, current, flag};
+use bloodshed_platform::{Failure, Platform, current, flag};
 use common::*;
 use std::process::{Command, Stdio};
 
@@ -101,8 +101,38 @@ fn sway_windows_screen_and_keys() {
     assert_eq!((whole.width, whole.height), (2880, 1200));
     assert_eq!(whole.rgba[((1100 * 2880 + 2800) * 4) as usize..][..4], [255, 0, 0, 255]);
 
+    turned(&*os);
+
     generic(&display);
     assert!(os.focus_window("sway:999999").is_err());
+}
+
+/// A display that stands on its side or hangs upside down, with a window on it.
+fn turned(os: &dyn Platform) {
+    for turn in ["90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270", "normal"] {
+        let set = Command::new("swaymsg").args(["output", "HEADLESS-2", "transform", turn]).output().unwrap();
+        assert!(set.status.success(), "{set:?}");
+        let sideways = turn.ends_with("90") || turn.ends_with("270");
+        let frame = wait("the turn", || {
+            let frame = os.displays().ok()?.into_iter().find(|d| d.id == "HEADLESS-2")?.frame;
+            ((frame.h > frame.w) == sideways).then_some(frame)
+        });
+        // The window may be drawn once more at its new size, so both look until they agree.
+        let mut last = None;
+        let began = std::time::Instant::now();
+        let same = std::iter::repeat_with(|| {
+            let ours = os.capture(Some(frame)).unwrap();
+            let grim = Command::new("grim").args(["-o", "HEADLESS-2", "-t", "ppm", "-"]).output().unwrap().stdout;
+            let ppm = format!("P6\n{} {}\n255\n", ours.width, ours.height).into_bytes();
+            let ppm: Vec<u8> =
+                ppm.into_iter().chain(ours.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]])).collect();
+            last = Some((ours.width, ours.height));
+            ppm == grim
+        })
+        .take_while(|_| began.elapsed() < std::time::Duration::from_secs(4))
+        .any(|same| same);
+        assert!(same, "turned by {turn}, the picture of {last:?} is not what the display shows");
+    }
 }
 
 /// The same compositor seen as one we know nothing about.

@@ -198,3 +198,24 @@ test "separators change how a number looks and nothing else" (seed: u64, mut t: 
     let shown = n.text()
     assert shown.replace(",", "") == n.plain() && read(shown)?.value.plain() == n.plain()
 }
+
+test "a number far too large or small for an f64 is still shown" {
+    check_all([
+        ("2^1024", "1.79769313486232e308"), ("-10^400", "-1e400"), ("10^309", "1e309"), ("10^-400", "1e-400"), ("1/3^800", "2.0090753457533e-382"), ("10^400 / 3^500", "2.75025295620314e161"),
+    ])
+}
+
+test "scientific form has the exponent the number has" (seed: u64, mut t: std.Tape) {
+    let power = t.pick(1800).to_i64() - 900
+    let lead = 1 + t.pick(999999)
+    let shown = read("$lead * 10^$power")?.value.text()
+    // Read back from its digits, and not through an `f64`, which would hide the fault.
+    let back = if shown.contains("e") {
+        let at = std.text.find(shown, "e")?
+        read("${shown[0..at]} * 10^(${shown[at + 1..]})")?.value
+    } else {
+        read(shown)?.value
+    }
+    if back.cmp(read("$lead * 10^$power")?.value) != .Equal { std.test.fail_msg("$lead * 10^$power -> $shown") }
+    assert back.cmp(read("$lead * 10^$power")?.value) == .Equal
+}

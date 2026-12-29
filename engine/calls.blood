@@ -21,10 +21,11 @@ pub fn refresh(h: u64, json: str, now_ms: u64) -> Option<str> needs { std.sys.Fs
 }
 
 /// Every other call. The whole reply, `{"ok":..}` or `{"err":..}`.
-pub fn call(h: u64, mut held: bloodshed.state.Held, name: str, json: str, now_ms: u64) -> str needs { std.sys.Fs, std.sys.Random } {
+pub fn call(h: u64, mut held: bloodshed.state.Held, name: str, json: str, now_ms: u64) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if name == "command.list" { return command_list(held) }
     // Half way through a call, with everything it took still in its hands.
     if held.drill && name == "drill.trap" { held.dir = json[json.len() + 1..].clone() }
+    if name == "text.run" && bloodshed.tools.timestamp_asked(json) is .Some(q) { held.desk.tools.tz_offset_min = bloodshed.root.offset_for("unix $q", now_ms) }
     let reply = bloodshed.tools.call(mut held.desk.tools, name, json, now_ms) ?? err(404, "There is no call named ${name}.")
     if name.starts_with("settings.") && name != "settings.get" { bloodshed.state.settings_changed(h, mut held) }
     reply

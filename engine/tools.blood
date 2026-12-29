@@ -27,6 +27,8 @@ pub struct State {
     pub notes: Vec<bloodshed.snippets.Item>
     /// Newest first.
     pub clips: Vec<bloodshed.clip.Clip>
+    /// Their texts as [[bloodshed.clip.folded]] leaves them. Whoever changes the clips changes these.
+    pub clip_texts: Vec<str> = []
     /// Emoji used lately, newest first.
     pub recents: Vec<str>
     /// What went wrong, in words, until the app asks.
@@ -75,7 +77,13 @@ priv fn measure(c: bloodshed.units.Converted) -> Answer { Answer { title: c.text
 
 /// Dates, versions, addresses and telephone numbers are written with the same marks as sums.
 priv fn is_reference(s: str) -> bool {
-    std.text.skip_bytes(s, 0, { b => b == '-' || b == '/' || std.text.is_ascii_digit(b) }) == s.len() && (std.text.count(s, "-") >= 2 || std.text.count(s, "/") >= 2)
+    if bloodshed.dates.is_date_sum(s) { return true }
+    if std.text.skip_bytes(s, 0, { b => b == '-' || b == '/' || b == ' ' || std.text.is_ascii_digit(b) }) < s.len() { return false }
+    if !s.contains(" ") && (std.text.count(s, "-") >= 2 || std.text.count(s, "/") >= 2) { return true }
+    // Nobody writes a number to be counted with as `0199`.
+    let led = false
+    for i in 1..s.len() { led = led || s.byte(i - 1) == '0' && std.text.is_ascii_digit(s.byte(i)) && (i == 1 || !std.text.is_ascii_digit(s.byte(i - 2))) }
+    led
 }
 
 /// Mistakes in the sum itself, as opposed to text that is no sum at all.
@@ -162,6 +170,7 @@ pub fn open(data_dir: str) -> State needs { std.sys.Fs } {
     }
     let clips = bloodshed.clip.open(data_dir)
     s.clips = clips.clips
+    s.clip_texts = bloodshed.clip.folded(s.clips, [], [])
     s.note(clips.problems, clips.writable, bloodshed.clip.FILE)
     if bloodshed.store.load(data_dir, EMOJI_FILE) is .Text { text } && (try std.json.decode<Recents>(text)) is .Ok(r) {
         // Losing this list costs nobody anything, so a damaged one is simply started again.
@@ -226,6 +235,7 @@ pub fn State.drop_item(mut s: State, k: Shelf, key: str) needs { std.sys.Fs } fa
 pub fn State.keep_clips(mut s: State, next: Vec<bloodshed.clip.Clip>, gone: Vec<bloodshed.clip.Clip>) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
     s.allow(bloodshed.clip.FILE)?
     bloodshed.clip.save(s.dir, next)?
+    s.clip_texts = bloodshed.clip.folded(next, s.clips, s.clip_texts)
     s.clips = next.clone()
     s.report_stuck(bloodshed.clip.delete_pictures(s.dir, gone))
 }
@@ -268,7 +278,7 @@ pub fn ingest(mut s: State, mode: u32, records: Vec<bloodshed.wire.Record>) need
 
 pub fn rows(s: State, scope: u32, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row> {
     match scope {
-        bloodshed.wire.SCOPE_CLIPBOARD => bloodshed.clip.rows(s.clips, q, now_ms),
+        bloodshed.wire.SCOPE_CLIPBOARD => bloodshed.clip.rows(s.clips, s.clip_texts, q, now_ms),
         bloodshed.wire.SCOPE_EMOJI => bloodshed.emoji.rows(q, s.recents, s.settings.skin_tone),
         bloodshed.wire.SCOPE_SNIPPETS => bloodshed.snippets.rows(s.snippets, q, bloodshed.wire.KIND_SNIPPET),
         bloodshed.wire.SCOPE_QUICKLINKS => bloodshed.snippets.rows(s.quicklinks, q, bloodshed.wire.KIND_QUICKLINK),
@@ -288,6 +298,8 @@ priv const REVEAL: u16 = 7
 priv const CONVERT: u16 = 8
 priv const CLEAR: u16 = 9
 priv const YES: str = "yes"
+/// What the shell puts before the text it found on the clipboard.
+priv const LIVE: str = "\u{1f}clipboard\u{1f}"
 
 priv fn oops(message: str) -> Vec<bloodshed.wire.Effect> { [bloodshed.wire.Effect.toast("That did not work", message)] }
 
@@ -308,11 +320,14 @@ priv fn act_on_item(mut s: State, shelf: Shelf, row_key: str, action: u16, arg: 
     let (key, typed) = bloodshed.snippets.unkeyed(row_key)
     let .Some(item) = s.items(shelf).find({ i => i.key == key }) else { return oops("It is no longer there") }
     let link = shelf == .Quicklinks
+    // The history may be off, or have left out the last copy, so only the shell knows what is there now.
+    let live = arg.starts_with(LIVE)
+    if !live && (action == PASTE || action == COPY) && bloodshed.snippets.wants_clipboard(item.body) { return [bloodshed.wire.Effect.read_clipboard()] }
     let c = bloodshed.snippets.Context {
         now_ms,
         tz_offset_min: s.tz_offset_min,
-        clipboard: bloodshed.clip.newest_text(s.clips),
-        argument: if typed.is_empty() { arg.clone() } else { typed },
+        clipboard: if live { part(arg, LIVE.len(), arg.len()) } else { "" },
+        argument: if typed.is_empty() && !live { arg.clone() } else { typed },
         uuid: (try bloodshed.text.run("uuid.v4", "", now_ms, 0)).ok() ?? "",
     }
     let e = bloodshed.snippets.expand(item.body, c, link)

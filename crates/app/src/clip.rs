@@ -1,9 +1,9 @@
 //! Clipboard history: hearing a copy, leaving out what should be left out, and pasting it back.
 
 use crate::api::{self, Clip};
-use crate::desk::{News, Slot};
+use crate::desk::{EngineJob, News, Slot};
 use crate::state::State;
-use bloodshed_engine::{IngestKind, IngestMode, Record};
+use bloodshed_engine::{Effect, IngestKind, IngestMode, Record};
 use bloodshed_platform::secret;
 use rune::{ClipboardContent, ClipboardImage, Tx};
 use serde_json::json;
@@ -42,11 +42,50 @@ fn read(tx: &mut Tx) {
     tx.read_clipboard(|s: &mut State, content: &ClipboardContent, _| keep(s, content));
 }
 
+/// Whether the engine cannot run that action before it knows what is on the clipboard.
+pub fn asked_for(effects: &[Effect]) -> bool {
+    matches!(effects, [Effect::System(verb)] if verb == "read-clipboard")
+}
+
+/// Runs an action again with the text that is on the clipboard now, whether or not the history has it.
+pub fn live(row: u64, action: u16, tx: &mut Tx) {
+    tx.read_clipboard(move |s: &mut State, content: &ClipboardContent, tx| {
+        let text = if content.files().is_empty() { content.text().to_owned() } else { paths(content) };
+        if text.is_empty() {
+            return s.complain("There is no text on the clipboard", "Copy some, then try again.", tx);
+        }
+        s.live = Some((row, action));
+        s.desk.ask(EngineJob::Act { row, action, arg: format!("\u{1f}clipboard\u{1f}{text}") });
+    });
+}
+
+/// What came of such an action is copied to be pasted, and is not to enter the history that way.
+pub fn answered(s: &mut State, from: (u64, u16), effects: &[Effect]) {
+    if s.live.take_if(|live| *live == from).is_some() {
+        s.unkept = effects.iter().find_map(|e| match e {
+            Effect::PasteText { text, .. } | Effect::CopyText(text) => Some(same(text)),
+            _ => None,
+        });
+    }
+}
+
+/// A text by which it is known again, whatever the system does to its line ends.
+fn same(text: &str) -> String {
+    hash(text.replace('\r', "").as_bytes())
+}
+
+fn paths(content: &ClipboardContent) -> String {
+    content.files().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
+}
+
 /// Hands a copy to the engine unless it came from an app the user excluded.
 pub fn keep(s: &mut State, content: &ClipboardContent) {
-    let files = content.files().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
+    let files = paths(content);
     let image = content.image().filter(|i| i.png().len() <= LARGEST_IMAGE).cloned();
     let text = content.text();
+    if s.unkept.as_ref().is_some_and(|unkept| *unkept == same(text)) {
+        return;
+    }
     let (kind, title) = if !files.is_empty() {
         ("files", files)
     } else if text.trim().is_empty() && image.is_some() {

@@ -3,7 +3,7 @@
 use crate::api;
 use crate::desk::{EngineJob, News, Slot};
 use crate::state::{Hold, HoldStage, State};
-use bloodshed_engine::{Effect, Record};
+use bloodshed_engine::{Effect, Record, Rect};
 use bloodshed_platform::{Failure, System, flag};
 use rune::Tx;
 use serde_json::json;
@@ -58,9 +58,10 @@ pub fn perform(s: &mut State, effects: Vec<Effect>, from: Option<(u64, u16)>, ag
                 s.desk.os("switch to that window", move |os| os.focus_window(&key));
             }
             Effect::MoveWindow(key, to) => {
+                let under = underneath(s);
                 s.hide();
                 s.desk.os("move that window", move |os| {
-                    let key = if key.is_empty() { active(os)? } else { key };
+                    let key = if key.is_empty() { target(os, under)? } else { key };
                     os.move_window(&key, to)
                 });
             }
@@ -153,10 +154,51 @@ pub fn paste(s: &mut State, back: u32) {
     });
 }
 
-fn active(os: &dyn bloodshed_platform::Platform) -> bloodshed_platform::Result<String> {
-    os.active_window()?
-        .map(|w| w.key)
-        .ok_or_else(|| bloodshed_platform::Failure::Failed("No window has the focus.".into()))
+/// How long our own window may take to hand the keyboard back.
+const RETURNS_WITHIN: Duration = Duration::from_secs(1);
+
+/// The window we were opened over, asked before [`State::hide`] forgets it.
+fn underneath(s: &State) -> Option<Record> {
+    s.under.clone().or_else(|| s.aim.as_ref()?.1.clone())
+}
+
+/// The window to work on: the one in front once ours is out of the way. What was in front when ours
+/// opened may not be by now, so `under` counts only where the desktop does not tell.
+fn target(os: &dyn bloodshed_platform::Platform, under: Option<Record>) -> bloodshed_platform::Result<String> {
+    let began = Instant::now();
+    let why = loop {
+        match os.active_window() {
+            Ok(Some(front)) if !ours(os, &front) => return Ok(front.key),
+            Err(why) => break why,
+            _ if began.elapsed() > RETURNS_WITHIN => break Failure::Failed("No other window has the keyboard.".into()),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    under.map(|w| w.key).ok_or(why)
+}
+
+/// The list of windows leaves ours out, but others too that want no place in a taskbar.
+fn ours(os: &dyn bloodshed_platform::Platform, front: &Record) -> bool {
+    front.title == "Bloodshed" && !os.windows().is_ok_and(|all| all.iter().any(|w| w.key == front.key))
+}
+
+/// What is free on the display that holds the middle of this window.
+fn work_area(os: &dyn bloodshed_platform::Platform, key: Option<&str>) -> bloodshed_platform::Result<Rect> {
+    let displays = os.displays()?;
+    let middle = key.and_then(|key| os.window_frame(key).ok()).map(|f| (f.x + f.w / 2, f.y + f.h / 2));
+    let holds = |r: &Rect| middle.is_some_and(|(x, y)| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y));
+    let on = displays.iter().find(|d| holds(&d.frame)).or(displays.iter().find(|d| d.primary)).or(displays.first());
+    on.map(|d| d.work_area).ok_or_else(|| Failure::Failed("No display was found.".into()))
+}
+
+/// Moves the window underneath to a place on the display it is on.
+pub fn move_underneath(s: &mut State, place: impl FnOnce(Rect) -> Rect + Send + 'static) {
+    let under = s.under.clone();
+    s.hide();
+    s.desk.os("move that window", move |os| {
+        let key = target(os, under)?;
+        os.move_window(&key, place(work_area(os, Some(&key))?))
+    });
 }
 
 fn system(s: &mut State, verb: &str, tx: &mut Tx) {
@@ -177,10 +219,10 @@ fn system(s: &mut State, verb: &str, tx: &mut Tx) {
             return s.tell(if on { "Keeping the computer awake" } else { "The computer may sleep again" }, "", tx);
         }
         "always-on-top" | "always-on-top-off" => {
-            let on = verb == "always-on-top";
+            let (on, under) = (verb == "always-on-top", underneath(s));
             s.hide();
             return s.desk.os("change which window stays on top", move |os| {
-                let key = active(os)?;
+                let key = target(os, under)?;
                 os.set_always_on_top(&key, on)
             });
         }
@@ -212,31 +254,17 @@ pub fn act(s: &mut State, row: u64, action: u16, flags: u16) {
     if flags & NEEDS_SCREEN == 0 {
         return s.desk.ask(EngineJob::Act { row, action, arg: String::new() });
     }
-    // Once this window is out of the way, the active one is the one to work on.
-    let was = s.visible;
+    let under = s.under.clone();
     s.hide();
     s.desk.deed(move |os| {
-        if was {
-            std::thread::sleep(std::time::Duration::from_millis(60));
-        }
-        let displays = os.displays().ok()?;
-        let middle = active(os).and_then(|key| os.window_frame(&key)).ok().map(|f| (f.x + f.w / 2, f.y + f.h / 2));
-        let holds = |r: &bloodshed_engine::Rect| {
-            middle.is_some_and(|(x, y)| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y))
-        };
-        let area = displays
-            .iter()
-            .find(|d| holds(&d.frame))
-            .or(displays.iter().find(|d| d.primary))
-            .or(displays.first())
-            .map(|d| d.work_area);
-        Some(match area {
-            Some(r) => News::Act {
+        let key = target(os, under).ok();
+        Some(match work_area(os, key.as_deref()) {
+            Ok(r) => News::Act {
                 row,
                 action,
                 arg: serde_json::json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h }).to_string(),
             },
-            None => News::Failed { what: "move that window".into(), why: "No display was found.".into() },
+            Err(why) => News::Failed { what: "move that window".into(), why: why.to_string() },
         })
     });
 }

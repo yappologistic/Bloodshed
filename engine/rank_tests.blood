@@ -180,3 +180,10 @@ priv fn narrows(q: Query, longer: Query) -> bool {
     for i in 0..q.terms.len() { if !std.bytes.starts_with(longer.terms[i].text, q.terms[i].text) { return false } }
     true
 }
+
+test "a title with a curly apostrophe or a long dash is found with the plain ones" {
+    for (q, title) in [("don't look", "Don’t Look Up.mkv"), ("bob's", "Bob’s MacBook"), ("2019-2020", "Budget 2019–2020.xlsx"), ("don’t", "Don't Starve")] {
+        if compile(q).score(title, "") < 740 { std.test.fail_msg("“$q” does not find “$title”") }
+        assert compile(q).score(title, "") >= 740
+    }
+}

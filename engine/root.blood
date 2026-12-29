@@ -368,7 +368,7 @@ priv fn root(lists: bloodshed.state.Lists, files: bloodshed.files.Files, mut d: 
         let row = offered(Offer { key: "url:${url}", title: "Open ${q}", subtitle: "In your browser", glyph: "link", verb: "Open" })
         picks.push(Pick { score: 960, section: TOP_HIT, row })
     }
-    let answers = bloodshed.tools.answers(q, now_ms, offset_min(now_ms))
+    let answers = bloodshed.tools.answers(q, now_ms, offset_for(q, now_ms))
     let k: u64 = 0
     for a in answers {
         let row = bloodshed.wire.Row { key: a.copy.clone(), kind: bloodshed.wire.KIND_ANSWER, title: a.title.clone(), subtitle: a.subtitle.clone(), icon: "glyph:answer"
@@ -393,6 +393,12 @@ pub fn offset_min(now_ms: u64) -> i64 needs { std.sys.Clock } {
     let there = std.time.utc(t)
     let day: i64 = if here.date == there.date { 0 } else if here.date > there.date { 1440 } else { -1440 }
     day + (here.time.hour.to_i64() - there.time.hour.to_i64()) * 60 + here.time.minute.to_i64() - there.time.minute.to_i64()
+}
+
+/// [[offset_min]] at the moment `q` asks about: in winter a day in July is still on summer time.
+pub fn offset_for(q: str, now_ms: u64) -> i64 needs { std.sys.Clock } {
+    let now = offset_min(now_ms)
+    if bloodshed.dates.asked_second(q, now_ms, now) is .Some(at) && at >= 0 { offset_min(at.to_u64() * 1000) } else { now }
 }
 
 /// Sections in the order of their best row, each one's rows best first, the best of all on its own.

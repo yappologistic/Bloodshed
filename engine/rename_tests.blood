@@ -157,3 +157,12 @@ test "any rules plan a rename that can be undone" (seed: u64, mut t: std.Tape) {
     let undone = carried_out(after, back, true) ?? fail bloodshed.settings.Invalid { message: "written over" }
     for f in files { assert undone.lookup(f) == .Some("was $f") }
 }
+
+test "a long name in any script is allowed where the system allows it" {
+    for (letter, windows, most) in [("a", false, 255u64), ("a", true, 255), ("漢", false, 85), ("漢", true, 255), ("😀", false, 63), ("😀", true, 127)] {
+        for (n, fine) in [(most, true), (most + 1, false)] {
+            let p = plan(["q"], Rules { find: "q", replace: std.text.repeat(letter, n), windows })?
+            assert (p[0].problem is .None) == fine
+        }
+    }
+}

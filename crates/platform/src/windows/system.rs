@@ -15,8 +15,8 @@ use ::windows::Win32::System::Power::{
     PowerSetRequest, SYSTEM_POWER_CAPABILITIES, SetSuspendState,
 };
 use ::windows::Win32::System::Shutdown::{
-    EWX_HYBRID_SHUTDOWN, EWX_LOGOFF, EWX_REBOOT, EWX_RESTARTAPPS, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS, ExitWindowsEx,
-    LockWorkStation, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_OTHER,
+    EWX_HYBRID_SHUTDOWN, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EWX_RESTARTAPPS, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS,
+    ExitWindowsEx, LockWorkStation, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_OTHER,
 };
 use ::windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use ::windows::Win32::System::Threading::{
@@ -40,7 +40,8 @@ pub fn run(what: System) -> Result<()> {
         }
         System::Sleep => sleep(),
         System::Restart => leave(EWX_REBOOT | EWX_RESTARTAPPS, "Windows did not restart"),
-        System::ShutDown => leave(EWX_SHUTDOWN | EWX_HYBRID_SHUTDOWN, "Windows did not shut down"),
+        // EWX_SHUTDOWN alone stops where it is safe to switch off by hand.
+        System::ShutDown => leave(EWX_SHUTDOWN | EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, "Windows did not shut down"),
         System::LogOut => leave(EWX_LOGOFF, "Windows did not log out"),
         System::EmptyTrash => empty_bin(),
         System::VolumeUp => volume(|now| (now + STEP).min(1.0)),

@@ -41,7 +41,8 @@ impl ResizePage {
 }
 
 fn page(s: &mut State) -> Option<&mut ResizePage> {
-    if let Page::Resize(p) = s.page_mut() { Some(p) } else { None }
+    // Also with another page over it, or what comes in meanwhile is lost.
+    s.stack.iter_mut().rev().find_map(|p| if let Page::Resize(p) = p { Some(&mut **p) } else { None })
 }
 
 pub fn add(s: &mut State, paths: Vec<PathBuf>) {

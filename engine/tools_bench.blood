@@ -37,7 +37,8 @@ pub fn bench_clip_rows(mut b: std.perf.Bencher) -> u64 {
     let clips: Vec<bloodshed.clip.Clip> = []
     for i in 0..1000u64 { clips.push(bloodshed.clip.Clip { key: "k$i", kind: "text", text: "line $i ${if i % 2 == 0 { "invoice" } else { "report" }} ${"some words that were copied ".repeat(20)}", stamp: NOW_MS - i * 60000 }) }
     let sum: u64 = 0
-    while b.step() { sum = sum.wrapping_add(bloodshed.clip.rows(clips, "invoice", NOW_MS).len()) }
+    let texts = bloodshed.clip.folded(clips, [], [])
+    while b.step() { sum = sum.wrapping_add(bloodshed.clip.rows(clips, texts, "invoice", NOW_MS).len()) }
     sum
 }
 
@@ -46,6 +47,7 @@ pub fn bench_clip_rows_full(mut b: std.perf.Bencher) -> u64 {
     let clips: Vec<bloodshed.clip.Clip> = []
     for i in 0..64u64 { clips.push(bloodshed.clip.Clip { key: "k$i", kind: "text", text: "some words that were copied ".repeat(4600), stamp: NOW_MS }) }
     let sum: u64 = 0
-    while b.step() { sum = sum.wrapping_add(bloodshed.clip.rows(clips, "copper", NOW_MS).len()) }
+    let texts = bloodshed.clip.folded(clips, [], [])
+    while b.step() { sum = sum.wrapping_add(bloodshed.clip.rows(clips, texts, "copper", NOW_MS).len()) }
     sum
 }

@@ -21,6 +21,7 @@ test "case and accents fold away" {
     assert show("Tiếng Việt") == "tieng viet"
     assert show("cafe\u{301}") == "cafe"
     assert show("Ёлка Й") == "елка и"
+    assert show("שָׁלוֹם") == "שלום"
     assert show("ΑΘΉΝΑ") == "αθηνα"
 }
 
@@ -28,6 +29,14 @@ test "wide letters and both kana meet" {
     assert show("ＦｉｒｅＦｏｘ") == "firefox"
     assert show("ターミナル") == show("たーみなる")
     assert show("ガ") == show("カ")
+}
+
+test "typographic marks meet the ones on the keyboard" {
+    assert show("Don’t Look Up") == "don't look up" && show("‘a’ “b”") == "'a' \"b\""
+    assert show("2019–2020 — x‑ray −1") == "2019-2020 - x-ray -1"
+    // Screenshots on a Mac are named with a narrow space before PM.
+    assert show("3.04\u{202f}PM") == "3.04 pm"
+    assert starts_of("Don’t") == starts_of("Don't") && starts_of("a–b") == [0, 2]
 }
 
 test "a half-typed Hangul syllable is a prefix of the finished one" {

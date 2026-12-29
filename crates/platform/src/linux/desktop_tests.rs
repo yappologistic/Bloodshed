@@ -190,6 +190,28 @@ fn exec_is_split_without_a_shell() {
     assert_eq!(split(r#"app "unclosed"#), None);
 }
 
+/// Not in the specification, but every desktop starts entries written like a shell line.
+#[test]
+fn single_quotes_hold_an_argument_together() {
+    let split = |exec: &str| arguments(&unescape(exec), None, "My App", Path::new("/a/b.desktop"));
+    assert_eq!(split("sh -c 'cd /opt/app && exec ./run'").unwrap(), ["sh", "-c", "cd /opt/app && exec ./run"]);
+    assert_eq!(split(r#"app 'say "hi"' "it's" x'y z'"#).unwrap(), ["app", r#"say "hi""#, "it's", "xy z"]);
+    assert_eq!(split(r"env WINEPREFIX='/home/a/.wine' wine 'C:\\a b'").unwrap()[3], r"C:\a b");
+    assert_eq!(split("app ''").unwrap(), ["app", ""]);
+    assert_eq!(split("app 'unclosed"), None);
+}
+
+/// An editor that is given the code itself opens a new file called `%F`.
+#[test]
+fn codes_in_quotes_never_reach_the_app() {
+    let ok = |exec: &str| arguments(&unescape(exec), None, "My App", Path::new("/a/b.desktop")).unwrap();
+    assert_eq!(ok(r#""/opt/ide/bin/ide" "%F""#), ["/opt/ide/bin/ide"]);
+    assert_eq!(ok("app '%u' --title='%c'"), ["app", "--title=My App"]);
+    assert_eq!(ok(r#"sh -c "exec app %U""#), ["sh", "-c", "exec app "]);
+    assert_eq!(ok(r#"app "100%%" "" %f"#), ["app", "100%", ""]);
+    assert_eq!(ok("sh -c 'date +%H'"), ["sh", "-c", "date +%H"]);
+}
+
 #[test]
 fn apps_without_a_command_start_over_dbus() {
     let text = "[Desktop Entry]\nType=Application\nName=Clocks\nDBusActivatable=true\nActions=new;\n[Desktop Action new]\nName=New Alarm\n";

@@ -246,3 +246,28 @@ test "line and JSON tools settle in one step and lose nothing" (seed: u64, mut t
         assert go("json.minify", go("json.format", json)) == json
     }
 }
+
+test "an accent written as its own character does not start a word" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("case.title", "cafe\u{301}te\u{301}ria du nord", "Cafe\u{301}te\u{301}ria Du Nord"), ("case.sentence", "e\u{301}COLE. e\u{301}te\u{301}", "E\u{301}cole. E\u{301}te\u{301}"),
+        ])
+    }
+}
+
+test "pieces of Base64 set side by side are refused, not misread" {
+    provide { std.sys.Random.Live } {
+        for joined in ["aGk=aGk=", "YQ==\nYg==", "YQ=YQ"] {
+            let got = go("base64.decode", joined)
+            if !got.starts_with("refused") { std.test.fail_msg("$joined -> $got") }
+            assert got.starts_with("refused")
+        }
+        assert go("base64.decode", "YQ==\n") == "a" && go("base64.decode", "YWJj\nZGVm") == "abcdef"
+    }
+}
+
+test "a timestamp in milliseconds keeps them" {
+    provide { std.sys.Random.Live } {
+        assert go("timestamp", "1735689600123").starts_with("Seconds       1735689600\nMilliseconds  1735689600123\n")
+    }
+}

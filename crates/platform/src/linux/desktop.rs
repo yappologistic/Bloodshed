@@ -98,53 +98,44 @@ fn arguments(exec: &str, icon: Option<&str>, name: &str, file: &Path) -> Option<
         if chars.peek().is_none() {
             return Some(out);
         }
-        // `only_codes`: nothing but field codes that stood for nothing, so no argument at all.
-        let (mut arg, mut only_codes, mut quoted) = (String::new(), true, false);
-        while let Some(c) = chars.next_if(|c| quoted || !c.is_ascii_whitespace()) {
+        // An argument of nothing but codes that stood for nothing is none at all; `""` is an empty one.
+        let (mut arg, mut text, mut codes, mut quote) = (String::new(), false, false, None);
+        while let Some(c) = chars.next_if(|c| quote.is_some() || !c.is_ascii_whitespace()) {
             match c {
-                '"' => {
-                    quoted = !quoted;
-                    only_codes = false;
-                }
-                '\\' => {
+                '"' | '\'' if quote.is_none() => quote = Some(c),
+                _ if quote == Some(c) => quote = None,
+                '\\' if quote != Some('\'') => {
                     arg.push(chars.next()?);
-                    only_codes = false;
+                    text = true;
                 }
-                '%' if !quoted => match chars.next()? {
-                    '%' => {
-                        arg.push('%');
-                        only_codes = false;
-                    }
-                    'c' => {
-                        arg.push_str(name);
-                        only_codes = false;
-                    }
-                    'k' => {
-                        arg.push_str(&file.to_string_lossy());
-                        only_codes = false;
-                    }
-                    'i' => {
-                        if let Some(icon) = icon {
-                            out.extend(["--icon".into(), icon.into()]);
+                // In quotes only the codes in use count: a shell line may hold `date +%H`.
+                '%' if quote.is_none() || chars.peek().is_some_and(|c| "%ckifFuU".contains(*c)) => {
+                    codes = true;
+                    match chars.next()? {
+                        '%' => arg.push('%'),
+                        'c' => arg.push_str(name),
+                        'k' => arg.push_str(&file.to_string_lossy()),
+                        'i' => {
+                            if let Some(icon) = icon.filter(|_| quote.is_none()) {
+                                out.extend(["--icon".into(), icon.into()]);
+                            }
+                            continue;
                         }
+                        // Files and URLs, which a plain launch has none of, and the retired codes.
+                        _ => continue,
                     }
-                    // Files and URLs, which a plain launch has none of, and the retired codes.
-                    _ => {}
-                },
-                '%' if chars.peek() == Some(&'%') => {
-                    chars.next();
-                    arg.push('%');
+                    text = true;
                 }
                 _ => {
                     arg.push(c);
-                    only_codes = false;
+                    text = true;
                 }
             }
         }
-        if quoted {
+        if quote.is_some() {
             return None;
         }
-        if !only_codes {
+        if text || !codes {
             out.push(arg);
         }
     }

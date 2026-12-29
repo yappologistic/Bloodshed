@@ -34,12 +34,18 @@ pub fn change(env: &Env, what: System) -> Result<()> {
         // `pactl` happily goes past full volume; stop there like the others.
         if program == "pactl" && what == System::VolumeUp && pactl_level(env).is_some_and(|now| now + STEP > 100) {
             if run(&path, &["set-sink-volume", "@DEFAULT_SINK@", "100%"]).is_ok() {
+                unmute(program, &path);
                 return Ok(());
             }
             continue;
         }
         match run(&path, &args) {
-            Ok(_) => return Ok(()),
+            Ok(_) => {
+                if what == System::VolumeUp {
+                    unmute(program, &path);
+                }
+                return Ok(());
+            }
             Err(e) => said = said.or(Some(e)),
         }
     }
@@ -49,6 +55,17 @@ pub fn change(env: &Env, what: System) -> Result<()> {
             "Changing the volume needs PipeWire's wpctl, PulseAudio's pactl or ALSA's amixer.".into(),
         ),
     })
+}
+
+/// Turning it up while muted means the user wants to hear something.
+fn unmute(program: &str, path: &std::path::Path) {
+    let words: &[&str] = match program {
+        "wpctl" => &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
+        "pactl" => &["set-sink-mute", "@DEFAULT_SINK@", "0"],
+        _ => &["-q", "set", "Master", "unmute"],
+    };
+    // Some outputs cannot be muted at all, and the volume has changed.
+    _ = run(path, words);
 }
 
 fn run<S: AsRef<std::ffi::OsStr>>(program: &std::path::Path, args: &[S]) -> std::result::Result<String, String> {
@@ -90,7 +107,7 @@ mod tests {
         change(&e, System::VolumeUp).unwrap();
         assert_eq!(
             log(&dir),
-            "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+\npactl get-sink-volume @DEFAULT_SINK@\npactl set-sink-volume @DEFAULT_SINK@ +5%\n"
+            "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+\npactl get-sink-volume @DEFAULT_SINK@\npactl set-sink-volume @DEFAULT_SINK@ +5%\npactl set-sink-mute @DEFAULT_SINK@ 0\n"
         );
     }
 
@@ -98,7 +115,7 @@ mod tests {
     fn volume_stops_at_full() {
         let (dir, e) = env(&[("pactl", "echo 'Volume: 98% / 97%'")]);
         change(&e, System::VolumeUp).unwrap();
-        assert!(log(&dir).ends_with("pactl set-sink-volume @DEFAULT_SINK@ 100%\n"));
+        assert!(log(&dir).contains("pactl set-sink-volume @DEFAULT_SINK@ 100%\n"));
     }
 
     #[test]

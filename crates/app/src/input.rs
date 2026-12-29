@@ -99,7 +99,7 @@ fn escape(s: &mut State, tx: &mut Tx) {
     if let Some(list) = s.list_mut()
         && !list.query.text.is_empty()
     {
-        list.query = crate::state::field("");
+        crate::state::refill(&mut list.query, "");
         s.requery();
         return;
     }

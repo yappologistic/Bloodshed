@@ -55,6 +55,12 @@ priv struct Run {
     input: str = ""
 }
 
+/// What a `text.run` wants the timestamp of, if that is what it is.
+pub fn timestamp_asked(json: str) -> Option<str> {
+    let r = (try std.json.decode<Run>(json)).ok()?
+    if r.id == "timestamp" { .Some(r.input.trim()) } else { .None }
+}
+
 @derive(std.Json)
 priv struct Ran {
     output: str

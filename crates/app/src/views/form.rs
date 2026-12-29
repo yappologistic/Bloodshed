@@ -3,7 +3,7 @@
 use crate::api::{self, Quicklink, Snippet};
 use crate::desk::Slot;
 use crate::look::{self, ink};
-use crate::state::{Page, State, field};
+use crate::state::{Page, State, field, refill};
 use crate::ui;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ pub struct FormPage {
     pub trouble: Option<String>,
     changed: bool,
     warned: bool,
+    /// On its way to disk. Sent twice, a new one would be two.
+    saving: bool,
 }
 
 impl FormPage {
@@ -37,6 +39,7 @@ impl FormPage {
             trouble: None,
             changed: false,
             warned: false,
+            saving: false,
         }
     }
     pub fn snippet(s: &mut State, arg: &str) -> Self {
@@ -45,9 +48,9 @@ impl FormPage {
     pub fn quicklink(s: &mut State, arg: &str) -> Self {
         Self::open(s, Kind::Quicklink, api::name::QUICKLINK_GET, arg)
     }
-    fn open(s: &mut State, kind: Kind, name: &'static str, id: &str) -> Self {
-        if !id.is_empty() {
-            s.call(Slot::Form, name, json!({ "id": id }));
+    fn open(s: &mut State, kind: Kind, name: &'static str, key: &str) -> Self {
+        if !key.is_empty() {
+            s.call(Slot::Form, name, json!({ "key": key }));
         }
         Self::new(kind)
     }
@@ -73,7 +76,7 @@ impl FormPage {
 }
 
 fn page(s: &mut State) -> Option<&mut FormPage> {
-    if let Page::Form(p) = s.page_mut() { Some(p) } else { None }
+    s.stack.iter_mut().rev().find_map(|p| if let Page::Form(p) = p { Some(&mut **p) } else { None })
 }
 fn touched(s: &mut State, _: &mut Tx) {
     if let Some(p) = page(s) {
@@ -82,7 +85,7 @@ fn touched(s: &mut State, _: &mut Tx) {
 }
 
 pub fn save(s: &mut State, tx: &mut Tx) {
-    let Some(p) = page(s) else { return };
+    let Some(p) = page(s).filter(|p| !p.saving) else { return };
     let (name, keyword, body) = (p.name.text.trim().to_owned(), p.keyword.text.trim().to_owned(), p.body.text.clone());
     let missing = if name.is_empty() {
         Some(("Give it a name first.", "form-0"))
@@ -102,6 +105,7 @@ pub fn save(s: &mut State, tx: &mut Tx) {
         tx.focus(at, true);
         return;
     }
+    p.saving = true;
     let key = p.key.clone();
     let (call, value) = match p.kind {
         Kind::Snippet => (api::name::SNIPPET_SAVE, serde_json::to_value(Snippet { key, name, keyword, text: body })),
@@ -116,15 +120,20 @@ pub fn save(s: &mut State, tx: &mut Tx) {
 pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut Tx) {
     let Some(p) = page(s) else { return };
     match (slot, value) {
-        (_, Err(why)) => p.trouble = Some(why),
+        (_, Err(why)) => (p.trouble, p.saving) = (Some(why), false),
         (Slot::Form, Ok(v)) => {
-            let text = |name: &str| field(v.get(name).and_then(Value::as_str).unwrap_or_default());
+            let text = |name: &str| v.get(name).and_then(Value::as_str).unwrap_or_default();
             p.key = v.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
-            (p.name, p.keyword) = (text("name"), text("keyword"));
-            p.body = text(if p.kind == Kind::Snippet { "text" } else { "url" });
+            refill(&mut p.name, text("name"));
+            refill(&mut p.keyword, text("keyword"));
+            refill(&mut p.body, text(if p.kind == Kind::Snippet { "text" } else { "url" }));
         }
         _ => {
-            s.back(tx);
+            if matches!(s.page(), Page::Form(_)) {
+                s.back(tx);
+            } else {
+                s.stack.retain(|p| !matches!(p, Page::Form(_)));
+            }
             s.tell("Saved", "", tx);
         }
     }

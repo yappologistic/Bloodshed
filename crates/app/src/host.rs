@@ -121,7 +121,7 @@ fn rest() {
     });
 }
 
-fn aside(name: &str, run: impl FnOnce() + Send + 'static) {
+pub fn aside(name: &str, run: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().name(name.into()).stack_size(128 << 10).spawn(run).ok();
 }
 
@@ -289,7 +289,7 @@ pub fn toggle(s: &mut State, tx: &mut rune::Tx) {
 
 /// Says something outside of the window, in the way of the system. Linux drops what is posted
 /// before its notification service was found, and asking for permission waits for that.
-pub fn notify(id: &'static str, title: &str, body: &str, sound: bool) {
+pub fn notify(id: &str, title: &str, body: &str, sound: bool) {
     let n = rune_notify::Notification::new(id, title).body(body).sound(sound);
     if !cfg!(test) {
         std::thread::spawn(move || rune_notify::permission(move |_| _ = rune_notify::post(&n)));
@@ -303,13 +303,32 @@ fn at_login() -> rune::login_item::LoginItemOptions {
 
 fn login(on: bool, me: AppHandle<State>) {
     std::thread::spawn(move || {
-        if let Err(e) = rune::login_item::set_enabled_with(on, &at_login()) {
+        let done = rune::login_item::set_enabled_with(on, &at_login()).map_err(|e| e.to_string());
+        #[cfg(target_os = "linux")]
+        let done = done.and_then(|_| {
+            let config = bloodshed_platform::current().paths().config;
+            let entry = config.with_file_name("autostart").join(format!("{}.desktop", crate::ID));
+            name_the_new_file(&entry).map_err(|e| e.to_string())
+        });
+        if let Err(e) = done {
             me.update(move |s, tx| {
                 s.settings.launch_at_login = !on;
-                s.complain("Could not change what starts at login", e.to_string(), tx);
+                s.complain("Could not change what starts at login", e, tx);
             });
         }
     });
+}
+
+/// Once an update has replaced the file of the running copy, the system calls the old one deleted,
+/// and that word ends up in what starts at login. The new file has the name without it.
+#[cfg(target_os = "linux")]
+fn name_the_new_file(entry: &std::path::Path) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(entry) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        text => text?,
+    };
+    let right = text.replace(" (deleted)\" --background", "\" --background");
+    if right == text { Ok(()) } else { std::fs::write(entry, right) }
 }
 
 #[cfg(test)]
@@ -325,6 +344,23 @@ mod tests {
         assert_eq!(errand("alt+space", Some(&has(Some("ctrl+space"))), None), Some(true), "it follows");
         assert_eq!(errand("alt+space", Some(&has(None)), Some(true)), Some(true), "the button");
         assert_eq!(errand("alt+space", Some(&has(Some("ctrl+space"))), Some(false)), Some(false), "taken out");
+    }
+
+    /// The words Rune writes for a copy whose file an update has replaced.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_start_at_login_names_the_file_of_the_update() {
+        let entry = tempfile::NamedTempFile::new().unwrap();
+        let text = |exec: &str| format!("[Desktop Entry]\nName=Bloodshed\nExec={exec} --background\nX-Rune-AppId=x\n");
+        for (written, right) in [
+            (r#""/home/a b/.local/bin/bloodshed (deleted)""#, r#""/home/a b/.local/bin/bloodshed""#),
+            ("/usr/bin/bloodshed", "/usr/bin/bloodshed"),
+        ] {
+            std::fs::write(&entry, text(written)).unwrap();
+            super::name_the_new_file(entry.path()).unwrap();
+            assert_eq!(std::fs::read_to_string(&entry).unwrap(), text(right));
+        }
+        super::name_the_new_file(std::path::Path::new("/no/such/entry")).unwrap();
     }
 
     #[test]

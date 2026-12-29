@@ -144,7 +144,7 @@ priv fn world(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
     let copy = clock_text(shown, clock.twelve)
     let shift = std.i64.div_floor(shown, DAY) - today
     .Some(bloodshed.tools.Answer {
-        title: "$copy${if shift == 1 { " the next day" } else if shift == -1 { " the day before" } else { "" }}",
+        title: "$copy${match shift { 0 => "", 1 => " the next day", -1 => " the day before", _ => if shift > 0 { " two days later" } else { " two days before" } }}",
         subtitle: "${clock_text(utc + source.offset_secs.to_i64(), clock.twelve)} ${described(source, from)} is $copy ${described(target, to)}",
         copy,
     })

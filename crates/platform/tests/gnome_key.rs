@@ -77,6 +77,15 @@ fn our_key_joins_the_others_and_leaves_them_alone() {
     gnome_key::set("ctrl+space").unwrap();
     assert_eq!((gnome_key::current(), list()), (Ok(Some("ctrl+space".into())), both));
 
+    // An update puts another file in the place of the running one. The key stays ours, and in order.
+    let next = home.path().join("next");
+    std::fs::copy(&me, &next).unwrap();
+    std::fs::remove_file(&me).unwrap();
+    std::fs::copy(&next, &me).unwrap();
+    assert_eq!(gnome_key::current(), Ok(Some("ctrl+space".into())), "after an update");
+    gnome_key::set("ctrl+space").unwrap();
+    assert_eq!(gsettings(&["get", &ours, "command"]), command);
+
     for _ in 0..2 {
         gnome_key::unset().unwrap();
         assert_eq!((gnome_key::current(), list()), (Ok(None), before.clone()));

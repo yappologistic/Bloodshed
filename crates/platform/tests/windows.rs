@@ -494,6 +494,19 @@ fn missing_things_are_reported() {
     assert!(os.launch_app(r"shell:AppsFolder\No.Such_0000000000000!App").is_err());
 }
 
+/// Scripts and portable apps look for their files beside themselves.
+#[test]
+fn a_script_starts_in_its_own_folder() {
+    let folder = std::env::temp_dir().join(format!("bloodshed ä {}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = folder.join("run.cmd");
+    std::fs::write(&script, "@echo done> here.txt\r\n").unwrap();
+    current().open_path(script.to_str().unwrap()).unwrap();
+    until("the script writes beside itself", || folder.join("here.txt").is_file());
+    // The script may hold its folder for a moment longer.
+    until("the folder is free", || std::fs::remove_dir_all(&folder).is_ok());
+}
+
 #[test]
 fn folders_exist_and_do_not_repeat() {
     let os = current();

@@ -36,6 +36,10 @@ thread_local! {
     pub static TWIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The window in front, or why the desktop does not tell.
     pub static FRONT: std::cell::RefCell<Done<Option<Record>>> = std::cell::RefCell::new(Ok(Some(front())));
+    /// How many more times our own window is still the one in front.
+    pub static LINGERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// The window in front is on a second display, right of the first.
+    pub static BESIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub static OPEN: std::cell::RefCell<Vec<Record>> = const { std::cell::RefCell::new(vec![]) };
     /// Why the desktop does not tell where the pointer is.
     pub static LOST: std::cell::RefCell<Option<Failure>> = const { std::cell::RefCell::new(None) };
@@ -56,6 +60,8 @@ pub fn desk() -> Desk {
 pub fn with(diary: Diary) -> Desk {
     BARE.set(false);
     FRONT.set(Ok(Some(front())));
+    LINGERS.set(0);
+    BESIDE.set(false);
     OPEN.take();
     LOST.take();
     Desk::inline(Box::new(Demo { diary: diary.clone(), notes: 3 }), Arc::new(Machine(diary)))
@@ -93,10 +99,14 @@ impl Platform for Machine {
         Ok(OPEN.with_borrow(Clone::clone))
     }
     fn active_window(&self) -> Done<Option<Record>> {
+        if LINGERS.get() > 0 {
+            LINGERS.set(LINGERS.get() - 1);
+            return Ok(Some(Record { key: "ours".into(), title: "Bloodshed".into(), ..Record::default() }));
+        }
         FRONT.with_borrow(Clone::clone)
     }
     fn window_frame(&self, _: &str) -> Done<Rect> {
-        Ok(Rect { x: 0, y: 0, w: 800, h: 600 })
+        Ok(Rect { x: if BESIDE.get() { 2000 } else { 0 }, y: 0, w: 800, h: 600 })
     }
     fn focus_window(&self, key: &str) -> Done<()> {
         self.0.note(format!("focus {key}"));
@@ -111,7 +121,12 @@ impl Platform for Machine {
         Ok(())
     }
     fn displays(&self) -> Done<Vec<Display>> {
-        Ok(displays())
+        let mut all = displays();
+        if BESIDE.get() {
+            let frame = Rect { x: 1920, y: 100, w: 1000, h: 800 };
+            all.push(Display { id: "2".into(), frame, work_area: frame, primary: false, ..all[0].clone() });
+        }
+        Ok(all)
     }
     fn processes(&self) -> Done<Vec<Record>> {
         Ok(vec![])
@@ -434,6 +449,11 @@ impl Engine for Demo {
                 )]
             }
             (_, 3, _) => vec![Effect::CopyText("copied".into())],
+            (_, 8, "") => vec![Effect::System("read-clipboard".into())],
+            (_, 8, live) => vec![Effect::PasteText {
+                text: format!("<{}>", live.rsplit('\u{1f}').next().unwrap_or_default()),
+                back: 0,
+            }],
             (_, 9, _) => vec![Effect::PasteText { text: "pasted".into(), back: 2 }],
             _ => vec![Effect::Hide],
         })

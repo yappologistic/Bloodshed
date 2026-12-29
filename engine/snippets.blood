@@ -76,21 +76,28 @@ priv struct Slot {
 
 /// The placeholder that opens at `at`.
 priv fn slot_at(s: str, at: u64) -> Option<Slot> {
-    if s.byte(at) != '{' || at > 0 && s.byte(at - 1) == '{' { return .None }
+    if s.byte(at) != '{' { return .None }
     let end = std.text.skip_bytes(s, at + 1, { b => b != '}' && b != '{' && b != '\n' })
-    if end >= s.len() || s.byte(end) != '}' || end + 1 < s.len() && s.byte(end + 1) == '}' { return .None }
+    if end >= s.len() || s.byte(end) != '}' { return .None }
+    // A brace on one side only belongs to the text around it, as in `{"day":{date}}`.
+    if at > 0 && s.byte(at - 1) == '{' && end + 1 < s.len() && s.byte(end + 1) == '}' { return .None }
     let inside = std.text.splitn(bloodshed.tools.part(s, at + 1, end), ":", 2)
     let name = std.text.ascii_lower_str(inside[0].trim())
     if !bloodshed.dates.one_of(name, "date|time|datetime|day|clipboard|uuid|argument|query|cursor") { return .None }
     .Some(Slot { name, detail: if inside.len() == 2 { inside[1].trim() } else { "" }, end: end + 1 })
 }
 
-/// Whether the text asks for something typed after its keyword.
-priv fn wants_argument(s: str) -> bool {
+/// Whether the text has a placeholder with one of these names.
+priv fn wants(s: str, names: str) -> bool {
     let at = std.text.find(s, "{") ?? return false
-    for i in at..s.len() { if slot_at(s, i) is .Some(slot) && (slot.name == "argument" || slot.name == "query") { return true } }
+    for i in at..s.len() { if slot_at(s, i) is .Some(slot) && bloodshed.dates.one_of(slot.name, names) { return true } }
     false
 }
+
+/// Whether the text asks for something typed after its keyword.
+priv fn wants_argument(s: str) -> bool { wants(s, "argument|query") }
+
+pub fn wants_clipboard(s: str) -> bool { wants(s, "clipboard") }
 
 /// `day` moved by `+3d`, `-1w`, `+2m` or `+1y`. Anything else leaves it where it is.
 priv fn moved_day(day: i64, detail: str) -> i64 {

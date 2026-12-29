@@ -10,7 +10,7 @@ priv fn first(q: str) -> str {
 test "answers come from every tool" {
     for (q, title) in [
         ("2+2", "4"), ("1000*1000", "1,000,000"), ("=5", "5"), ("5!", "120"), ("5+5=", "10"), ("sqrt 16", "4"), ("max(3)", "3"), ("sqrt(2)^2", "2"), ("10% of 250", "25"), ("1/0", "Cannot divide by zero"), ("5 km in m", "5,000 m"),
-        ("255 in hex", "0xFF"), ("10 to binary", "0b1010"), ("8 in octal", "0o10"), ("0xff to decimal", "255"), ("0xff", "255"), ("0x10 + 1", "17"), ("$$10 * 3", "$$30.00"), ("3 - 5", "-2"), ("=2 +", "The expression ends early"),
+        ("255 in hex", "0xFF"), ("10 to binary", "0b1010"), ("8 in octal", "0o10"), ("0xff to decimal", "255"), ("0xff", "255"), ("0x10 + 1", "17"), ("$$10 * 3", "$$30.00"), ("3 - 5", "-2"), ("100 - 0", "100"), ("100 - 20 - 30", "50"), ("10/5 - 0.5", "1.5"), ("=0199 - 1", "198"), ("11st", "69.8532 kg"), ("=2 +", "The expression ends early"),
     ] {
         if first(q) != title { std.test.fail_msg("$q gives “${first(q)}”, not “$title”") }
         assert first(q) == title
@@ -26,6 +26,7 @@ test "ordinary words and names have no answer" {
         "", " ", "a", "may", "in", "7zip", "march", "sun", "now that", "today show", "firefox", "visual studio code", "mail", "e", "pi", "log", "sin", "min", "max", "ln", "word 2019", "file (1)", "notes (copy)", "photo-2024-05-06.jpg", "555-123-4567", "192.168.0.1",
         "v1.2.3", "1password", "3d viewer", "2024", "12", "c++", "c#", "obs studio", "gimp 2.10", "in 5", "to do", "a - b", "x/y", "readme.md", "http://a.b/c?d=1", "sum of all", "time machine", "date night", "half life 2", "left 4 dead", "me@example.com",
         "ping 1.1.1.1", "kill 1234", "cm", "ft", "#1", "#general", "teams", "black", "red dead redemption 2", "orange", "day one", "mon", "set", "mod", "am", "pm", "10 pm meeting", "chapter 11", "50 cent", "ip", "port 8080", "()", "(", "=", "= ", "3d", "7z", "sum 41", "max 2", "a=", "2=", "5m", "5'", "1.", "-1", "2x", "日本語 1", "é2",
+        "", " ", "    ", "=", " = ", "-", "/", "km", " km ", "0800-123456", "555-0199", "0171 - 1234567", "01/02", "05/2026", "1st", "21st", "101st",
     ] {
         if first(q) != "" { std.test.fail_msg("“$q” should have no answer, and gives “${first(q)}”") }
         assert first(q) == ""
@@ -369,4 +370,8 @@ test "what an import leaves alone because it is older is named" {
         assert s.notes.len() == 2 && s.notes[0].body == "Milk\nand eggs, today" && s.snippets[0].body == "new"
         assert got.contains("\"snippets\":0") && got.contains("\"notes\":1") && got.contains("Milk: The one here is newer") && got.contains("Sign-off: The one here is newer")
     }
+}
+
+test "no text at all is no telephone number, and stops nothing" {
+    for s in ["", " ", "0", "00", "-", "007"] { assert is_reference(s) == (s.len() > 1 && s.starts_with("00")) }
 }

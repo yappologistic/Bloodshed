@@ -126,7 +126,7 @@ priv fn is_glyph(c: u32) -> bool {
 
 /// Accents, Arabic and Hebrew points, the kana voicing marks: people leave them out when they type.
 priv fn is_dropped(c: u32) -> bool {
-    (c >= 0x300 && c < 0x370) || (c >= 0x591 && c < 0x5BE) || (c >= 0x64B && c < 0x660) || c == 0x670
+    (c >= 0x300 && c < 0x370) || (c >= 0x591 && c < 0x5C8 && c != 0x5BE && c != 0x5C0 && c != 0x5C3 && c != 0x5C6) || (c >= 0x64B && c < 0x660) || c == 0x670
         || (c >= 0x1AB0 && c < 0x1B00) || (c >= 0x1DC0 && c < 0x1E00) || (c >= 0x20D0 && c < 0x2100)
         || c == 0x3099 || c == 0x309A || (c >= 0xFE00 && c < 0xFE10) || (c >= 0xFE20 && c < 0xFE30)
         || c == 0x200D || c == 0xAD
@@ -164,8 +164,17 @@ priv fn push_folded(c: u32, mut out: Vec<u8>) {
         push_folded(c - 0xFEE0, mut out)
         return
     }
-    if c == 0xA0 || c == 0x3000 || (c >= 0x2000 && c < 0x200B) {
+    if c == 0xA0 || c == 0x3000 || (c >= 0x2000 && c < 0x200B) || c == 0x202F {
         out.push(' ')
+        return
+    }
+    // What word processors and phones make of the marks on the keyboard.
+    if c >= 0x2010 && c < 0x2016 || c == 0x2212 {
+        out.push('-')
+        return
+    }
+    if c == 0x2018 || c == 0x2019 || c == 0x201C || c == 0x201D {
+        out.push(if c < 0x201A { '\'' } else { '"' })
         return
     }
     let low: u32 = std.text.fold_char(std.text.Char(c))
