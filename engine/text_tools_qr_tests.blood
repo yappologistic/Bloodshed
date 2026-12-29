@@ -1,0 +1,122 @@
+namespace bloodshed.qr
+
+priv fn sample(n: u64, kind: u8) -> str {
+    let out: str = ""
+    for i in 0..n {
+        let b: u8 = if kind == 'b' { 97 + ((i * 7 + i / 26) % 26).to_u8() } else if kind == 'n' { 48 + ((i * 7 + i / 10) % 10).to_u8() } else { ALPHANUMERIC.byte(10 + (i * 11 + i / 35) % 35) }
+        std.text.push_byte(mut out, b & 127)
+    }
+    out
+}
+
+/// The first 16 digits of the SHA-256 of the rows joined by line breaks.
+priv fn digest(c: Code) -> str { bloodshed.tools.part(std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(c.rows(), "\n")))), 0, 16) }
+
+/// Bytes made with python-qrcode 8.3.1, the rest with segno 1.6.6, both independent encoders: every version from 1 to 40, all three modes, and
+/// the drop from level M to L past 2,331 bytes. The second column is the kind, as a character code.
+/// The mask is forced, because which one scans best is a judgement encoders may differ on.
+test "matches an independent encoder module for module" {
+    let bad: Vec<str> = []
+    for (n, kind, version, want) in [
+        (1u64, 98u8, 1u64, "ad65f877bf9411d1"),
+        (14, 98, 1, "e75cdf96ac589d7f"),
+        (15, 98, 2, "9c3e9c9e2615934c"),
+        (26, 98, 2, "14f2455624ea8912"),
+        (27, 98, 3, "592162410bfe126f"),
+        (42, 98, 3, "2fa7ed9c5351eabd"),
+        (62, 98, 4, "41a2c004e99d0680"),
+        (84, 98, 5, "ea750dbbc5a1a6e1"),
+        (106, 98, 6, "56990227e05bc8b2"),
+        (122, 98, 7, "0e74485ced92868a"),
+        (152, 98, 8, "d7ff55b538432a77"),
+        (180, 98, 9, "7031e2046566b179"),
+        (213, 98, 10, "a738b03f470b9030"),
+        (251, 98, 11, "4ef35bc29131b63c"),
+        (287, 98, 12, "164c750d88f90e75"),
+        (331, 98, 13, "835bedef0782e581"),
+        (362, 98, 14, "d8c63a754309bab4"),
+        (412, 98, 15, "32bc15aeaf63c006"),
+        (450, 98, 16, "5815098a2d4b2cd8"),
+        (504, 98, 17, "7fc45d78a52d7d28"),
+        (560, 98, 18, "4934f528104e996e"),
+        (624, 98, 19, "e9ab1922882a2afc"),
+        (666, 98, 20, "5d0a98bdc3852e76"),
+        (711, 98, 21, "c2b380cc5a92e715"),
+        (779, 98, 22, "b39be7c2b497e654"),
+        (857, 98, 23, "a85f2c236c81a721"),
+        (911, 98, 24, "57df88ad7776a9a5"),
+        (997, 98, 25, "e541bcc6f9997075"),
+        (1059, 98, 26, "06944d1960f87dfa"),
+        (1125, 98, 27, "658e06ebae07853d"),
+        (1190, 98, 28, "9b44c23b28285aa0"),
+        (1264, 98, 29, "bf94d9150dcf798d"),
+        (1370, 98, 30, "d8bbcca1a5f9fd9d"),
+        (1452, 98, 31, "a95943f93fa6128a"),
+        (1538, 98, 32, "5ae4d71d6573ac70"),
+        (1628, 98, 33, "27ff856d71bc0dba"),
+        (1722, 98, 34, "97dbe8c90729dff6"),
+        (1809, 98, 35, "fd5cfd5a9a9c0b20"),
+        (1911, 98, 36, "72ef4e47ca2396dc"),
+        (1989, 98, 37, "255b5180aea5a18c"),
+        (2099, 98, 38, "84762ad41d384271"),
+        (2213, 98, 39, "0bc89873fe5c0a45"),
+        (2331, 98, 40, "1e47801adc9fc6b7"),
+        (2332, 98, 36, "6c2b12101f3e29c0"),
+        (2500, 98, 37, "af0cdadc873e5562"),
+        (2600, 98, 38, "8dcb62071e363154"),
+        (2700, 98, 39, "800211b3b85843eb"),
+        (2800, 98, 39, "2917cb2b2e0197a2"),
+        (2953, 98, 40, "84a4b5a8f17c71a3"),
+        (1, 110, 1, "c71597d5765e7cd4"),
+        (2, 110, 1, "7dba459d991301f6"),
+        (3, 110, 1, "f8b1923396563835"),
+        (8, 110, 1, "02067a945ca7121f"),
+        (34, 110, 1, "4b159190b8fc8076"),
+        (300, 110, 8, "3c8573ff870e191e"),
+        (2000, 110, 23, "ff6cfe2d7499f086"),
+        (5596, 110, 40, "3af2051947d1de62"),
+        (7089, 110, 40, "7f872aba605d27b1"),
+        (1, 97, 1, "e3af21b9f42a7e08"),
+        (2, 97, 1, "7f3facbc6b05ffd8"),
+        (21, 97, 2, "4e5e9e0c79fd659e"),
+        (300, 97, 10, "d43280e2045938c3"),
+        (2001, 97, 31, "b897b9a116d58fc3"),
+        (4296, 97, 40, "b0a5c00eaf34daf5"),
+    ] {
+        let c = encoded(sample(n, kind), .Some((n * 5 + 3) % 8))?
+        if c.size != version * 4 + 17 || digest(c) != want { bad.push("$n $kind") }
+    }
+    if !bad.is_empty() { std.test.fail_msg(std.text.join(bad, ", ")) }
+    assert bad.is_empty()
+}
+
+test "text beyond ASCII goes in as UTF-8" {
+    assert digest(encoded("01234567", .Some(3))?) == "b3ee0aa5a65d5158"
+    assert digest(encoded("HELLO WORLD", .Some(2))?) == "20a31645fff40fd6"
+    assert digest(encoded("https://example.com/?q=café", .Some(2))?) == "f221f46ed9241c7b"
+}
+
+test "text past the largest code is refused with the limit" {
+    let refused = try encode(sample(2954, 'b'))
+    assert refused is .Err(_)
+    assert (try encode(sample(7090, 'n'))) is .Err(_)
+}
+
+test "nothing at all still makes a code" { assert encode("")?.size == 21 }
+
+test "the mask chosen is the one with the least penalty" {
+    let chosen = encode("https://example.com")?
+    let cost = penalty(chosen.modules, chosen.size)
+    for mask in 0..8u64 { assert cost <= penalty(encoded("https://example.com", .Some(mask))?.modules, chosen.size) }
+}
+
+test "penalty counts runs, squares, finder look-alikes and imbalance" {
+    // Four by four, all dark: nine squares and fifty percent too many.
+    assert penalty(Vec.filled<u8>(16, 1), 4) == 9 * 3 + 100
+    // One finder look-alike with the border as its light side: 40, and gone without its core.
+    let line = Vec.filled<u8>(49, 0)
+    for i in [0u64, 2, 3, 4, 6] { line[i] = 1 }
+    let without = line.clone()
+    without[3] = 0
+    assert penalty(line, 7) >= penalty(without, 7) + 20
+}

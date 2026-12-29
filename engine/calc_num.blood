@@ -1,0 +1,252 @@
+/// Numbers for the calculator: exact fractions for as long as they stay small, then `f64`.
+namespace bloodshed.calc
+
+/// Past this many bits a fraction becomes an `f64`; 4096 bits is about 1233 digits.
+priv const MAX_BITS: u64 = 4096
+/// Digits shown for a value that is not exact. An `f64` holds 15 decimal digits faithfully.
+priv const SHOWN_DIGITS: u8 = 15
+/// The longest exact value written out in full; longer ones are shown in scientific form.
+priv const MAX_PLAIN: u64 = 24
+
+/// What is wrong with an expression, and the byte where it was noticed.
+@derive(Eq, Show)
+pub struct Fault {
+    pub at: u64
+    pub why: str
+}
+
+pub enum Num {
+    Exact(rational.Rational)
+    Real(f64)
+}
+
+pub fn Num.from_u64(n: u64) -> Num { .Exact(rational.Rational.from_u64(n)) }
+
+pub fn Num.to_f64(n: Num) -> f64 {
+    match n {
+        .Exact(r) => r.to_f64(),
+        .Real(x) => x,
+    }
+}
+
+pub fn Num.is_zero(n: Num) -> bool {
+    match n {
+        .Exact(r) => r.is_zero(),
+        .Real(x) => x == 0.0,
+    }
+}
+
+pub fn Num.is_neg(n: Num) -> bool {
+    match n {
+        .Exact(r) => r.is_neg(),
+        .Real(x) => x < 0.0,
+    }
+}
+
+/// Keeps `r` exact while it is small enough to stay fast.
+priv fn settle(move r: rational.Rational) -> Num {
+    if r.num().bit_len() > MAX_BITS || r.den().bit_len() > MAX_BITS {
+        .Real(r.to_f64())
+    } else {
+        .Exact(r)
+    }
+}
+
+/// A whole-number `f64` is worth keeping exact, so `sqrt(16)` can feed `&` or `!`.
+priv fn from_real(x: f64) -> Num {
+    let whole = std.f64.trunc(x)
+    if whole == x && whole.abs() < 9007199254740992.0 {
+        .Exact(rational.Rational.from_i64(whole.to_i64()))
+    } else {
+        .Real(x)
+    }
+}
+
+pub fn Num.neg(n: Num) -> Num {
+    match n {
+        .Exact(r) => .Exact(r.neg()),
+        .Real(x) => .Real(-x),
+    }
+}
+
+pub fn Num.add(a: Num, b: Num) -> Num {
+    if a is .Exact(x) && b is .Exact(y) { return settle(x.add(y)) }
+    let p = a.to_f64()
+    let q = b.to_f64()
+    let sum = p + q
+    // What is left when two nearly equal rounded values cancel is only rounding error.
+    if sum.abs() < 1.0e-15 * std.f64.max(p.abs(), q.abs()) { .Real(0.0) } else { .Real(sum) }
+}
+
+pub fn Num.sub(a: Num, b: Num) -> Num { a.add(b.neg()) }
+
+pub fn Num.mul(a: Num, b: Num) -> Num {
+    if a is .Exact(x) && b is .Exact(y) { return settle(x.mul(y)) }
+    .Real(a.to_f64() * b.to_f64())
+}
+
+pub fn Num.div(a: Num, b: Num) -> Num fails { std.DivByZero } {
+    if b.is_zero() { fail std.DivByZero {} }
+    if a is .Exact(x) && b is .Exact(y) { return settle(x.div(y)?) }
+    .Real(a.to_f64() / b.to_f64())
+}
+
+/// Floored remainder: the result takes the divisor's sign, as in ordinary arithmetic.
+pub fn Num.rem(a: Num, b: Num) -> Num fails { std.DivByZero } {
+    if b.is_zero() { fail std.DivByZero {} }
+    if a is .Exact(x) && b is .Exact(y) {
+        let whole = rational.Rational.from_bigint(x.div(y)?.floor_bigint())
+        return settle(x.sub(y.mul(whole)))
+    }
+    let d = b.to_f64()
+    let q = a.to_f64() / d
+    .Real(a.to_f64() - d * std.f64.floor(q))
+}
+
+/// The value as a whole number, or `.None` when it has a fraction.
+pub fn Num.to_int(n: Num) -> Option<std.bigint.BigInt> {
+    match n {
+        .Exact(r) => if r.is_int() { .Some(r.num()) } else { .None },
+        .Real(_) => .None,
+    }
+}
+
+pub fn Num.to_i64(n: Num) -> Option<i64> {
+    let .Some(big) = n.to_int() else { return .None }
+    (try big.to_i64_checked()).ok()
+}
+
+pub fn Num.cmp(a: Num, b: Num) -> Ordering {
+    if a is .Exact(x) && b is .Exact(y) { return x.cmp(y) }
+    let p = a.to_f64()
+    let q = b.to_f64()
+    if p < q { .Less } else if p > q { .Greater } else { .Equal }
+}
+
+/// Inserts a comma between each group of three digits in the whole part.
+priv fn grouped(plain: str) -> str {
+    let start: u64 = if plain.starts_with("-") { 1 } else { 0 }
+    let end = start
+    while end < plain.len() && std.text.is_ascii_digit(plain.byte(end)) { end += 1 }
+    if end - start < 4 { return plain.clone() }
+    let out: str = if start == 1 { "-" } else { "" }
+    for i in start..end {
+        if i > start && (end - i) % 3 == 0 { out.push(",") }
+        out.push(plain[i..i + 1])
+    }
+    out.push(plain[end..])
+    out
+}
+
+/// The digits of a scientific mantissa that end before `e`, without the point or trailing zeros.
+priv fn trimmed_digits(sci: str, e: u64) -> str {
+    let out: str = ""
+    for i in 0..e {
+        if sci.byte(i) != '.' { out.push(sci[i..i + 1]) }
+    }
+    let end = out.len()
+    while end > 1 && out.byte(end - 1) == '0' { end -= 1 }
+    out[0..end].clone()
+}
+
+/// Lays 15 significant digits out as `12.5`, `0.00025` or `1.5e30`.
+priv fn real_text(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    let sci = std.text.fmt_f64_sci(x.abs(), SHOWN_DIGITS.to_u64() - 1)
+    let e = std.text.find(sci, "e") ?? sci.len()
+    let digits = trimmed_digits(sci, e)
+    let exp: i64 = if e < sci.len() { exponent(sci, e + 1) } else { 0 }
+    let out = if x < 0.0 { "-" } else { "" }
+    let n = digits.len().to_i64()
+    if exp < -7 || exp > 20 {
+        out.push(digits[0..1])
+        if n > 1 {
+            out.push(".")
+            out.push(digits[1..])
+        }
+        out.push("e")
+        std.text.push_i64(mut out, exp)
+    } else if exp < 0 {
+        out.push("0.")
+        for _i in 0..(-exp - 1).to_u64() { out.push("0") }
+        out.push(digits)
+    } else if n <= exp + 1 {
+        out.push(digits)
+        for _i in 0..(exp + 1 - n).to_u64() { out.push("0") }
+    } else {
+        let whole = (exp + 1).to_u64()
+        out.push(digits[0..whole])
+        out.push(".")
+        out.push(digits[whole..])
+    }
+    out
+}
+
+priv fn exponent(s: str, from: u64) -> i64 {
+    let neg = from < s.len() && s.byte(from) == '-'
+    let at = if from < s.len() && (neg || s.byte(from) == '+') { from + 1 } else { from }
+    let n = (std.text.parse_u64(s[at..]) ?? 0).to_i64()
+    if neg { -n } else { n }
+}
+
+/// The value without separators, ready to paste. Exact whole numbers keep every digit.
+pub fn Num.plain(n: Num) -> str {
+    match n {
+        .Exact(r) => {
+            if r.is_int() { return r.num().to_str() }
+            // A denominator past 2^128 cannot end within the digits worth showing.
+            if r.den().bit_len() <= 128 && r.to_exact_decimal_str() is .Some(s) && s.len() <= MAX_PLAIN { return s.clone() }
+            real_text(r.to_f64())
+        },
+        .Real(x) => real_text(x),
+    }
+}
+
+/// The value as people read it: grouped thousands, scientific when very large.
+pub fn Num.text(n: Num) -> str {
+    let plain = n.plain()
+    if plain.len() > MAX_PLAIN { return real_text(n.to_f64()) }
+    if plain.contains("e") { plain } else { grouped(plain) }
+}
+
+/// Exactly `places` decimals, rounded half away from zero, grouped.
+pub fn Num.fixed(n: Num, places: u64) -> str {
+    let r = match n {
+        .Exact(r) => r.clone(),
+        .Real(x) => rational.Rational.from_f64(x) ?? rational.Rational.zero(),
+    }
+    let tens = rational.Rational.from_u64(10)
+    let scale = tens.pow(places.to_i32()) ?? rational.Rational.one()
+    let rounded = rational.Rational.from_bigint(r.mul(scale).round_bigint())
+    let back = rounded.div(scale) ?? rational.Rational.zero()
+    grouped(back.to_decimal_str(places))
+}
+
+/// Six significant digits, or every digit when fewer would lose part of the whole number: enough
+/// for a converted measurement. Without separators.
+pub fn Num.brief(n: Num) -> str {
+    let plain = n.plain()
+    if plain.len() <= 7 || n is .Exact(r) && r.is_int() && plain.len() <= MAX_PLAIN { return plain }
+    let x = n.to_f64()
+    if x == 0.0 { return "0" }
+    let sci = std.text.fmt_f64_sci(x, 5)
+    let e = std.text.find(sci, "e") ?? sci.len()
+    let exp = if e < sci.len() { exponent(sci, e + 1) } else { 0 }
+    if exp < -7 || exp > 20 { return real_text(std.num.parse_f64(sci) ?? x) }
+    let places: u64 = if exp >= 5 { 0 } else { (5 - exp).to_u64() }
+    let fixed = n.fixed(places).replace(",", "")
+    if !fixed.contains(".") { return fixed }
+    let end = fixed.len()
+    while end > 1 && fixed.byte(end - 1) == '0' { end -= 1 }
+    if fixed.byte(end - 1) == '.' { end -= 1 }
+    fixed[0..end].clone()
+}
+
+/// `brief`, with separators.
+pub fn Num.brief_text(n: Num) -> str {
+    let brief = n.brief()
+    if brief.contains("e") { brief } else { grouped(brief) }
+}
+
+/// Reads a number written plainly in a table, such as `0.0254`.
+pub fn Num.from_table(s: str) -> Num { .Exact(rational.Rational.parse(s) ?? rational.Rational.zero()) }

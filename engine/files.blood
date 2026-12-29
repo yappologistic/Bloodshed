@@ -1,0 +1,380 @@
+/// The names of the user's files and folders: found, kept, saved and searched.
+///
+/// Nothing is watched. A refresh asks each known folder when it last changed and reads again only
+/// those that did, so keeping up costs one question per folder.
+namespace bloodshed.files
+
+pub const MAX_ITEMS: u64 = 1_000_000
+/// More than this in one folder is a machine's work, not a person's.
+const MAX_IN_FOLDER: u64 = 20_000
+const MAX_DEPTH: u8 = 24
+const NONE: u32 = 0xFFFF_FFFF
+
+const IS_DIR: u8 = 1
+/// A folder that is walked into, not one that is a single thing to its owner.
+const OPEN: u8 = 2
+
+const MAGIC: u32 = 0x31465342
+/// Raise this when the format or the rules below change; old files are then read as nothing.
+const VERSION: u32 = 1
+
+/// A folder and the run of items directly inside it.
+priv struct Folder {
+    path: str
+    /// The folder it is in, and its own item there.
+    parent: u32
+    spot: u32
+    /// When it last changed. 0 is "look again".
+    changed: i64
+    from: u32
+    to: u32
+    depth: u8
+}
+
+pub struct Files {
+    priv folders: Vec<Folder> = []
+    /// Names, end to end, and where each begins.
+    priv names: Vec<u8> = []
+    priv at: Vec<u32> = [0]
+    priv owner: Vec<u32> = []
+    priv flags: Vec<u8> = []
+    priv ix: bloodshed.index.Index
+}
+
+pub fn empty() -> Files {
+    let ix = bloodshed.index.Index.with_capacity(0)
+    ix.seal()
+    Files { ix }
+}
+
+pub fn Files.len(f: Files) -> u64 { f.owner.len() }
+pub fn Files.folder_count(f: Files) -> u64 { f.folders.len() }
+/// Heap bytes in use, give or take the folder paths' own headers.
+pub fn Files.bytes(f: Files) -> u64 {
+    let n = f.ix.bytes() + f.names.len() + f.owner.len() * 9
+    for d in f.folders { n += d.path.len() + 56 }
+    n
+}
+
+pub fn Files.name(f: Files, i: u64) -> str {
+    std.text.from_utf8_lossy(f.names.view_of()[f.at[i].to_u64()..f.at[i + 1].to_u64()])
+}
+pub fn Files.is_dir(f: Files, i: u64) -> bool { f.flags[i] & IS_DIR != 0 }
+pub fn Files.folder(f: Files, i: u64) -> str { f.folders[f.owner[i].to_u64()].path.clone() }
+pub fn Files.path(f: Files, i: u64) -> str { join(f.folders[f.owner[i].to_u64()].path, f.name(i)) }
+
+/// Paths keep the separator their root came with.
+pub fn join(dir: str, name: str) -> str {
+    let first: u8 = '/'
+    for i in 0..dir.len() {
+        let b = dir.byte(i)
+        if b == '/' || b == '\\' {
+            first = b
+            break
+        }
+    }
+    let out = dir.clone()
+    if dir.is_empty() || (dir.byte(dir.len() - 1) != '/' && dir.byte(dir.len() - 1) != '\\') { out.push(if first == '/' { "/" } else { "\\" }) }
+    out.push(name)
+    out
+}
+
+/// A path as `(folder, name)`.
+pub fn split(path: str) -> (str, str) {
+    let i = path.len()
+    while i > 0 {
+        let b = path.byte(i - 1)
+        if b == '/' || b == '\\' {
+            let end = if i == 1 || (i == 3 && path.byte(1) == ':') { i } else { i - 1 }
+            return (path[0..end].clone(), path[i..].clone())
+        }
+        i -= 1
+    }
+    ("", path.clone())
+}
+
+// ---- What is worth showing ----
+
+/// Folders of things nobody opens by name, wherever they are.
+const NOISE: [str; 14] = ["node_modules", "__pycache__", "venv", "site-packages", "bower_components", "DerivedData", "AppData",
+    "$$RECYCLE.BIN", "$$Recycle.Bin", "System Volume Information", "lost+found", "CMakeFiles", "Library", "snap"]
+
+/// Folders that are only noise beside a file that says a tool made them.
+const MADE: [str; 8] = ["target", "build", "dist", "out", "vendor", "Pods", "obj", "bin"]
+const MAKERS: [str; 15] = ["Cargo.toml", "package.json", "build.gradle", "build.gradle.kts", "pom.xml", "CMakeLists.txt", "go.mod",
+    "pyproject.toml", "setup.py", "composer.json", "Podfile", "Makefile", "meson.build", "package.blood", "Gemfile"]
+
+/// Folders their owner sees as one thing.
+const BUNDLES: [str; 8] = [".app", ".framework", ".bundle", ".photoslibrary", ".xcodeproj", ".xcworkspace", ".musiclibrary", ".lproj"]
+
+priv fn is_noise(name: str, made_here: bool, d: std.sys.DirEntry) -> bool {
+    if name.is_empty() || name.byte(0) == '.' || d.hidden { return true }
+    if d.kind != .Dir { return false }
+    for n in NOISE { if name == n { return true } }
+    if made_here { for n in MADE { if name == n { return true } } }
+    false
+}
+
+priv fn makes_things(entries: Vec<std.sys.DirEntry>) -> bool {
+    for e in entries {
+        for m in MAKERS { if e.name == m { return true } }
+        if e.name.ends_with(".csproj") || e.name.ends_with(".sln") { return true }
+    }
+    false
+}
+
+priv fn is_bundle(name: str) -> bool {
+    for b in BUNDLES { if name.len() > b.len() && name.ends_with(b) { return true } }
+    false
+}
+
+const FAVOURED: [str; 7] = ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "Movies"]
+
+/// Near the top counts for more than buried; a folder for a little more than a file.
+priv fn bias_of(folder: Folder, flag: u8) -> u8 {
+    let n: u8 = if folder.depth < 7 { 28 - folder.depth * 4 } else { 0 }
+    if flag & IS_DIR != 0 { n += 4 }
+    let (_, name) = split(folder.path)
+    for g in FAVOURED { if name == g { return n + 8 } }
+    n
+}
+
+// ---- Building ----
+
+priv fn begin(mut f: Files, path: str, parent: u32, spot: u32, changed: i64, depth: u8) -> u64 {
+    let here = f.owner.len().to_u32()
+    f.folders.push(Folder { path: path.clone(), parent, spot, changed, from: here, to: here, depth })
+    f.folders.len() - 1
+}
+
+/// Adds to the last folder begun. Names over 64 KB are not names.
+priv fn add(mut f: Files, name: str, flag: u8) {
+    let d = f.folders.len() - 1
+    f.names.push_str(name)
+    f.at.push(f.names.len().to_u32())
+    f.owner.push(d.to_u32())
+    f.flags.push(flag)
+    let bias = bias_of(f.folders[d], flag)
+    f.ix.push(name, bias)
+    f.folders[d].to = f.owner.len().to_u32()
+}
+
+/// Walk `roots`, taking unchanged folders from `old`. Folders that cannot be read are left out.
+pub fn refresh(old: Files, roots: Vec<str>, now_ms: u64) -> Files needs { std.sys.Fs } {
+    let known: std.Map<str, u32> = Map.new()
+    for i in 0..old.folders.len() { known.insert(old.folders[i].path.clone(), i.to_u32()) }
+    let f = Files { ix: bloodshed.index.Index.with_capacity(old.len() + 1024) }
+    let seen: std.Set<str> = Set.new()
+    // Breadth first, so that a cap cuts the deepest and least likely.
+    let queue: Vec<(str, u32, u32, u8)> = []
+    for r in roots {
+        if !r.is_empty() && seen.insert(r.clone()) { queue.push((r.clone(), NONE, NONE, 0)) }
+    }
+    let next: u64 = 0
+    while next < queue.len() && f.len() < MAX_ITEMS {
+        let path = queue[next].0.clone()
+        let parent = queue[next].1
+        let spot = queue[next].2
+        let depth = queue[next].3
+        next += 1
+        let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        if stat.kind != .Dir && !(parent == NONE && stat.kind == .Symlink) { continue }
+        let stamp = stat.modified.ns
+        // A folder touched within the last seconds may change again without its clock moving.
+        let settled = stat.kind == .Dir && stamp > 0 && stamp / 1_000_000 + 3_000 < now_ms.to_i64()
+        let d = if known.get_cloned(path) is .Some(was) {
+            let o = was.to_u64()
+            if settled && old.folders[o].changed == stamp {
+                let d = begin(mut f, path, parent, spot, stamp, depth)
+                for i in old.folders[o].from.to_u64()..old.folders[o].to.to_u64() { add(mut f, old.name(i), old.flags[i]) }
+                d
+            } else { read_folder(mut f, path, parent, spot, if settled { stamp } else { 0 }, depth) }
+        } else { read_folder(mut f, path, parent, spot, if settled { stamp } else { 0 }, depth) }
+        if depth >= MAX_DEPTH { continue }
+        for i in f.folders[d].from.to_u64()..f.folders[d].to.to_u64() {
+            if f.flags[i] & OPEN == 0 { continue }
+            let child = join(path, f.name(i))
+            if seen.insert(child.clone()) { queue.push((child, d.to_u32(), i.to_u32(), depth + 1)) }
+        }
+    }
+    f.ix.seal()
+    f
+}
+
+priv fn read_folder(mut f: Files, path: str, parent: u32, spot: u32, changed: i64, depth: u8) -> u64 needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => [] }
+    let d = begin(mut f, path, parent, spot, changed, depth)
+    let made = makes_things(entries)
+    let n: u64 = 0
+    for e in entries {
+        if is_noise(e.name, made, e) { continue }
+        if n == MAX_IN_FOLDER || f.len() == MAX_ITEMS { break }
+        n += 1
+        let flag: u8 = if e.kind != .Dir { 0 } else if is_bundle(e.name) { IS_DIR } else { IS_DIR | OPEN }
+        add(mut f, e.name, flag)
+    }
+    d
+}
+
+/// The same files without the paths in `gone` and with `records` added, for a caller that did its
+/// own walking. The key is the path; flag 1 marks a folder.
+pub fn extended(old: Files, records: Vec<bloodshed.wire.Record>, gone: std.Set<str>) -> Files {
+    let f = Files { ix: bloodshed.index.Index.with_capacity(old.len() + records.len()) }
+    let spots: std.Map<str, u32> = Map.new()
+    let homes: std.Map<str, u32> = Map.new()
+    for i in 0..old.len() {
+        let path = old.path(i)
+        if !gone.contains(path) { place(mut f, path, old.flags[i], mut spots, mut homes) }
+    }
+    for r in records { place(mut f, r.key, if r.flags & 1 == 1 { IS_DIR } else { 0 }, mut spots, mut homes) }
+    f.ix.seal()
+    f
+}
+
+priv fn place(mut f: Files, path: str, flag: u8, mut spots: std.Map<str, u32>, mut homes: std.Map<str, u32>) {
+    let (dir, name) = split(path)
+    if name.is_empty() || f.len() >= MAX_ITEMS { return }
+    if f.folders.is_empty() || f.folders[f.folders.len() - 1].path != dir {
+        let spot = spots.get_cloned(dir) ?? NONE
+        let (above, _) = split(dir)
+        // A folder may have several blocks. The parent is the one that holds this folder's entry.
+        let parent = if spot != NONE { f.owner[spot.to_u64()] } else { homes.get_cloned(above) ?? NONE }
+        let depth: u8 = if parent == NONE { 0 } else { std.num.min(f.folders[parent.to_u64()].depth + 1, MAX_DEPTH) }
+        let d = begin(mut f, dir, parent, spot, 0, depth)
+        homes.insert(dir, d.to_u32())
+    }
+    if flag & IS_DIR != 0 { spots.insert(path.clone(), f.len().to_u32()) }
+    add(mut f, name, flag)
+}
+
+// ---- Saving ----
+
+pub fn save(f: Files) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(f.names.len() + f.len() * 3 + f.folders.len() * 40)
+    out.push_u32_le(f.folders.len().to_u32())
+    out.push_u32_le(f.len().to_u32())
+    for d in f.folders {
+        out.push_u32_le(d.parent)
+        out.push_u32_le(d.spot)
+        // A folder found through its parent has a name there already.
+        if d.parent == NONE || d.spot == NONE {
+            out.push_u32_le(d.path.len().to_u32())
+            out.push_str(d.path)
+        }
+        out.push_u64_le(d.changed.to_u64())
+        out.push_u32_le(d.to - d.from)
+        for i in d.from.to_u64()..d.to.to_u64() {
+            out.push(f.flags[i])
+            let name = f.names.view_of()[f.at[i].to_u64()..f.at[i + 1].to_u64()]
+            out.push_u16_le(name.len().to_u16())
+            out.push_bytes(name)
+        }
+    }
+    bloodshed.sealed.seal(MAGIC, VERSION, move out)
+}
+
+/// What [[save]] wrote. Anything else, however it was damaged, is `.None`.
+pub fn restore(bytes: [u8]) -> Option<Files> {
+    let body = bloodshed.sealed.open(bytes, MAGIC, VERSION)?
+    let r = std.bytes.Reader.new(body)
+    let folders = r.u32_le()?
+    let total = r.u32_le()?
+    if total.to_u64() > MAX_ITEMS || total.to_u64() * 3 > body.len() { return .None }
+    let f = Files { ix: bloodshed.index.Index.with_capacity(total.to_u64()) }
+    for _d in 0..folders {
+        let parent = r.u32_le()?
+        let spot = r.u32_le()?
+        let depth: u8 = 0
+        let path = ""
+        // A place in the list means something only inside the folder that holds it.
+        if spot != NONE && (parent == NONE || spot.to_u64() >= f.len() || f.owner[spot.to_u64()] != parent) { return .None }
+        if parent == NONE || spot == NONE {
+            let n = r.u32_le()?
+            path = std.text.from_utf8_slice(r.take(n.to_u64())?) catch { std.Malformed { .. } => return .None }
+        } else {
+            path = join(f.folders[parent.to_u64()].path, f.name(spot.to_u64()))
+        }
+        if parent != NONE {
+            if parent.to_u64() >= f.folders.len() { return .None }
+            depth = std.num.min(f.folders[parent.to_u64()].depth + 1, MAX_DEPTH)
+        }
+        let changed = r.u64_le()?
+        if changed > std.i64.MAX.to_u64() { return .None }
+        let n = r.u32_le()?
+        let _ = begin(mut f, path, parent, spot, changed.to_i64(), depth)
+        for _i in 0..n {
+            if f.len() >= MAX_ITEMS { return .None }
+            let flag = r.u8()?
+            let len = r.u16_le()?
+            let name = std.text.from_utf8_slice(r.take(len.to_u64())?) catch { std.Malformed { .. } => return .None }
+            add(mut f, name, flag)
+        }
+    }
+    if r.remaining() != 0 || f.len() != total.to_u64() { return .None }
+    f.ix.seal()
+    .Some(f)
+}
+
+// ---- Searching ----
+
+/// A query about files: the parts of a path count as words.
+pub fn ask(q: str) -> bloodshed.rank.Query {
+    let out: Vec<u8> = Vec.with_capacity(q.len())
+    for i in 0..q.len() {
+        let b = q.byte(i)
+        out.push(if b == '/' || b == '\\' || (b == '~' && i == 0) { ' ' } else { b })
+    }
+    bloodshed.rank.compile(std.text.from_utf8_lossy(out))
+}
+
+/// The best files for `q`. `serial` names this set of files for the memo.
+pub fn search(f: Files, serial: u64, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut memo: bloodshed.index.Memo) {
+    bloodshed.index.search(f.ix, serial, q, boosts, mut top, mut memo)
+    if q.terms.len() > 1 { by_place(f, q, boosts, mut top) }
+}
+
+/// Nothing contained it, so try what was meant.
+pub fn search_typo(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
+    bloodshed.index.search_typo(f.ix, q, boosts, mut top, 40_000)
+}
+
+/// "invoices 2024": some of the words name the folder, the rest the file.
+priv fn by_place(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
+    let have: Vec<u64> = Vec.with_capacity(f.folders.len())
+    for d in f.folders {
+        let mine: u64 = if d.parent == NONE { 0 } else { have[d.parent.to_u64()] }
+        if d.spot != NONE { mine |= bloodshed.index.answered(f.ix, q, d.spot.to_u64()) }
+        have.push(mine)
+        if mine != 0 { bloodshed.index.search_placed(f.ix, q, mine, d.from.to_u64(), d.to.to_u64(), boosts, mut top) }
+    }
+}
+
+// ---- Finding files the user has opened ----
+
+/// Where the thing with this row id is in the index.
+@derive(Copy)
+pub struct Spot {
+    pub id: u64
+    pub item: u32
+}
+
+/// The given paths that are still in the index, by item.
+pub fn locate(f: Files, paths: Vec<(str, u64)>) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let wanted: std.Map<str, Vec<u64>> = Map.new()
+    for i in 0..paths.len() {
+        let (dir, _) = split(paths[i].0)
+        let list = wanted.get_cloned(dir) ?? []
+        list.push(i)
+        wanted.insert(dir, list)
+    }
+    if paths.is_empty() { return out }
+    for d in f.folders {
+        let .Some(list) = wanted.get_cloned(d.path) else { continue }
+        for i in d.from.to_u64()..d.to.to_u64() {
+            for p in list { if f.path(i) == paths[p].0 { out.push(Spot { id: paths[p].1, item: i.to_u32() }) } }
+        }
+    }
+    out.sort_by { a, b => a.item.cmp(b.item) }
+    out
+}

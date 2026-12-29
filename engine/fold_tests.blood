@@ -1,0 +1,74 @@
+namespace bloodshed.fold
+
+priv fn show(s: str) -> str { text(s).text.to_str() ?? "?" }
+
+/// Where the words of `s` begin.
+priv fn starts_of(s: str) -> Vec<u64> {
+    let bits = text(s).starts
+    let out: Vec<u64> = []
+    for i in 0u64..64 {
+        if (bits >> i) & 1 == 1 { out.push(i) }
+    }
+    out
+}
+
+test "case and accents fold away" {
+    assert show("Visual Studio Code") == "visual studio code"
+    assert show("Crème Brûlée") == "creme brulee"
+    assert show("ÅNGSTRÖM") == "angstrom"
+    assert show("Łódź") == "lodz"
+    assert show("Straße") == "strasse"
+    assert show("Tiếng Việt") == "tieng viet"
+    assert show("cafe\u{301}") == "cafe"
+    assert show("Ёлка Й") == "елка и"
+    assert show("ΑΘΉΝΑ") == "αθηνα"
+}
+
+test "wide letters and both kana meet" {
+    assert show("ＦｉｒｅＦｏｘ") == "firefox"
+    assert show("ターミナル") == show("たーみなる")
+    assert show("ガ") == show("カ")
+}
+
+test "a half-typed Hangul syllable is a prefix of the finished one" {
+    let whole = text("한글").text
+    for part in ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"] {
+        assert std.bytes.starts_with(whole, text(part).text)
+    }
+    assert !std.bytes.starts_with(whole, text("흔").text)
+}
+
+test "words begin after gaps, at capitals and at digits" {
+    assert starts_of("visual studio-code") == [0, 7, 14]
+    assert starts_of("LibreOffice") == [0, 5]
+    assert starts_of("HTMLParser") == [0, 4]
+    assert starts_of("report2024.pdf") == [0, 6, 11]
+    assert starts_of("___x") == [3]
+    assert starts_of("Élan Écran") == [0, 5]
+    assert starts_of("設定") == [0, 3]
+    assert starts_of("").is_empty()
+}
+
+test "the ASCII path and the general path agree" (seed: u64, mut t: std.Tape) {
+    let alphabet: [u8] = "abzABZ019 _-./"
+    let raw: Vec<u8> = []
+    for _i in 0..t.pick(90) { raw.push(alphabet[t.pick(14)]) }
+    let s = raw.to_str()?
+    let fast = text(s)
+    let slow: Vec<u8> = []
+    let bits: u64 = 0
+    let from: Vec<u32> = []
+    fold_into(s, mut slow, mut bits, mut from, true)
+    assert fast.text == slow
+    assert fast.starts == bits
+    assert from.len() == slow.len()
+    assert seed == seed
+}
+
+test "a word that begins at the last byte described is seen" {
+    let title = "A".repeat(64)
+    title.push("bc")
+    assert text(title).starts == 1u64 << 63 | 1
+    let shout = "A".repeat(66)
+    assert text(shout).starts == 1
+}

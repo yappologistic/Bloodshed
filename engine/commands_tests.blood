@@ -1,0 +1,44 @@
+namespace bloodshed.commands
+
+/// The command a person gets for what they typed.
+priv fn first(q: str) -> str {
+    let t = bloodshed.table.build(3, records(all([])))
+    let c = bloodshed.rank.compile(q)
+    let best: i32 = 0
+    let key = ""
+    for i in 0..t.len() {
+        let s = t.score(c, i, false)
+        if s > best {
+            best = s
+            key = t.items[i].rec.key.clone()
+        }
+    }
+    key
+}
+
+test "keys are unique, plain and complete" {
+    let seen: std.Set<str> = Set.new()
+    let wanted = ["clipboard", "snap-left-half", "lock", "sleep", "restart", "shutdown", "logout", "empty-trash", "volume-up", "volume-down",
+        "mute", "keep-awake", "always-on-top", "pick-color", "ruler", "capture", "find-pointer", "rename", "resize", "hosts", "text", "qr",
+        "notes", "timers", "scripts", "settings", "about", "quit", "emoji", "snippets", "quicklinks", "windows", "zones", "processes", "files"]
+    for c in all([]) {
+        assert seen.insert(c.key.clone())
+        assert !c.title.is_empty() && !c.words.is_empty() && !c.glyph.is_empty()
+    }
+    for w in wanted { assert seen.contains(w) }
+}
+
+test "the words people type find the command" {
+    for (q, key) in [("screenshot", "capture"), ("reboot", "restart"), ("kill", "processes"), ("task manager", "processes"), ("eyedropper", "pick-color"),
+        ("color picker", "pick-color"), ("guid", "uuid"), ("caffeine", "keep-awake"), ("lock", "lock"), ("turn off", "shutdown"), ("log off", "logout"),
+        ("paste", "clipboard"), ("preferences", "settings"), ("snap left", "snap-left-half"), ("maximize", "snap-maximize"), ("pretty print", "format-json"),
+        ("recycle bin", "empty-trash"), ("pomodoro", "timers"), ("theme", "change-skin"), ("change skin", "change-skin"), ("appearance", "change-skin"), ("nightshade", "skin-nightshade"), ("skin ash", "skin-ashen"), ("smiley", "emoji"), ("sha256", "hash"), ("colour", "color"), ("left third", "snap-left-third")] {
+        assert first(q) == key
+    }
+}
+
+test "a zone of your own is a command" {
+    let list = all(["Editor"])
+    let last = list[list.len() - 1]
+    assert last.key == "snap-zone:Editor" && last.what == "zone:Editor" && last.does == .Snap
+}

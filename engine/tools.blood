@@ -1,0 +1,403 @@
+/// The tools behind the launcher: answers as you type, the stores, and what rows do when chosen.
+/// `tools_call.blood` holds everything `bs_call` reaches.
+///
+/// Every change is made on a copy, saved, and only then put in the state. Whatever stops a call in
+/// the middle, memory and disk both still hold what was there before it.
+namespace bloodshed.tools
+
+/// A direct answer to what was typed.
+@derive(Eq, Show)
+pub struct Answer {
+    pub title: str
+    pub subtitle: str
+    /// What Return copies. Empty when there is nothing to copy, as for a division by zero.
+    pub copy: str
+}
+
+pub struct State {
+    pub dir: str
+    /// Minutes local clocks are ahead of UTC. The engine sets it before a call or an action.
+    pub tz_offset_min: i64
+    pub settings: bloodshed.settings.Settings
+    pub snippets: Vec<bloodshed.snippets.Item>
+    pub quicklinks: Vec<bloodshed.snippets.Item>
+    pub notes: Vec<bloodshed.snippets.Item>
+    /// Newest first.
+    pub clips: Vec<bloodshed.clip.Clip>
+    /// Emoji used lately, newest first.
+    pub recents: Vec<str>
+    /// What went wrong, in words, until the app asks.
+    pub problems: Vec<str>
+    /// Files that could not be read, and so must not be written over.
+    pub blocked: Vec<str>
+}
+
+/// An owned copy of `s[from..to]`, for when the piece outlives the text or is worked on further.
+pub fn part(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    out.push(s[from..to])
+    out
+}
+
+/// Appends `n` with at least two digits, as clocks and dates write it.
+pub fn push_two(mut out: str, n: i64) {
+    if n >= 0 && n < 10 { out.push("0") }
+    std.text.push_i64(mut out, n)
+}
+
+// Answers.
+
+/// Whether anything could answer `q`. This runs on every key, and most of what people type is the
+/// name of an app, so it looks at the bytes once and nothing else.
+priv fn worth_a_look(q: str) -> bool {
+    let n = q.len()
+    if n < 2 || n > 256 { return false }
+    let digit = false
+    let space = false
+    let mark = false
+    for i in 0..n {
+        let b = q.byte(i)
+        if b >= '0' && b <= '9' { digit = true } else if b == ' ' { space = true } else if b == '(' || b == '#' || b == '=' { mark = true }
+    }
+    // One word with a digit in it may be `7zip` or `5km`; the parsers below tell them apart.
+    digit || space || mark || q == "timestamp"
+}
+
+/// The answers to show above the results. Ordinary words have none.
+pub fn answers(q: str, now_ms: u64, tz_offset_min: i64) -> Vec<Answer> {
+    if !worth_a_look(q) { return [] }
+    let s = q.trim()
+    if s.len() < 2 || s.contains("\n") { return [] }
+    if s.byte(0) == '=' { return if sum(part(s, 1, s.len()).trim(), true) is .Some(a) { [a.clone()] } else { [] } }
+    if bloodshed.colour.answer(s) is .Some(a) { return [a.clone()] }
+    if bloodshed.dates.answer(s, now_ms, tz_offset_min) is .Some(a) { return [a.clone()] }
+    if bloodshed.units.convert(s) is .Some(c) { return [measure(c)] }
+    if in_base(s) is .Some(a) { return [a.clone()] }
+    // `5+5=`, the way a pocket calculator is asked.
+    if s.byte(s.len() - 1) == '=' { s = part(s, 0, s.len() - 1).trim() }
+    if sum(s, false) is .Some(a) { return [a.clone()] }
+    if bloodshed.units.suggest(s) is .Some(c) { return [measure(c)] }
+    []
+}
+
+priv fn measure(c: bloodshed.units.Converted) -> Answer { Answer { title: c.text.clone(), subtitle: c.from.clone(), copy: c.value.brief() } }
+
+/// Dates, versions, addresses and telephone numbers are written with the same marks as sums.
+priv fn is_reference(s: str) -> bool {
+    let dashes: u64 = 0
+    let slashes: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '-' { dashes += 1 } else if b == '/' { slashes += 1 } else if !std.text.is_ascii_digit(b) { return false }
+    }
+    dashes >= 2 || slashes >= 2
+}
+
+/// Mistakes in the sum itself, as opposed to text that is no sum at all.
+priv fn is_about_the_sum(why: str) -> bool {
+    for w in ["Cannot divide by zero", "The answer is too large", "A negative number has no real", "A logarithm needs", "Factorial needs", "The tangent is undefined"] { if why.starts_with(w) { return true } }
+    false
+}
+
+priv fn sum(s: str, asked: bool) -> Option<Answer> {
+    if s.is_empty() || !asked && is_reference(s) { return .None }
+    let digit = false
+    let open = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        digit = digit || std.text.is_ascii_digit(b)
+        open = open || b == '('
+    }
+    if !asked && !digit && !open { return .None }
+    let r = try { bloodshed.calc.read(s)? } catch {
+        bloodshed.calc.Fault { why, .. } => {
+            if !asked && !(digit && is_about_the_sum(why)) { return .None }
+            return .Some(Answer { title: why.clone(), subtitle: s.clone(), copy: "" })
+        },
+    }
+    if r.steps == 0 && !asked && !r.bitwise { return .None }
+    if r.bitwise && r.sign.is_empty() && r.value.to_i64() is .Some(n) && n >= 0 { return .Some(whole_number(n, s)) }
+    let plain = r.value.plain()
+    // `sum 41` is a band, not a sum: a word and a number that comes out as itself.
+    if !asked && !open && !std.text.is_ascii_digit(s.byte(0)) && s.ends_with(" $plain") { return .None }
+    if r.sign.is_empty() { return .Some(Answer { title: r.value.text(), subtitle: s.clone(), copy: plain }) }
+    let minus = if r.value.is_neg() { "-" } else { "" }
+    let size = if r.value.is_neg() { r.value.neg() } else { r.value }
+    let money = "$minus${r.sign}${size.fixed(2)}"
+    .Some(Answer { title: money.clone(), subtitle: s.clone(), copy: money })
+}
+
+priv fn based(n: u64, base: u64) -> str {
+    let out: str = if base == 16 { "0x" } else if base == 2 { "0b" } else { "0o" }
+    let digits: Vec<u8> = []
+    let left = n
+    loop {
+        digits.push("0123456789ABCDEF".byte(left % base))
+        left /= base
+        if left == 0 { break }
+    }
+    for i in 0..digits.len() { std.text.push_byte(mut out, digits[digits.len() - 1 - i] & 127) }
+    out
+}
+
+priv fn whole_number(n: i64, from: str) -> Answer {
+    let u = n.to_u64()
+    Answer { title: bloodshed.calc.Num.from_u64(u).text(), subtitle: "$from  ·  ${based(u, 16)}  ·  ${based(u, 2)}  ·  ${based(u, 8)}", copy: "$n" }
+}
+
+/// `255 in hex`, `0xff to decimal`, `2^10 as binary`.
+priv fn in_base(s: str) -> Option<Answer> {
+    let low = std.text.ascii_lower_str(s)
+    for link in [" to ", " in ", " as "] {
+        let at = std.text.rfind(low, link) ?? continue
+        let word = part(low, at + 4, low.len())
+        let base: u64 = match word { "hex" | "hexadecimal" => 16, "binary" | "bin" => 2, "octal" | "oct" => 8, "decimal" | "dec" => 10, _ => 0 }
+        if base == 0 { return .None }
+        let .Some(r) = (try bloodshed.calc.read(part(s, 0, at))).ok() else { return .None }
+        let .Some(n) = r.value.to_i64() else { return .None }
+        if n < 0 || !r.sign.is_empty() { return .None }
+        if base == 10 { return .Some(whole_number(n, part(s, 0, at))) }
+        let title = based(n.to_u64(), base)
+        return .Some(Answer { title: title.clone(), subtitle: "${bloodshed.calc.Num.from_u64(n.to_u64()).text()} in ${if base == 16 { "hexadecimal" } else if base == 2 { "binary" } else { "octal" }}", copy: title })
+    }
+    .None
+}
+
+// The state.
+
+priv const EMOJI_FILE: str = "emoji.json"
+
+@derive(std.Json)
+priv struct Recents {
+    version: u64 = 1
+    recents: Vec<str> = []
+}
+
+/// Reads everything under `data_dir`, which it creates for its owner alone. Whatever cannot be read
+/// starts empty and is reported; nothing here fails.
+pub fn open(data_dir: str) -> State needs { std.sys.Fs } {
+    let unmade: Option<str> = .None
+    // Pictures of what was copied are as private as the text.
+    try { bloodshed.store.prepare(std.path.join(data_dir, "clips"))? } catch { bloodshed.store.Failed { message } => unmade = .Some(message) }
+    let settings = bloodshed.settings.open(data_dir)
+    let snippets = bloodshed.snippets.open(data_dir, bloodshed.snippets.FILE, "snippets")
+    let quicklinks = bloodshed.snippets.open(data_dir, bloodshed.quicklinks.FILE, "quicklinks")
+    let notes = bloodshed.snippets.open(data_dir, bloodshed.notes.FILE, "notes")
+    let clips = bloodshed.clip.open(data_dir)
+    let intact = clips.writable && clips.problems.is_empty()
+    let s = State { dir: data_dir.clone(), tz_offset_min: 0, settings: settings.settings, snippets: snippets.items, quicklinks: quicklinks.items, notes: notes.items, clips: clips.clips, recents: [], problems: [], blocked: [] }
+    if unmade is .Some(why) { s.problems.push(why.clone()) }
+    for (problems, writable, file) in [
+        (settings.problems, settings.writable, bloodshed.settings.FILE.clone()), (snippets.problems, snippets.writable, bloodshed.snippets.FILE.clone()), (quicklinks.problems, quicklinks.writable, bloodshed.quicklinks.FILE.clone()),
+        (notes.problems, notes.writable, bloodshed.notes.FILE.clone()), (clips.problems, clips.writable, bloodshed.clip.FILE.clone()),
+    ] {
+        for p in problems { s.problems.push(p.clone()) }
+        if !writable { s.blocked.push(file.clone()) }
+    }
+    if bloodshed.store.load(data_dir, EMOJI_FILE) is .Text { text } {
+        // Losing this list costs nobody anything, so a damaged one is simply started again.
+        if (try std.json.decode<Recents>(text)) is .Ok(r) { for g in r.recents { if s.recents.len() < bloodshed.emoji.RECENTS { s.recents.push(g.clone()) } } }
+    }
+    // Only when the history itself was read: an empty list would condemn every picture.
+    if intact { s.report_stuck(bloodshed.clip.sweep(data_dir, s.clips)) }
+    s
+}
+
+/// Refuses to write over a file that could not be read.
+pub fn State.allow(s: State, file: str) fails { bloodshed.store.Failed } { if s.blocked.contains(file) { fail bloodshed.store.Failed { message: "$file could not be read when Bloodshed started, so it will not be overwritten" } } }
+
+pub fn State.keep_settings(mut s: State, next: bloodshed.settings.Settings) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    s.allow(bloodshed.settings.FILE)?
+    bloodshed.settings.save(s.dir, next)?
+    s.settings = next.clone()
+}
+
+/// Which of the three item files a change is for.
+@derive(Copy, Eq)
+pub enum Shelf { Snippets, Quicklinks, Notes }
+
+pub fn Shelf.file(k: Shelf) -> str { match k { .Snippets => bloodshed.snippets.FILE.clone(), .Quicklinks => bloodshed.quicklinks.FILE.clone(), .Notes => bloodshed.notes.FILE.clone() } }
+
+pub fn State.items(s: State, k: Shelf) -> Vec<bloodshed.snippets.Item> { match k { .Snippets => s.snippets.clone(), .Quicklinks => s.quicklinks.clone(), .Notes => s.notes.clone() } }
+
+pub fn State.keep_items(mut s: State, k: Shelf, next: Vec<bloodshed.snippets.Item>) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    s.allow(k.file())?
+    bloodshed.snippets.save(s.dir, k.file(), next)?
+    match k { .Snippets => s.snippets = next.clone(), .Quicklinks => s.quicklinks = next.clone(), .Notes => s.notes = next.clone() }
+}
+
+/// Saves the history, then deletes the pictures of `gone`. In that order a crash leaves a picture
+/// too many, which [[open]] tidies away, and never a clip without its picture.
+pub fn State.keep_clips(mut s: State, next: Vec<bloodshed.clip.Clip>, gone: Vec<bloodshed.clip.Clip>) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    s.allow(bloodshed.clip.FILE)?
+    bloodshed.clip.save(s.dir, next)?
+    s.clips = next.clone()
+    s.report_stuck(bloodshed.clip.delete_pictures(s.dir, gone))
+}
+
+/// Somebody who deletes a picture has to hear that it is still on the disk.
+priv fn State.report_stuck(mut s: State, n: u64) { if n > 0 { s.report("$n copied ${if n == 1 { "picture" } else { "pictures" }} could not be deleted from ${std.path.join(s.dir, "clips")}. Bloodshed tries again when it next starts") } }
+
+priv fn State.report(mut s: State, message: str) { if !s.problems.contains(message) && s.problems.len() < 20 { s.problems.push(message.clone()) } }
+
+/// Takes in what was copied. Modes: 0 replaces everything not pinned, 1 adds, 2 removes by key.
+pub fn ingest(mut s: State, mode: u32, records: Vec<bloodshed.wire.Record>) needs { std.sys.Fs } {
+    if records.is_empty() && mode != 0 { return }
+    let next = s.clips.clone()
+    let gone: Vec<bloodshed.clip.Clip> = []
+    let newest: u64 = 0
+    if mode == 2 {
+        let kept: Vec<bloodshed.clip.Clip> = []
+        for c in next {
+            let named = false
+            for r in records { named = named || r.key == c.key }
+            if named { gone.push(c.clone()) } else { kept.push(c.clone()) }
+        }
+        next = kept
+    } else {
+        if !s.settings.clip_enabled { return }
+        if mode == 0 { gone = bloodshed.clip.trim(mut next, 0, 0, 0) }
+        for r in records {
+            let .Some(c) = bloodshed.clip.from_record(r) else { continue }
+            let source = std.text.lower(c.source)
+            let unwanted = false
+            for e in s.settings.clip_excluded { unwanted = unwanted || !source.is_empty() && source.contains(std.text.lower(e)) }
+            if unwanted { continue }
+            newest = std.num.max(newest, c.stamp)
+            bloodshed.clip.add(mut next, c)
+        }
+        for c in bloodshed.clip.trim(mut next, s.settings.clip_limit, s.settings.clip_days, newest) { gone.push(c.clone()) }
+    }
+    if next == s.clips { return }
+    let left: Vec<bloodshed.clip.Clip> = []
+    // The same picture may have gone and come back in one batch.
+    for c in gone { if bloodshed.clip.find(next, c.key) is .None { left.push(c.clone()) } }
+    try { s.keep_clips(next, left)? } catch { bloodshed.store.Failed { message } => s.report(message) }
+}
+
+pub fn rows(s: State, scope: u32, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row> {
+    if scope == bloodshed.wire.SCOPE_CLIPBOARD { return bloodshed.clip.rows(s.clips, q, now_ms) }
+    if scope == bloodshed.wire.SCOPE_EMOJI { return bloodshed.emoji.rows(q, s.recents, s.settings.skin_tone) }
+    if scope == bloodshed.wire.SCOPE_SNIPPETS { return bloodshed.snippets.rows(s.snippets, q) }
+    if scope == bloodshed.wire.SCOPE_QUICKLINKS { return bloodshed.quicklinks.rows(s.quicklinks, q) }
+    []
+}
+
+// Actions. The numbers are the ones the rows carry.
+
+priv const PASTE: u16 = 1
+priv const COPY: u16 = 2
+priv const EDIT: u16 = 3
+priv const PLAIN: u16 = 4
+priv const DELETE: u16 = 5
+priv const OPEN: u16 = 6
+priv const REVEAL: u16 = 7
+priv const CONVERT: u16 = 8
+priv const CLEAR: u16 = 9
+priv const YES: str = "yes"
+
+priv fn oops(message: str) -> Vec<bloodshed.wire.Effect> { [bloodshed.wire.Effect.toast("That did not work", message)] }
+
+/// Carries out an action on a row. An empty answer means it is done and there is nothing to add.
+pub fn act(mut s: State, key: str, kind: u8, action: u16, arg: str, now_ms: u64) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs, std.sys.Random } {
+    try {
+        if kind == bloodshed.wire.KIND_CLIP { return act_on_clip(mut s, key, action, arg)? }
+        if kind == bloodshed.wire.KIND_EMOJI { return act_on_emoji(mut s, key, action)? }
+        if kind == bloodshed.wire.KIND_SNIPPET { return act_on_item(mut s, .Snippets, key, action, arg, now_ms)? }
+        if kind == bloodshed.wire.KIND_QUICKLINK { return act_on_item(mut s, .Quicklinks, key, action, arg, now_ms)? }
+        []
+    } catch { bloodshed.store.Failed { message } => oops(message) }
+}
+
+/// What placeholders draw on right now.
+pub fn State.context(s: State, argument: str, now_ms: u64) -> bloodshed.snippets.Context needs { std.sys.Random } {
+    let made = (try std.Uuid.v4()).ok()
+    bloodshed.snippets.Context {
+        now_ms,
+        tz_offset_min: s.tz_offset_min,
+        clipboard: bloodshed.clip.newest_text(s.clips),
+        argument: argument.clone(),
+        uuid: if made is .Some(u) { u.text() } else { "" },
+    }
+}
+
+priv fn act_on_item(mut s: State, shelf: Shelf, row_key: str, action: u16, arg: str, now_ms: u64) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs, std.sys.Random } fails { bloodshed.store.Failed } {
+    let (key, typed) = bloodshed.snippets.unkeyed(row_key)
+    let .Some(item) = bloodshed.snippets.find(s.items(shelf), key) else { return oops("It is no longer there") }
+    if action == EDIT { return [bloodshed.wire.Effect.push_view(if shelf == .Snippets { "snippet" } else { "quicklink" }, key)] }
+    if action == DELETE {
+        if arg != YES { return [bloodshed.wire.Effect.confirm("Delete ${item.name}?", YES)] }
+        let next = s.items(shelf)
+        let _was = bloodshed.snippets.remove(mut next, key)
+        s.keep_items(shelf, next)?
+        return []
+    }
+    if action != PASTE && action != COPY { return [] }
+    let c = s.context(if typed.is_empty() { arg } else { typed }, now_ms)
+    if shelf == .Quicklinks {
+        let url = bloodshed.quicklinks.filled(item.body, c)
+        return [if action == PASTE { bloodshed.wire.Effect.open_url(url) } else { bloodshed.wire.Effect.copy_text(url) }]
+    }
+    let e = bloodshed.snippets.expand(item.body, c, false)
+    if action == COPY { return [bloodshed.wire.Effect.copy_text(e.text)] }
+    let paste = bloodshed.wire.Effect.paste_text(e.text)
+    // How far left the cursor goes once the text is in.
+    paste.n0 = e.back.to_i64()
+    [paste]
+}
+
+priv fn act_on_emoji(mut s: State, key: str, action: u16) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    if !bloodshed.emoji.is_known(key) { return oops("There is no such character") }
+    if action >= 10 && action <= 15 {
+        let tone = (action - 10).to_u64()
+        let next = s.settings.clone()
+        next.skin_tone = tone
+        s.keep_settings(next)?
+        return [bloodshed.wire.Effect.settings_changed()]
+    }
+    if action != PASTE && action != COPY { return [] }
+    let shown = bloodshed.emoji.with_tone(key, s.settings.skin_tone)
+    let recents = s.recents.clone()
+    bloodshed.emoji.remember(mut recents, key)
+    // Not worth stopping a paste for.
+    if (try bloodshed.store.save(s.dir, EMOJI_FILE, std.json.encode(Recents { version: 1, recents: recents.clone() }))) is .Ok(_) { s.recents = recents }
+    [if action == PASTE { bloodshed.wire.Effect.paste_text(shown) } else { bloodshed.wire.Effect.copy_text(shown) }]
+}
+
+priv fn act_on_clip(mut s: State, key: str, action: u16, arg: str) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    if action == CLEAR {
+        if arg != YES { return [bloodshed.wire.Effect.confirm("Delete everything that is not pinned?", YES)] }
+        s.clear_clips()?
+        return []
+    }
+    let .Some(c) = bloodshed.clip.find(s.clips, key) else { return oops("It is no longer in the history") }
+    let first = part(c.text, 0, std.text.find(c.text, "\n") ?? c.text.len())
+    match action {
+        PASTE => [bloodshed.wire.Effect.paste_clip(key)],
+        COPY => [bloodshed.wire.Effect.copy_clip(key)],
+        PLAIN => [bloodshed.wire.Effect.paste_text(c.text)],
+        OPEN => [bloodshed.wire.Effect.open_url(c.text.trim())],
+        REVEAL => [bloodshed.wire.Effect.reveal(if c.kind == "image" { c.path.clone() } else { first })],
+        CONVERT => [bloodshed.wire.Effect.push_view("color", c.text.trim())],
+        EDIT => {
+            let next = s.clips.clone()
+            for i in 0..next.len() { if next[i].key == key { next[i].pinned = !next[i].pinned } }
+            s.keep_clips(next, [])?
+            []
+        },
+        DELETE => {
+            let next: Vec<bloodshed.clip.Clip> = []
+            for other in s.clips { if other.key != key { next.push(other.clone()) } }
+            s.keep_clips(next, [c.clone()])?
+            []
+        },
+        _ => [],
+    }
+}
+
+/// Deletes every clip that is not pinned.
+pub fn State.clear_clips(mut s: State) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    let next = s.clips.clone()
+    let gone = bloodshed.clip.trim(mut next, 0, 0, 0)
+    s.keep_clips(next, gone)?
+}

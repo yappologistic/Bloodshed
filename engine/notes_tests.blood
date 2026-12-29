@@ -1,0 +1,14 @@
+namespace bloodshed.notes
+
+test "one line stands for a long text" {
+    assert bloodshed.snippets.first_line("\n  \n  Shopping \nmilk", 80) == "Shopping"
+    let long: str = ""
+    for _i in 0..60u64 { long.push("é") }
+    assert bloodshed.snippets.first_line(long, 80).ends_with("…") && bloodshed.snippets.first_line(long, 80).len() == 83
+}
+
+test "notes come newest first" {
+    let items: Vec<bloodshed.snippets.Item> = [bloodshed.snippets.Item { key: "a", stamp: 1 }, bloodshed.snippets.Item { key: "b", stamp: 3 }, bloodshed.snippets.Item { key: "c", stamp: 3 }]
+    let out = sorted(items)
+    assert out[0].key == "b" && out[1].key == "c" && out[2].key == "a"
+}

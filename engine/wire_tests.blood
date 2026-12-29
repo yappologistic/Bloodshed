@@ -1,0 +1,103 @@
+namespace bloodshed.wire
+
+priv fn sample() -> Vec<Record> {
+    [
+        Record { key: "a", title: "Firefox", keywords: "web browser", icon: "firefox", stamp: 7, flags: 3 },
+        Record { key: "b", title: "Überweisung", subtitle: "~/Büro" },
+        Record { key: "", title: "" },
+    ]
+}
+
+test "records survive the wire" {
+    let back = decode_records(encode_records(sample()))?
+    assert back.len() == 3
+    assert back[0].key == "a" && back[0].title == "Firefox" && back[0].keywords == "web browser"
+    assert back[0].icon == "firefox" && back[0].stamp == 7 && back[0].flags == 3
+    assert back[1].title == "Überweisung" && back[1].subtitle == "~/Büro"
+    assert decode_records(encode_records([]))?.len() == 0
+}
+
+test "every truncation is refused, none traps" {
+    let whole = encode_records(sample())
+    for n in 0..whole.len() {
+        assert (try decode_records(whole[0..n])).is_err()
+    }
+}
+
+test "a count the bytes cannot hold is refused before anything is allocated" {
+    let lie: Vec<u8> = []
+    lie.push_u32_le(3_999_999)
+    lie.push_u64_le(0)
+    assert (try decode_records(lie)).err() == .Some(Refused.Truncated)
+    let huge: Vec<u8> = []
+    huge.push_u32_le(std.u32.MAX)
+    assert (try decode_records(huge)).err() == .Some(Refused.TooMany)
+}
+
+test "text that is not UTF-8 is refused" {
+    let raw = encode_records([Record { key: "k", title: "ab" }])
+    // count, key length, key byte, title length: the title starts at 13.
+    raw.set(13, 255)?
+    assert (try decode_records(raw)).err() == .Some(Refused.BadText)
+}
+
+test "hostile bytes never trap" (seed: u64, mut t: std.Tape) {
+    let base = encode_records(sample())
+    for _n in 0u64..40 {
+        let raw = base.clone()
+        for _k in 0u64..1 + t.pick(6) {
+            raw.set(t.pick(raw.len()), t.pick(256).to_u8())?
+        }
+        let got = try decode_records(raw)
+        // Whatever still decodes must encode to something that decodes to the same thing.
+        if got is .Ok(records) {
+            let again = decode_records(encode_records(records))?
+            assert again.len() == records.len()
+        } else {
+            assert got.is_err()
+        }
+    }
+    assert seed == seed
+}
+
+test "row ids are stable, distinct per kind and never zero" {
+    assert row_id(KIND_APP, "firefox") == row_id(KIND_APP, "firefox")
+    assert row_id(KIND_APP, "firefox") != row_id(KIND_FILE, "firefox")
+    assert row_id(KIND_APP, "") != 0
+}
+
+test "rows and effects are laid out as the contract says" {
+    let out: Vec<u8> = []
+    let row = Row { key: "k", kind: KIND_APP, title: "Hi", score: 0 - 5, section: 2, matches: [Hit { start: 0, len: 1 }], actions: [Action { id: 1, label: "Open", shortcut: "enter" }] }
+    encode_rows([row], 9, 11, mut out)
+    let r = std.bytes.Reader.new(out)
+    assert r.u32_le() == .Some(MAGIC) && r.u32_le() == .Some(1) && r.u32_le() == .Some(9) && r.u32_le() == .Some(11)
+    assert r.u64_le() == .Some(row_id(KIND_APP, "k"))
+    assert r.u8() == .Some(KIND_APP) && r.u8() == .Some(2) && r.u16_le() == .Some(0)
+    assert r.u32_le() == .Some(std.u32.MAX - 4)
+    assert r.u32_le() == .Some(2) && r.skip(2).is_some()
+    assert r.skip(12).is_some()
+    assert r.u16_le() == .Some(1) && r.u16_le() == .Some(0) && r.u16_le() == .Some(1)
+    assert r.u8() == .Some(1) && r.u16_le() == .Some(1) && r.skip(4 + 4 + 4 + 5).is_some()
+    assert r.remaining() == 0
+    let fx: Vec<u8> = []
+    encode_effects([Effect.kill_process(42, true)], mut fx)
+    let e = std.bytes.Reader.new(fx)
+    assert e.u32_le() == .Some(1) && e.u16_le() == .Some(9) && e.skip(8).is_some()
+    assert e.u64_le() == .Some(42) && e.u64_le() == .Some(1) && e.skip(16).is_some() && e.remaining() == 0
+}
+
+pub fn encode_records(records: Vec<Record>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(records.len().to_u32())
+    for r in records {
+        put_text(mut out, r.key)
+        put_text(mut out, r.title)
+        put_text(mut out, r.subtitle)
+        put_text(mut out, r.keywords)
+        put_text(mut out, r.icon)
+        out.push_u64_le(r.stamp)
+        out.push_u32_le(r.flags)
+    }
+    out
+}

@@ -21,7 +21,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RELEASE: ${{ inputs.release && '1' || '' }}
-  PLACEHOLDER_ICON: ${{ inputs.release && '' || '1' }}
 jobs:
   linux:
     name: Linux ${{ matrix.arch }}

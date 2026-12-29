@@ -35,6 +35,34 @@ mod mac {
         done()
     }
 
+    mod keyboard {
+        use objc2_core_foundation::{CFArray, CFDictionary, CFRetained, CFString};
+        use std::ffi::c_void;
+        use std::ptr::NonNull;
+
+        #[link(name = "Carbon", kind = "framework")]
+        unsafe extern "C" {
+            static kTISPropertyInputSourceID: &'static CFString;
+            fn TISCreateInputSourceList(wanted: &CFDictionary, installed: u8) -> Option<NonNull<CFArray>>;
+            fn TISEnableInputSource(source: *const c_void) -> i32;
+            fn TISSelectInputSource(source: *const c_void) -> i32;
+        }
+
+        pub fn choose(id: &str) -> bool {
+            // SAFETY: on the main thread; the list is ours to release and holds its sources.
+            unsafe {
+                let wanted = CFDictionary::from_slices(&[kTISPropertyInputSourceID], &[&*CFString::from_str(id)]);
+                let Some(list) = TISCreateInputSourceList(wanted.as_opaque(), 1) else { return false };
+                let list = CFRetained::from_raw(list);
+                if list.count() == 0 {
+                    return false;
+                }
+                let source = list.value_at_index(0);
+                TISEnableInputSource(source) == 0 && TISSelectInputSource(source) == 0
+            }
+        }
+    }
+
     fn output(program: &str, args: &[&str]) -> String {
         let out = Command::new(program).args(args).output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -236,8 +264,11 @@ mod mac {
         let middle = Rect { x: area.x + 60, y: area.y + 50, w: 500, h: 400 };
         for to in [left, middle] {
             mac.move_window(&second.key, to).unwrap();
+            // Apps choose their own size near the one asked for: TextEdit has given 683 for 684.
+            let close =
+                |now: Rect| (now.x, now.y) == (to.x, to.y) && now.w.abs_diff(to.w) <= 2 && now.h.abs_diff(to.h) <= 2;
             assert!(
-                wait(3, || mac.window_frame(&second.key).unwrap() == to),
+                wait(3, || close(mac.window_frame(&second.key).unwrap())),
                 "{:?} is not {to:?}",
                 mac.window_frame(&second.key)
             );
@@ -267,6 +298,17 @@ mod mac {
         // Elsewhere, someone may have their own pages open in it.
         if std::env::var_os("CI").is_none() {
             return;
+        }
+        // V is where a full stop is on this one, so the shortcut has to be looked up.
+        if keyboard::choose("com.apple.keylayout.Dvorak") {
+            mac.focus_window(&window.key).unwrap();
+            wait(1, || false);
+            mac.paste().unwrap();
+            let twice = "pasted by the test".repeat(2);
+            assert!(wait(10, || output("osascript", &["-e", ask]) == twice), "no text arrived with a Dvorak keyboard");
+            assert!(keyboard::choose("com.apple.keylayout.US"));
+        } else {
+            println!("  the Dvorak keyboard could not be chosen");
         }
         for pid in output("pgrep", &["-x", "TextEdit"]).lines() {
             mac.kill(pid.parse().unwrap(), true).unwrap();

@@ -1,0 +1,200 @@
+/// Folding: the form text takes before it is compared. Lower case, no diacritics, one script for
+/// both kana, Hangul split into its letters so a half-typed syllable already matches.
+namespace bloodshed.fold
+
+/// Folded text and where its words begin. Bit `i` of `starts` is set when byte `i` begins a word;
+/// only the first 64 bytes are described, which is all the matcher reads closely.
+pub struct Folded {
+    pub text: Vec<u8> = []
+    pub starts: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Class {
+    Gap
+    Lower
+    Upper
+    Digit
+    /// A script without case or spaces, where every character can begin a word.
+    Glyph
+}
+
+pub fn text(s: str) -> Folded {
+    let out = Folded {}
+    let from: Vec<u32> = []
+    fold_into(s, mut out.text, mut out.starts, mut from, false)
+    out
+}
+
+/// Fold `s` onto the end of `out`. With `trace`, `from[i]` is the byte of `s` that gave folded byte
+/// `i`, which is how a match finds its way back to the title on screen.
+pub fn fold_into(s: str, mut out: Vec<u8>, mut starts: u64, mut from: Vec<u32>, trace: bool) {
+    let raw: [u8] = s
+    starts = 0
+    if !trace && raw.is_ascii() {
+        ascii_into(raw, mut out, mut starts)
+        return
+    }
+    let base = out.len()
+    let prev = Class.Gap
+    let at: u64 = 0
+    while at < raw.len() {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        let next = at + d.len
+        let class = classify(c)
+        let begins = if class == Class.Glyph { true } else if class == Class.Gap { false }
+            else if class == Class.Upper { prev != Class.Upper || lower_at(s, next) }
+            else if class == Class.Digit { prev != Class.Digit }
+            else { prev != Class.Lower && prev != Class.Upper }
+        let here = out.len()
+        if begins && here - base < 64 { starts |= 1u64 << (here - base) }
+        push_folded(c, mut out)
+        if trace {
+            while from.len() < out.len() - base { from.push(at.to_u32()) }
+        }
+        // A mark that folded to nothing does not end the word it sits in.
+        if out.len() > here { prev = class }
+        at = next
+    }
+}
+
+priv fn lower_at(s: str, at: u64) -> bool {
+    at < s.len() && classify(std.text.decode_char(s, at).c) == Class.Lower
+}
+
+@inline(always) @overflow(wrap)
+priv fn ascii_into(raw: [u8], mut out: Vec<u8>, mut starts: u64) {
+    let n = raw.len()
+    let base = out.len()
+    let v = std.simd.u8x64.load_tail(raw, 0, 0)
+    let up = in_range(v, 'A', 'Z')
+    let lo = in_range(v, 'a', 'z')
+    let dg = in_range(v, '0', '9')
+    // The last byte described has a neighbour outside the vector.
+    let beyond: u64 = if n > 64 && raw[64] >= 'a' && raw[64] <= 'z' { 1 } else { 0 }
+    starts = begins(up, lo, dg, lo >> 1 | beyond << 63)
+    out.push_bytes(raw)
+    let i: u64 = 0
+    while i < n {
+        let c = out[base + i]
+        if c - 65 < 26 { out[base + i] = c | 32 }
+        i += 1
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn in_range(v: simd<u8, 64>, from: u8, to: u8) -> u64 {
+    ((v - std.simd.u8x64.splat(from)) <= std.simd.u8x64.splat(to - from)).bitmask()
+}
+
+/// Word starts from three character classes, sixty-four characters at a time. The last capital of a
+/// run belongs to the word after it: `HTMLParser` is `HTML`, `Parser`. `lo_next` marks the characters
+/// that a small letter follows.
+@inline(always) @overflow(wrap)
+priv fn begins(up: u64, lo: u64, dg: u64, lo_next: u64) -> u64 {
+    let after_letter = (up | lo) << 1
+    let up_starts = up & (~(up << 1) | lo_next)
+    let lo_starts = lo & ~after_letter
+    let dg_starts = dg & ~(dg << 1)
+    up_starts | lo_starts | dg_starts
+}
+
+priv fn classify(c: u32) -> Class {
+    if c < 128 {
+        if c >= 'a' && c <= 'z' { return .Lower }
+        if c >= 'A' && c <= 'Z' { return .Upper }
+        if c >= '0' && c <= '9' { return .Digit }
+        return .Gap
+    }
+    if is_glyph(c) { return .Glyph }
+    if std.text.fold_char(std.text.Char(c)) != c { return .Upper }
+    // Vowel signs of the Indic scripts are marks, yet they sit inside words.
+    if std.text.is_alphanumeric(std.text.Char(c)) || (c >= 0x900 && c < 0x1100) || is_dropped(c) { return .Lower }
+    .Gap
+}
+
+priv fn is_glyph(c: u32) -> bool {
+    (c >= 0x2E80 && c < 0x2FE0) || (c >= 0x3400 && c < 0x4DC0) || (c >= 0x4E00 && c < 0xA000)
+        || (c >= 0xF900 && c < 0xFB00) || (c >= 0x20000 && c < 0x40000)
+}
+
+/// Accents, Arabic and Hebrew points, the kana voicing marks: people leave them out when they type.
+priv fn is_dropped(c: u32) -> bool {
+    (c >= 0x300 && c < 0x370) || (c >= 0x591 && c < 0x5BE) || (c >= 0x64B && c < 0x660) || c == 0x670
+        || (c >= 0x1AB0 && c < 0x1B00) || (c >= 0x1DC0 && c < 0x1E00) || (c >= 0x20D0 && c < 0x2100)
+        || c == 0x3099 || c == 0x309A || (c >= 0xFE00 && c < 0xFE10) || (c >= 0xFE20 && c < 0xFE30)
+        || c == 0x200D || c == 0xAD
+}
+
+/// Hangul consonants as an input method shows them alone, by the leading letter each one becomes.
+priv const LEADS: [u8; 30] = [0, 1, 255, 2, 255, 255, 3, 4, 5, 255, 255, 255, 255, 255, 255, 255, 6, 7, 8, 255, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+
+priv fn push_folded(c: u32, mut out: Vec<u8>) {
+    if c < 128 {
+        out.push(if c >= 'A' && c <= 'Z' { (c + 32).to_u8() } else { c.to_u8() })
+        return
+    }
+    if is_dropped(c) { return }
+    if c >= 0xAC00 && c <= 0xD7A3 {
+        let k = c - 0xAC00
+        let _ = out.push_scalar(0x1100 + k / 588)
+        let _ = out.push_scalar(0x1161 + k % 588 / 28)
+        // A closing consonant is written as the leading letter it would become if typing went on.
+        if k % 28 != 0 { push_tail(k % 28, mut out) }
+        return
+    }
+    if c >= 0x3131 && c < 0x314F {
+        let lead = LEADS[(c - 0x3131).to_u64()]
+        if lead != 255 {
+            let _ = out.push_scalar(0x1100 + lead.to_u32())
+            return
+        }
+    }
+    if c >= 0x314F && c < 0x3164 {
+        let _ = out.push_scalar(0x1161 + c - 0x314F)
+        return
+    }
+    if c >= 0xFF01 && c < 0xFF5F {
+        push_folded(c - 0xFEE0, mut out)
+        return
+    }
+    if c == 0xA0 || c == 0x3000 || (c >= 0x2000 && c < 0x200B) {
+        out.push(' ')
+        return
+    }
+    let low: u32 = std.text.fold_char(std.text.Char(c))
+    if low == 0xDF { out.push_str("ss") }
+    else if low == 0xE6 { out.push_str("ae") }
+    else if low == 0x153 { out.push_str("oe") }
+    else if low == 0xFE { out.push_str("th") }
+    else if low == 0x133 { out.push_str("ij") }
+    else {
+        let b = base_of(low)
+        // Katakana reads as hiragana.
+        let k = if b >= 0x30A1 && b <= 0x30F6 { b - 0x60 } else { b }
+        let _ = out.push_scalar(k)
+    }
+}
+
+/// Closing consonants by index, 1 to 27, as one or two leading letters (`first * 32 + second + 1`).
+priv const TAILS: [u16; 28] = [0, 0, 32, 10, 64, 77, 83, 96, 160, 161, 167, 168, 170, 177, 178, 179, 192, 224, 234, 288, 320, 352, 384, 448, 480, 512, 544, 576]
+
+priv fn push_tail(t: u32, mut out: Vec<u8>) {
+    let pair = TAILS[t.to_u64()].to_u32()
+    let _ = out.push_scalar(0x1100 + pair / 32)
+    if pair % 32 != 0 { let _ = out.push_scalar(0x1100 + pair % 32 - 1) }
+}
+
+priv fn base_of(c: u32) -> u32 {
+    if c > 0xFFFF { return c }
+    let lo: u64 = 0
+    let hi: u64 = BASES.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let e = BASES[mid]
+        if e >> 16 == c { return e & 0xFFFF }
+        if e >> 16 < c { lo = mid + 1 } else { hi = mid }
+    }
+    c
+}

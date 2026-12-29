@@ -1,0 +1,591 @@
+//! What the window knows. Drawing lives in `ui` and `views`; this file never builds an element.
+
+use crate::api::{self, Settings};
+use crate::desk::{Desk, EngineJob, News, Slot};
+use crate::host::{Ask, Host};
+use crate::views::{
+    color::ColorPage, form::FormPage, hosts::HostsPage, list::ListPage, notes::NotesPage, qr::QrPage,
+    rename::RenamePage, resize::ResizePage, settings::SettingsPage, text::TextPage, timers::Timers,
+    welcome::WelcomePage, zones::ZonesPage,
+};
+use bloodshed_engine::{IngestKind, IngestMode, Scope};
+use bloodshed_forge::door::Knell;
+use rune::Tx;
+use serde_json::{Value, json};
+
+pub enum Page {
+    List(Box<ListPage>),
+    Form(Box<FormPage>),
+    Zones(Box<ZonesPage>),
+    Text(Box<TextPage>),
+    Qr(Box<QrPage>),
+    Color(Box<ColorPage>),
+    Rename(Box<RenamePage>),
+    Resize(Box<ResizePage>),
+    Hosts(Box<HostsPage>),
+    Notes(Box<NotesPage>),
+    Timers(Box<rune::TextEdit>),
+    Settings(Box<SettingsPage>),
+    Welcome(Box<WelcomePage>),
+    About,
+}
+
+impl Page {
+    /// Work that closing the window must not lose. Everything else starts over at the search field.
+    pub fn unfinished(&self) -> bool {
+        match self {
+            Page::Form(_) | Page::Hosts(_) | Page::Zones(_) | Page::Welcome(_) => true,
+            Page::Rename(p) => !p.files.is_empty(),
+            Page::Resize(p) => !p.images.is_empty(),
+            Page::Text(p) => !p.is_reading() && !p.input.text.is_empty(),
+            Page::Notes(p) => p.unsaved(),
+            _ => false,
+        }
+    }
+    /// A page somebody works in stays when another app takes the focus. The rest get out of the way.
+    pub fn stays(&self) -> bool {
+        !matches!(self, Page::List(_) | Page::About | Page::Timers(_))
+    }
+
+    /// The field that has the keyboard when the page opens.
+    pub fn first_focus(&self) -> &'static str {
+        match self {
+            Page::List(_) | Page::Timers(_) | Page::Color(_) => "query",
+            Page::Form(_) => "form-0",
+            Page::Text(_) => "text-in",
+            Page::Qr(_) => "qr-in",
+            Page::Rename(_) => "rename-find",
+            Page::Resize(_) => "resize-width",
+            Page::Hosts(_) => "hosts-list",
+            Page::Notes(_) => "note-body",
+            Page::Zones(_) => "zones-canvas",
+            Page::Settings(_) => "settings-tabs",
+            Page::Welcome(_) => "welcome-go",
+            Page::About => "about-back",
+        }
+    }
+}
+
+/// The list of what a row can do.
+#[derive(Default)]
+pub struct Actions {
+    pub query: rune::TextEdit,
+    pub sel: usize,
+}
+
+/// A destructive action waiting for the user to mean it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hold {
+    pub row: u64,
+    pub action: u16,
+    pub token: String,
+    pub prompt: String,
+    pub stage: HoldStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HoldStage {
+    /// Enter has not been pressed since the question appeared.
+    Asked,
+    /// Enter is down; the row fills until this moment on the app clock.
+    Filling { until: f64 },
+}
+pub const HOLD_SECONDS: f64 = bloodshed_forge::Fill::HOLD as f64;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toast {
+    pub title: String,
+    pub body: String,
+    pub bad: bool,
+    pub until: f64,
+}
+
+const DRY: rune::WakeKey = rune::WakeKey::new(0x6472_795f_626c_6f6f);
+
+pub struct State {
+    pub desk: Desk,
+    pub host: Host,
+    /// Never empty: the first page is root search.
+    pub stack: Vec<Page>,
+    pub actions: Option<Actions>,
+    pub hold: Option<Hold>,
+    pub toast: Option<Toast>,
+    pub settings: Settings,
+    pub commands: Vec<Command>,
+    pub timers: Timers,
+    pub icons: crate::icons::Icons,
+    pub visible: bool,
+    /// Only a software renderer is there, so the light profile is on unless the user says otherwise.
+    pub software: bool,
+    pub system_reduced_motion: bool,
+    pub screen_reader: bool,
+    /// Numbers questions to the engine; answers carry the number back.
+    pub seq: u64,
+    pub stage: Option<Box<crate::stage::Stage>>,
+    pub displays: Vec<bloodshed_platform::Display>,
+    pub keep_awake: bool,
+    pub hotkey_trouble: Option<String>,
+    pub frame: bloodshed_forge::Frame,
+    /// Beats while the engine works.
+    pub heart: bloodshed_forge::Heart,
+    pub vein: bloodshed_forge::Vein,
+    /// What the last frame learned about the system. Read back on the next turn.
+    pub seen: std::cell::Cell<Seen>,
+    /// Draw the screen tool in this window, for scenes.
+    pub stage_here: bool,
+    /// A `ctl query` waiting for the answer to this question.
+    pub reply: Option<(u64, String)>,
+    pub cache: std::path::PathBuf,
+    /// How the window comes and goes, and what shows itself on rare days.
+    pub door: bloodshed_forge::Door,
+    pub omens: bloodshed_forge::Omens,
+    pub knock: bloodshed_forge::motion::Knock,
+    /// On its way out: not yet hidden, but no longer listening.
+    leaving: bool,
+    /// The last key, on the app clock.
+    pub touched: f64,
+    /// The last page change went back.
+    pub back_out: bool,
+    /// The text size the window was last sized for.
+    sized: f32,
+    /// What the engine could not do when it started, in words.
+    pub problems: Vec<String>,
+    /// The saved settings have arrived.
+    pub ready: bool,
+    pub watch: std::sync::Arc<std::sync::Mutex<Option<bloodshed_platform::Watch>>>,
+    pub rings_until: Option<f64>,
+    /// Colours picked before, newest first.
+    pub colors: Vec<String>,
+}
+
+/// Something with a key that a hotkey, an alias or `ctl run` can name.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Command {
+    pub key: String,
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub flags: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub software: bool,
+    pub reduced: bool,
+    pub reader: bool,
+}
+
+impl State {
+    pub fn new(desk: Desk, host: Host) -> Self {
+        Self {
+            desk,
+            host,
+            stack: vec![Page::List(Box::new(ListPage::new(Scope::Root)))],
+            actions: None,
+            hold: None,
+            toast: None,
+            settings: Settings::default(),
+            commands: vec![],
+            timers: Timers::default(),
+            icons: crate::icons::Icons::default(),
+            visible: false,
+            software: false,
+            system_reduced_motion: false,
+            screen_reader: false,
+            seq: 0,
+            stage: None,
+            displays: vec![],
+            keep_awake: false,
+            hotkey_trouble: None,
+            frame: bloodshed_forge::Frame::new(),
+            heart: bloodshed_forge::Heart::new(),
+            vein: bloodshed_forge::Vein::new(),
+            colors: vec![],
+            seen: Default::default(),
+            ready: false,
+            watch: Default::default(),
+            rings_until: None,
+            stage_here: false,
+            reply: None,
+            cache: std::env::temp_dir(),
+            problems: vec![],
+            door: Default::default(),
+            omens: Default::default(),
+            knock: Default::default(),
+            leaving: false,
+            touched: 0.0,
+            back_out: false,
+            sized: 1.0,
+        }
+    }
+
+    pub fn page(&self) -> &Page {
+        self.stack.last().expect("root")
+    }
+    pub fn page_mut(&mut self) -> &mut Page {
+        self.stack.last_mut().expect("root")
+    }
+    pub fn list(&self) -> Option<&ListPage> {
+        if let Page::List(p) = self.page() { Some(p) } else { None }
+    }
+    pub fn list_mut(&mut self) -> Option<&mut ListPage> {
+        if let Page::List(p) = self.page_mut() { Some(p) } else { None }
+    }
+
+    pub fn quality(&self) -> bloodshed_forge::Quality {
+        use api::QualityChoice::*;
+        use bloodshed_forge::Quality;
+        match self.settings.quality {
+            Full => Quality::Full,
+            Potato => Quality::Potato,
+            Auto => {
+                if self.software {
+                    Quality::Potato
+                } else {
+                    Quality::Full
+                }
+            }
+        }
+    }
+    pub fn reduced_motion(&self) -> bool {
+        match self.settings.reduced_motion {
+            api::MotionChoice::System => self.system_reduced_motion,
+            api::MotionChoice::On => true,
+            api::MotionChoice::Off => false,
+        }
+    }
+
+    pub fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Asks the engine something cold. The answer goes to `slot`, stamped with the returned number.
+    pub fn call(&mut self, slot: Slot, name: &'static str, body: Value) -> u64 {
+        let seq = self.next_seq();
+        self.desk.ask(EngineJob::Call { slot, seq, name, body });
+        seq
+    }
+
+    /// Runs the current list's question again.
+    pub fn requery(&mut self) {
+        let seq = self.next_seq();
+        let Some(list) = self.list_mut() else { return };
+        list.asked = seq;
+        // An empty question is answered from memory; blood runs for the ones being typed.
+        let typed = !list.query.text.is_empty();
+        let (scope, text) = (list.scope, list.query.text.clone());
+        self.desk.ask(EngineJob::Query { seq, scope, text, limit: if scope == Scope::Emoji { 2000 } else { 200 } });
+        if typed {
+            self.heart.work();
+            self.vein.run();
+        }
+    }
+
+    /// Changes settings here at once and on disk behind it.
+    pub fn change(&mut self, tx: &mut Tx, edit: impl FnOnce(&mut Settings)) {
+        let before = self.settings.clone();
+        edit(&mut self.settings);
+        self.settings_changed(before, tx);
+        let value = serde_json::to_value(&self.settings).expect("settings are plain data");
+        self.call(Slot::SettingsSaved, api::name::SETTINGS_SET, value);
+    }
+
+    /// Puts what differs from `before` into effect.
+    pub fn settings_changed(&mut self, before: Settings, tx: &mut Tx) {
+        let now = &self.settings;
+        if now.hotkey != before.hotkey || now.hotkeys != before.hotkeys {
+            self.host.ask(Ask::Hotkeys);
+        }
+        if now.launch_at_login != before.launch_at_login {
+            self.host.ask(Ask::LoginItem(now.launch_at_login));
+        }
+        if now.file_roots != before.file_roots {
+            crate::index::files(self);
+        }
+        let _ = tx;
+    }
+
+    pub fn push(&mut self, page: Page, tx: &mut Tx) {
+        tx.focus(page.first_focus(), false);
+        self.actions = None;
+        self.hold = None;
+        self.stack.push(page);
+        self.back_out = false;
+        self.entered(tx);
+    }
+
+    /// Asks for whatever the page on top needs to show.
+    pub fn entered(&mut self, tx: &mut Tx) {
+        let scope = self.list().map(|l| l.scope);
+        match scope {
+            Some(Scope::Windows) => crate::index::windows(self),
+            Some(Scope::Processes) => {
+                crate::index::processes(self);
+                tx.wake_after(std::time::Duration::from_secs(2));
+            }
+            _ => {}
+        }
+        if scope.is_some() {
+            self.requery();
+        }
+    }
+
+    /// One step back; false when there is nowhere to go.
+    pub fn back(&mut self, tx: &mut Tx) -> bool {
+        if self.stack.len() < 2 {
+            return false;
+        }
+        crate::views::leaving(self, tx);
+        self.stack.pop();
+        self.back_out = true;
+        self.actions = None;
+        self.hold = None;
+        tx.focus(self.page().first_focus(), false);
+        self.requery();
+        true
+    }
+
+    /// Opens a page by the name the engine uses for it. False if there is none.
+    pub fn open_view(&mut self, view: &str, arg: &str, tx: &mut Tx) -> bool {
+        // One page per kind: opening settings from settings changes nothing.
+        let list = |scope| {
+            let mut p = ListPage::new(scope);
+            if !arg.is_empty() {
+                p.query = field(arg);
+            }
+            Page::List(Box::new(p))
+        };
+        let page = match view {
+            "files" => list(Scope::Files),
+            "clipboard" => list(Scope::Clipboard),
+            "emoji" => list(Scope::Emoji),
+            "snippets" => list(Scope::Snippets),
+            "quicklinks" => list(Scope::Quicklinks),
+            "windows" => list(Scope::Windows),
+            "processes" => list(Scope::Processes),
+            "commands" => list(Scope::Commands),
+            "scripts" => {
+                let page = crate::views::settings::open(self, "scripts");
+                self.push(page, tx);
+                return true;
+            }
+            "snippet" => Page::Form(Box::new(FormPage::snippet(self, arg))),
+            "quicklink" => Page::Form(Box::new(FormPage::quicklink(self, arg))),
+            "zones" => Page::Zones(Box::new(ZonesPage::new(self))),
+            "text" => Page::Text(Box::new(TextPage::new(self, arg))),
+            "qr" => Page::Qr(Box::new(QrPage::new(self, arg))),
+            "color" => Page::Color(Box::new(ColorPage::new(self, arg))),
+            "rename" => Page::Rename(Box::default()),
+            "resize" => Page::Resize(Box::default()),
+            "hosts" => Page::Hosts(Box::new(HostsPage::new(self))),
+            "notes" => Page::Notes(Box::new(NotesPage::new(self))),
+            "timers" => Page::Timers(Box::new(field(""))),
+            "settings" => crate::views::settings::open(self, arg),
+            "welcome" => Page::Welcome(Box::default()),
+            "about" => Page::About,
+            "pick-color" | "ruler" | "capture" | "find-pointer" => {
+                crate::stage::begin(self, view, tx);
+                return true;
+            }
+            _ => return false,
+        };
+        self.push(page, tx);
+        true
+    }
+
+    /// Back to an empty root search, wherever the user was.
+    pub fn start_over(&mut self) {
+        self.stack.truncate(1);
+        self.stack[0] = Page::List(Box::new(ListPage::new(Scope::Root)));
+        (self.actions, self.hold) = (None, None);
+    }
+
+    /// Clears everything a closed launcher has no business remembering.
+    pub fn forget(&mut self) {
+        self.actions = None;
+        self.hold = None;
+        crate::views::notes::save(self);
+        if !self.page().unfinished() {
+            self.start_over();
+            self.requery();
+        }
+    }
+
+    pub fn show(&mut self, token: Option<String>, tx: &mut Tx) {
+        if !self.visible {
+            if std::mem::take(&mut self.leaving) {
+                self.forget();
+            }
+            self.visible = true;
+            self.host.ask(Ask::Show(token));
+            self.door.open(crate::look::of(self), tx);
+            self.omens.opened(&crate::clock::tonight(), &self.heart);
+            self.touch(tx);
+        } else {
+            self.host.ask(Ask::Focus);
+        }
+        tx.focus(self.page().first_focus(), false);
+        crate::index::windows(self);
+    }
+    /// Out of the way at once: something else on the screen is next.
+    pub fn hide(&mut self) {
+        if self.visible || self.leaving {
+            crate::look::sound(self, crate::look::Sound::Close);
+            self.gone();
+        }
+        self.forget();
+    }
+    /// The user is done with it. It leaves the way it came.
+    pub fn close(&mut self, tx: &mut Tx) {
+        if self.visible {
+            (self.visible, self.leaving) = (false, true);
+            self.door.close(crate::look::of(self), tx);
+            crate::look::sound(self, crate::look::Sound::Close);
+        }
+    }
+    fn gone(&mut self) {
+        (self.visible, self.leaving) = (false, false);
+        self.host.ask(Ask::Hide);
+        // Pictures and switches are cheap to make again and not worth keeping out of sight.
+        self.icons.forget();
+        crate::look::rest();
+    }
+    /// A key was pressed: blood left alone too long is dry, and a touch wets it.
+    pub fn touch(&mut self, tx: &mut Tx) {
+        self.touched = tx.clock();
+        tx.wake_at_key(DRY, self.touched + bloodshed_forge::Omens::DRIES_AFTER);
+        self.dry(false);
+    }
+    fn dry(&self, dry: bool) {
+        if let Some(list) = self.list() {
+            self.omens.untouched(dry, &list.pool);
+        }
+    }
+
+    pub fn tell(&mut self, title: impl Into<String>, body: impl Into<String>, tx: &mut Tx) {
+        self.toast(title.into(), body.into(), false, tx);
+    }
+    pub fn complain(&mut self, title: impl Into<String>, body: impl Into<String>, tx: &mut Tx) {
+        self.toast(title.into(), body.into(), true, tx);
+    }
+    fn toast(&mut self, title: String, body: String, bad: bool, tx: &mut Tx) {
+        if bad {
+            crate::look::sound(self, crate::look::Sound::Refuse);
+            self.knock.strike(self.reduced_motion());
+        }
+        let words = title.len() + body.len();
+        let until = tx.clock() + 2.4 + (words as f64 * 0.045).min(5.0);
+        tx.announce(
+            format!("{title}. {body}"),
+            if bad { rune::LiveRegion::Assertive } else { rune::LiveRegion::Polite },
+        );
+        tx.wake_at(until);
+        self.toast = Some(Toast { title, body, bad, until });
+    }
+}
+
+/// A one-line field holding `text`, caret at the end.
+pub fn field(text: &str) -> rune::TextEdit {
+    rune::TextEdit::new(text)
+}
+
+/// Runs at the start of every frame and on every wake.
+pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    while let Some(news) = s.desk.news() {
+        hear(s, news, tx);
+        changed = true;
+    }
+    let seen = s.seen.get();
+    if (s.software, s.system_reduced_motion, s.screen_reader) != (seen.software, seen.reduced, seen.reader) {
+        (s.software, s.system_reduced_motion, s.screen_reader) = (seen.software, seen.reduced, seen.reader);
+        changed = true;
+    }
+    let now = tx.clock();
+    if s.toast.as_ref().is_some_and(|t| t.until <= now) {
+        s.toast = None;
+        changed = true;
+    }
+    if let Some(Hold { stage: HoldStage::Filling { until }, .. }) = &s.hold
+        && *until <= now
+    {
+        let Hold { row, action, token, .. } = s.hold.take().unwrap();
+        s.desk.ask(EngineJob::Act { row, action, arg: token });
+        changed = true;
+    }
+    match s.door.tick(now, &s.heart, s.list().map(|l| &l.pool), tx) {
+        Knell::Landed => crate::look::sound(s, crate::look::Sound::Open),
+        Knell::Gone if s.leaving => {
+            s.gone();
+            s.forget();
+        }
+        _ => {}
+    }
+    if s.visible && now - s.touched >= bloodshed_forge::Omens::DRIES_AFTER {
+        s.dry(true);
+    }
+    if s.sized != s.settings.text_scale {
+        s.sized = s.settings.text_scale;
+        tx.resize_window(crate::ui::window(s.sized));
+        changed = true;
+    }
+    changed |= s.heart.tick(now, tx);
+    changed |= crate::views::tick(s, now, tx);
+    crate::host::settle(s);
+    changed
+}
+
+fn hear(s: &mut State, news: News, tx: &mut Tx) {
+    match news {
+        News::Rows { seq, rows } => crate::views::list::land(s, seq, rows, tx),
+        News::Effects { row, action, agreed, effects } => match effects {
+            Ok(effects) => crate::effects::perform(s, effects, Some((row, action)), agreed, tx),
+            Err(why) => s.complain("That did not work", why, tx),
+        },
+        News::Reply { slot, seq, value } => crate::views::answer(s, slot, seq, value, tx),
+        News::Records { kind, records } => s.desk.ask(EngineJob::Ingest { kind, mode: IngestMode::Replace, records }),
+        News::Batch { kind, mode, records } => s.desk.ask(EngineJob::Ingest { kind, mode, records }),
+        News::Ingested(kind) => {
+            let shows = s.list().is_some_and(|l| match kind {
+                IngestKind::Apps | IngestKind::Scripts => l.scope == Scope::Root || l.scope == Scope::Commands,
+                IngestKind::Files => matches!(l.scope, Scope::Root | Scope::Files),
+                IngestKind::Windows => matches!(l.scope, Scope::Root | Scope::Windows),
+                IngestKind::Processes => l.scope == Scope::Processes,
+                IngestKind::Clip => matches!(l.scope, Scope::Root | Scope::Clipboard),
+            });
+            if shows {
+                s.requery();
+            }
+        }
+        News::Failed { what, why } => s.complain(format!("Could not {what}"), why, tx),
+        News::Told { title, body } => s.tell(title, body, tx),
+        News::Displays(displays) => s.displays = displays,
+        News::Shot(shot) => crate::stage::shot(s, *shot, tx),
+        News::Files(outcome) => crate::views::files(s, outcome, tx),
+        News::Pointer { x, y } => crate::stage::rings(s, x, y, tx),
+        News::ScreenRefused(why) => crate::stage::refused(s, why, tx),
+        News::Import(text) => {
+            s.call(Slot::Imported, api::name::SETTINGS_IMPORT, json!({ "json": text }));
+        }
+        News::Picture { png, paste } => crate::clip::picture(s, png, paste, tx),
+        News::Act { row, action, arg } => s.desk.ask(EngineJob::Act { row, action, arg }),
+        News::Colors(colors) => s.colors = colors,
+        News::CopyText(text) => {
+            tx.copy(text);
+            s.tell("Copied", "", tx);
+        }
+        News::ScriptSaid { title, body } => {
+            let page = crate::views::text::TextPage::reading(title, &body);
+            s.push(Page::Text(Box::new(page)), tx);
+            s.show(None, tx);
+        }
+        News::AppsChanged => crate::index::apps(s),
+    }
+}
+
+/// `json!({})`, spelled once.
+pub fn nothing() -> Value {
+    json!({})
+}

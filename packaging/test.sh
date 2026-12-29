@@ -7,7 +7,7 @@ if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ]; then
   trap 'kill %1' EXIT
   export DISPLAY=:99
   sleep 1
-  dbus-run-session -- bash -c 'openbox & "$@"' _ "${run[@]}"
+  dbus-run-session -- bash -c 'openbox & until xdotool get_num_desktops >/dev/null 2>&1; do sleep 0.1; done; sleep 0.5; "$@"' _ "${run[@]}"
 else
   "${run[@]}"
 fi

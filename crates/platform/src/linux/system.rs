@@ -1,10 +1,10 @@
 //! Locking, sleeping, ending the session, and keeping the screen on.
 
 use super::dbus::{Bus, Method, call, call_for, connect, on};
-use super::env::{Env, Session};
+use super::env::{Env, Session, command};
 use super::process::running;
 use crate::{Failure, Result, System};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use zbus::block_on;
 
@@ -176,7 +176,7 @@ fn lock_without_desktop(env: &Env) -> Result<()> {
             "No screen locker was found. Install one, such as swaylock or i3lock.".into(),
         ));
     };
-    let mut command = Command::new(path);
+    let mut command = command(path);
     if name.ends_with("-command") {
         command.arg("-lock");
     }

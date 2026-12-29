@@ -3,7 +3,9 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") { return; }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging");
     let (icon, manifest) = (folder.join("icon/bloodshed.ico"), folder.join("windows/bloodshed.manifest"));
     println!("cargo:rerun-if-changed={}", icon.display());

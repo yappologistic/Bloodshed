@@ -10,3 +10,15 @@ rune.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "stone"
+path = "tools/stone.rs"
+
+[[example]]
+name = "icon"
+path = "tools/icon.rs"
+
+[[example]]
+name = "sounds"
+path = "tools/sounds.rs"

@@ -1,12 +1,194 @@
-use bloodshed_forge::ink;
-use rune::{AppSpec, Cx, El, col, text};
+//! Bloodshed's window, and everything it does with the machine.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[derive(Default)]
-struct State;
+mod api;
+mod cli;
+mod clip;
+mod clock;
+mod desk;
+mod effects;
+mod files;
+mod host;
+mod icons;
+mod index;
+mod input;
+mod keys;
+mod look;
+#[cfg(any(test, debug_assertions))]
+mod scenes;
+mod scripts;
+mod stage;
+mod state;
+#[cfg(test)]
+mod tests;
+mod tray;
+mod ui;
+mod views;
 
-fn view(_: &State, _: &mut Cx<State>) -> El {
-    col().w_full().h_full().center().fill(ink::VOID)
-        .child(text(format!("Bloodshed, engine {}", bloodshed_engine::abi_version())).color(ink::BONE))
+use bloodshed_platform::Platform;
+use desk::{Desk, Slot};
+use rune::{App, AppSpec, RendererKind, Tx, WindowOptions};
+use serde_json::json;
+use state::State;
+use std::sync::Arc;
+
+const ID: &str = "io.github.yappologistic.Bloodshed";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Drawing scenes to files needs neither the engine nor the desktop.
+    #[cfg(debug_assertions)]
+    if scenes::wanted(&args) {
+        return scenes::run();
+    }
+    let order = match cli::read(&args) {
+        Ok(order) => order,
+        Err((words, code)) => {
+            if code == 0 {
+                print!("{words}")
+            } else {
+                eprint!("{words}")
+            }
+            std::process::exit(code)
+        }
+    };
+    // One name for the desktop entry, the login item and the taskbar.
+    rune::set_app_id(ID);
+    let platform: Arc<dyn Platform> = Arc::from(bloodshed_platform::current());
+    let control = args.first().is_some_and(|a| a == "ctl");
+    if control && cli::token(&args).is_none() {
+        std::process::exit(cli::control(&args, &platform.paths().cache));
+    }
+    // Another copy is running: it has the arguments now and does the rest.
+    if !rune::single_instance(ID) {
+        return;
+    }
+    if control {
+        eprintln!("Bloodshed is not running. Start it with `bloodshed` or `bloodshed --background`.");
+        std::process::exit(1);
+    }
+    let data = desk::data_dir(platform.as_ref());
+    let cache = platform.paths().cache;
+    let desk = Desk::threads(move || open_engine(&data), platform);
+    let app = App::new(spec()).init(move || {
+        let mut s = State::new(desk, host::Host::default());
+        s.cache = cache;
+        s
+    });
+    let me = app.handle();
+    let first = me.clone();
+    let app = window(app).app_id(ID).on_ready(move |_| {
+        let (handle, order) = (first.clone(), order.clone());
+        first.update(move |s, tx| {
+            s.host.handle = Some(handle);
+            start(s, tx);
+            cli::obey(s, order, std::env::var("XDG_ACTIVATION_TOKEN").ok(), None, tx);
+        });
+    });
+    tray::start(me);
+    app.run();
 }
 
-fn main() { rune::run(AppSpec::<State>::new("Bloodshed", (760.0, 480.0), State::default, view)); }
+/// The engine itself, or something that says why there is none.
+fn open_engine(data: &std::path::Path) -> desk::Opened {
+    match bloodshed_engine::Blood::open(data) {
+        Ok(engine) => {
+            let indexer = engine.indexer();
+            (Box::new(engine), Some(indexer))
+        }
+        Err(why) => (Box::new(desk::Shut(why)), None),
+    }
+}
+
+pub fn spec() -> AppSpec<State> {
+    AppSpec {
+        fonts: bloodshed_forge::script::FONTS,
+        families: bloodshed_forge::script::FAMILIES,
+        setup: Some(|s: &mut State, waker| {
+            s.desk.wake_with(waker.clone());
+            s.icons.start(waker);
+        }),
+        poll: Some(state::poll),
+        ..AppSpec::new("Bloodshed", ui::window(1.0), || unreachable!("the state is given"), root)
+    }
+}
+
+fn root(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    s.seen.set(state::Seen {
+        software: cx.renderer_kind() == RendererKind::Cpu,
+        reduced: cx.system_reduced_motion(),
+        reader: cx.system_screen_reader(),
+    });
+    if s.stage_here {
+        return stage::view(s, cx);
+    }
+    ui::view(s, cx)
+}
+
+fn window(app: App<State>) -> App<State> {
+    app.keep_running()
+        .accessory()
+        .window_options(
+            WindowOptions::launcher_panel()
+                .always_on_top(true)
+                .linux(|l| l.skip_taskbar(true))
+                .windows(|w| w.skip_taskbar(true)),
+        )
+        .prewarm_shaders(bloodshed_forge::shaders())
+        .on_key_capture(input::down)
+        .on_key_up_capture(input::up)
+        .on_focus(|s: &mut State, focused, tx| {
+            // Another app took over. A list gets out of the way; work in progress stays.
+            if !focused && s.visible && !s.page().stays() && s.stage.is_none() {
+                s.close(tx);
+                host::settle(s);
+            }
+        })
+        .on_clipboard_change(clip::changed)
+        .on_open_args(|s: &mut State, given, tx| {
+            let args: Vec<String> = given
+                .args
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .skip_while(|a| !a.starts_with('-') && a != "ctl")
+                .collect();
+            if let Ok(order) = cli::read(&args) {
+                let activation = tx.activation_token().map(str::to_owned);
+                cli::obey(s, order, activation, cli::token(&args), tx);
+            }
+        })
+        .on_reopen(|s: &mut State, _, tx| {
+            s.show(None, tx);
+            host::settle(s);
+            true
+        })
+}
+
+/// Once, when the window and its state are there.
+fn start(s: &mut State, tx: &mut Tx) {
+    s.call(Slot::Settings, api::name::SETTINGS_GET, json!({}));
+    s.call(Slot::Commands, api::name::COMMAND_LIST, json!({}));
+    s.call(Slot::Problems, api::name::TOOLS_PROBLEMS, json!({}));
+    s.requery();
+    views::color::load(s);
+    index::everything(s);
+    let tell = s.desk.reporter();
+    let watched = s.watch.clone();
+    s.desk.deed(move |os| {
+        *watched.lock().unwrap() = os.watch_apps(Box::new(move || tell(desk::News::AppsChanged))).ok();
+        None
+    });
+    host::settle(s);
+    let _ = tx;
+}
+
+/// The first run shows itself, unless it was started quietly.
+pub fn welcome_if_new(s: &mut State, tx: &mut Tx) {
+    if !s.ready {
+        s.ready = true;
+        s.host.ask(host::Ask::Hotkeys);
+    }
+    if !s.settings.first_run_done && s.visible && s.stack.len() == 1 {
+        s.open_view("welcome", "", tx);
+    }
+}

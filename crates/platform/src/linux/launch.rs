@@ -2,7 +2,7 @@
 
 use super::dbus::{Bus, Method, Options, call};
 use super::desktop::{Start, start};
-use super::env::{Env, Session};
+use super::env::{Env, Session, command};
 use crate::{Failure, Result};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -18,7 +18,7 @@ pub fn app(env: &Env, key: &str, token: Option<String>) -> Result<()> {
         Start::Bus { id, action } => activate(&id, &action, token.as_deref()),
         Start::Command { args, folder, terminal } => {
             let args = if terminal { in_terminal(env, args)? } else { args };
-            let mut command = Command::new(&args[0]);
+            let mut command = command(&args[0]);
             command.args(&args[1..]).current_dir(folder.as_ref().unwrap_or(&env.home));
             if let Some(token) = &token {
                 command.env("XDG_ACTIVATION_TOKEN", token).env("DESKTOP_STARTUP_ID", token);
@@ -174,7 +174,7 @@ pub fn open(env: &Env, target: &str, token: Option<String>) -> Result<()> {
     let Some((program, words)) = opener else {
         return Err(Failure::Unsupported("Opening files and links needs xdg-utils, which is not installed.".into()));
     };
-    let mut command = Command::new(&program);
+    let mut command = command(&program);
     command
         .args(words)
         .arg(target)

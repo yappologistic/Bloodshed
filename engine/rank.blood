@@ -1,0 +1,615 @@
+/// How well a query names a thing. The score is a tier first and a fraction second, so a title that
+/// starts with what was typed always beats one that merely contains it:
+///
+///     1000        the whole title
+///     900 to 980  the title starts with it
+///     800 to 870  the initials of its words: "vsc" is Visual Studio Code
+///     740 to 860  a later word starts with it
+///     570 to 700  pieces, each starting a word: "visco", "gchr"
+///     600, 640    a keyword starts with it, or is it
+///     480 to 560  somewhere inside a word
+///     330 to 480  one or two slips of the finger away
+///     100 to 330  its letters in order, close together, from the start of a word
+///
+/// One title is scored in a handful of vector compares. Nothing here allocates per title.
+namespace bloodshed.rank
+
+pub struct Term {
+    pub text: Vec<u8>
+    pub mask: u64
+    /// The bit of its first letter.
+    pub lead: u64
+    /// All of its [[pairs_of]].
+    pub pairs: u64
+    /// For every letter but the first: the bit of its pair with the one before, then its own bit.
+    pub links: Vec<Link>
+}
+
+@derive(Copy)
+pub struct Link {
+    pub pair: u64
+    pub letter: u64
+}
+
+/// A query, folded once and used for every title.
+pub struct Query {
+    /// The whole query with single spaces.
+    pub phrase: Vec<u8> = []
+    pub terms: Vec<Term> = []
+    /// Letters every match must contain somewhere.
+    pub mask: u64 = 0
+}
+
+/// `bits` marks the matched bytes of the folded title, counted from `base`.
+@derive(Copy)
+pub struct Found {
+    pub score: i32 = 0
+    pub bits: u64 = 0
+    pub base: u32 = 0
+}
+
+/// Longest term the matcher follows. More typing than this narrows nothing further.
+pub const MAX_TERM: u64 = 48
+pub const MAX_TERMS: u64 = 8
+/// Past this many letters only a run counts; nobody types that many in pieces.
+const MAX_PIECED: u64 = 24
+
+pub const BEST: i32 = 1000
+/// Above this the query names the start of a word; below it the match is a guess.
+pub const SOLID: i32 = 560
+/// The most that loose letters are worth.
+pub const LOOSE: i32 = 330
+/// The same with two jumps into the middle of a word, the most there may be.
+pub const LOOSEST: i32 = 290
+pub const MAX_BREAKS: u64 = 2
+
+pub fn compile(q: str) -> Query {
+    let whole = bloodshed.fold.text(q)
+    let out = Query {}
+    let at: u64 = 0
+    let n = whole.text.len()
+    while at < n {
+        while at < n && whole.text[at] == ' ' { at += 1 }
+        let from = at
+        while at < n && whole.text[at] != ' ' { at += 1 }
+        if at > from && out.terms.len() < MAX_TERMS {
+            if out.phrase.len() > 0 { out.phrase.push(' ') }
+            out.phrase.push_bytes(whole.text.view_of()[from..at])
+            let end = std.num.min(at, from + MAX_TERM)
+            let piece: Vec<u8> = whole.text.slice(from, end)
+            let mask = mask_of(piece)
+            out.mask |= mask
+            let links: Vec<Link> = []
+            for k in 1..piece.len() {
+                links.push(Link { pair: pair_bit(piece[k - 1], piece[k]), letter: 1u64 << letter_bit(piece[k]) })
+            }
+            let pairs = pairs_of(piece)
+            out.terms.push(Term { lead: 1u64 << letter_bit(piece[0]), text: piece, mask, pairs, links })
+        }
+    }
+    if out.phrase.len() > MAX_TERM { out.phrase.truncate(MAX_TERM) }
+    out
+}
+
+pub fn Query.is_empty(q: Query) -> bool { q.terms.is_empty() }
+
+/// Whether everything `q` refuses, `longer` refuses too: then its misses need no second look.
+pub fn Query.narrows_to(q: Query, longer: Query) -> bool {
+    if q.terms.is_empty() || q.terms.len() > longer.terms.len() { return false }
+    for i in 0..q.terms.len() {
+        if !std.bytes.starts_with(longer.terms[i].text, q.terms[i].text) { return false }
+    }
+    true
+}
+
+/// The bit a folded byte sets in a letter mask. Letters and digits have their own; the rest share.
+@inline(always)
+pub fn letter_bit(b: u8) -> u64 {
+    if b >= 'a' && b <= 'z' { (b - 97).to_u64() }
+    else if b >= '0' && b <= '9' { (b - 22).to_u64() }
+    else { 36 + (b % 28).to_u64() }
+}
+
+pub fn mask_of(folded: [u8]) -> u64 {
+    let m: u64 = 0
+    for b in folded {
+        if b != ' ' { m |= 1u64 << letter_bit(b) }
+    }
+    m
+}
+
+/// Letters that begin a word within the first 64 bytes.
+pub fn initials_of(folded: [u8], starts: u64) -> u64 {
+    let m: u64 = 0
+    let left = starts
+    while left != 0 {
+        m |= 1u64 << letter_bit(folded[left.trailing_zeros()])
+        left &= left - 1
+    }
+    m
+}
+
+/// Every pair of neighbouring bytes, hashed to one of 64 bits.
+@overflow(wrap)
+pub fn pairs_of(folded: [u8]) -> u64 {
+    let m: u64 = 0
+    let i: u64 = 1
+    while i < folded.len() {
+        m |= pair_bit(folded[i - 1], folded[i])
+        i += 1
+    }
+    m
+}
+
+@inline(always) @overflow(wrap)
+priv fn pair_bit(a: u8, b: u8) -> u64 { 1u64 << ((a.to_u64() * 37 + b.to_u64() * 11) & 63) }
+
+/// What is known about a title without reading it.
+@derive(Copy)
+pub struct Sketch {
+    pub initials: u64
+    pub pairs: u64
+    pub len: u64
+    /// How many words it has, and its first byte.
+    pub words: u64
+    pub head: u8
+}
+
+/// The best a term can score in a title, judged from its sketch. 0 is no match at all.
+///
+/// A run needs every pair. Pieces need, at each letter, the pair or a word that begins there.
+/// Failing both, only loose letters are left, and they start at a word.
+@inline(always) @overflow(wrap)
+pub fn outlook(t: Term, s: Sketch) -> i32 {
+    let n = t.text.len()
+    if n > s.len { return 0 }
+    let begins = s.initials & t.lead != 0
+    let runs = s.pairs & t.pairs == t.pairs
+    let share = (60 * n / s.len).to_i32()
+    if runs {
+        if s.head == t.text[0] { return if n == s.len { BEST } else { 920 + share } }
+        if !begins { return 499 + share }
+        if n == 1 { return 792 + share }
+    } else if !begins { return 0 }
+    // One word per letter is the only way pieces score above a word's start.
+    if s.words >= n && t.mask & s.initials == t.mask { return 870 }
+    if runs { return 792 + share }
+    let breaks: u64 = 0
+    let cuts: i32 = 0
+    for l in t.links {
+        if l.pair & s.pairs == 0 {
+            cuts += 1
+            if l.letter & s.initials == 0 { breaks += 1 }
+        }
+    }
+    // Every missing pair is a cut, and each cut past the first costs.
+    if breaks == 0 { std.num.max(700 + (40 * n / s.len).to_i32() - 25 * (cuts - 1), 570) }
+    else if breaks < MAX_BREAKS { LOOSE }
+    else if breaks == MAX_BREAKS { LOOSEST }
+    else { 0 }
+}
+
+/// A folded title ready to be compared: its first 64 bytes in one vector, and where it lies.
+/// `text` may run on past the title; `len` says where it ends.
+pub struct Hay {
+    v: simd<u8, 64>
+    valid: u64
+    starts: u64
+    at: u64
+    len: u64
+}
+
+@inline(always) @overflow(wrap)
+pub fn Hay.of(text: [u8], at: u64, len: u64, starts: u64) -> Hay {
+    let valid = low_bits(len)
+    Hay { v: std.simd.u8x64.load_tail(text, at, 0), valid, starts: starts & valid, at, len }
+}
+
+/// Where in the first 64 bytes `b` occurs.
+@inline(always)
+priv fn Hay.places(h: Hay, b: u8) -> u64 {
+    (h.v == std.simd.u8x64.splat(b)).bitmask() & h.valid
+}
+
+@inline(always) @overflow(wrap)
+priv fn low_bits(n: u64) -> u64 { if n >= 64 { std.u64.MAX } else { (1u64 << n) - 1 } }
+
+@inline(always)
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128
+}
+
+/// Score one term against one title. `text` is the buffer `h` was made from.
+@inline
+pub fn score_term(t: [u8], text: [u8], h: Hay) -> Found { score_within(t, text, h, BEST) }
+
+/// [[score_term]] told by [[outlook]] what the best outcome is, so it need not try for more.
+@inline @overflow(wrap)
+pub fn score_within(t: [u8], text: [u8], h: Hay, most: i32) -> Found {
+    let n = t.len()
+    if n == 0 || n > h.len { return Found {} }
+    let first = h.places(t[0])
+    if most <= LOOSE && h.len <= 64 { return score_scatter(t, h, first & h.starts) }
+    let run = first
+    let k: u64 = 1
+    while k < n && run != 0 {
+        run &= h.places(t[k]) >> k
+        k += 1
+    }
+    let share = (60 * n / h.len).to_i32()
+    if run & 1 == 1 {
+        let whole = if ends_word(text, h, n) { 20i32 } else { 0i32 }
+        let score = if n == h.len { BEST } else { 900 + share + whole }
+        return Found { score, bits: low_bits(n) }
+    }
+    let heads = run & h.starts
+    if heads != 0 {
+        let p = heads.trailing_zeros()
+        let word = (h.starts & low_bits(p)).popcount()
+        let whole = if ends_word(text, h, p + n) { 20i32 } else { 0i32 }
+        let score = 780 + share + whole - std.num.min(word * 8, 40).to_i32()
+        return Found { score, bits: low_bits(n) << p }
+    }
+    let best = Found {}
+    if run != 0 {
+        let p = run.trailing_zeros()
+        best = Found { score: 500 + share - std.num.min(p, 20).to_i32(), bits: low_bits(n) << p }
+    }
+    if n > 1 && first & h.starts != 0 {
+        if may_piece(t, h, first & h.starts) {
+            let pieces = score_pieces(t, text, h)
+            if pieces.score > best.score { best = pieces }
+        }
+        if best.score == 0 { best = score_scatter(t, h, first & h.starts) }
+    }
+    if h.len > 64 && best.score < 740 {
+        let far = score_far(t, text, h)
+        if far.score > best.score { best = far }
+    }
+    best
+}
+
+@inline(always) @overflow(wrap)
+priv fn ends_word(text: [u8], h: Hay, end: u64) -> bool {
+    end >= h.len || (end < 64 && (h.starts >> end) & 1 == 1) || !is_word_byte(text[h.at + end])
+}
+
+/// Whether [[score_pieces]] can succeed, in one step per letter: `at` holds every place the letters
+/// so far could end if each run began a word, counting any number of skipped words.
+@inline(always) @overflow(wrap)
+priv fn may_piece(t: [u8], h: Hay, from: u64) -> bool {
+    let at = from
+    let k: u64 = 1
+    while k < t.len() && at != 0 {
+        let later = h.starts & ~(at ^ (at - 1))
+        at = h.places(t[k]) & ((at << 1) | later)
+        k += 1
+    }
+    at != 0
+}
+
+/// The query cut into runs that each begin a word, in order. Fewest runs and fewest words skipped wins.
+@inline(never) @overflow(wrap)
+priv fn score_pieces(t: [u8], text: [u8], h: Hay) -> Found {
+    let n = t.len()
+    if n > MAX_PIECED { return Found {} }
+    let title = text[h.at..h.at + std.num.min(h.len, 64)]
+    let cost: [u16; 25] = [65535; 25]
+    let runs: [u8; 25] = [0; 25]
+    let last: [u8; 25] = [0; 25]
+    let hits: [u64; 25] = [0; 25]
+    cost[0] = 0
+    // Bit k: the first k letters are spoken for by the words so far.
+    let reach: u64 = 1
+    let word: u64 = 0
+    let left = h.starts
+    while left != 0 {
+        let s = left.trailing_zeros()
+        left &= left - 1
+        word += 1
+        let c = title[s]
+        // High to low, so that one word is never used twice.
+        let todo = reach & low_bits(n)
+        while todo != 0 {
+            let k: u64 = 63 - todo.leading_zeros()
+            todo ^= 1u64 << k
+            if t[k] != c { continue }
+            // Past two skipped words the letters are a coincidence.
+            if k > 0 && word - 1 - last[k].to_u64() > 2 { continue }
+            let price = cost[k] + 25 + ((word - 1 - last[k].to_u64()) * 8).to_u16()
+            let j: u64 = 1
+            loop {
+                let to = k + j
+                if price < cost[to] {
+                    cost[to] = price
+                    runs[to] = runs[k] + 1
+                    last[to] = word.to_u8()
+                    hits[to] = hits[k] | (low_bits(j) << s)
+                    reach |= 1u64 << to
+                }
+                if to >= n || s + j >= title.len() || t[to] != title[s + j] { break }
+                j += 1
+            }
+        }
+    }
+    if cost[n] == 65535 { return Found {} }
+    let pieces = runs[n].to_u64()
+    let skipped = (cost[n].to_u64() - pieces * 25) / 8
+    let off = std.num.min(skipped * 8, 60).to_i32()
+    let score: i32 = 0
+    if pieces == n {
+        let lead = if hits[n] & h.starts & (0 - h.starts) != 0 { 30i32 } else { 0i32 }
+        let every = if pieces == word { 40i32 } else { 0i32 }
+        score = 800 - off + lead + every
+    } else {
+        let split = (std.num.min(pieces, 8).to_i32() - 2) * 25
+        score = std.num.max(700 + (40 * n / h.len).to_i32() - split - off, 570)
+    }
+    Found { score, bits: hits[n] }
+}
+
+/// Letters in order with small gaps, starting at a word. A longer query can only do worse, which
+/// is what lets a search narrow as the user types.
+@inline(never) @overflow(wrap)
+priv fn score_scatter(t: [u8], h: Hay, heads: u64) -> Found {
+    let n = t.len()
+    let best = Found {}
+    let left = heads
+    while left != 0 {
+        let s = left.trailing_zeros()
+        left &= left - 1
+        let p = s
+        let bits = 1u64 << s
+        let gaps: u64 = 0
+        let breaks: u64 = 0
+        let k: u64 = 1
+        while k < n {
+            let next = h.places(t[k]) & ~low_bits(p + 1)
+            if next == 0 { break }
+            let q = next.trailing_zeros()
+            if q - p > 8 { break }
+            if q - p > 1 && (h.starts >> q) & 1 == 0 {
+                breaks += 1
+                if breaks > MAX_BREAKS { break }
+            }
+            gaps += q - p - 1
+            bits |= 1u64 << q
+            p = q
+            k += 1
+        }
+        if k == n && gaps <= 14 {
+            let words = (bits & h.starts).popcount().to_i32()
+            let score = std.num.clamp(230 + (60 * n / h.len).to_i32() + 10 * words - 6 * gaps.to_i32(), 100, if breaks == MAX_BREAKS { LOOSEST } else { LOOSE })
+            if score > best.score { best = Found { score, bits } }
+        }
+    }
+    best
+}
+
+/// Titles past 64 bytes: only whole runs count out there.
+@cold
+priv fn score_far(t: [u8], text: [u8], h: Hay) -> Found {
+    let title = text[h.at..h.at + h.len]
+    let from: u64 = 65 - t.len()
+    let best = Found {}
+    while from + t.len() <= title.len() {
+        let p = std.bytes.find(title, from, title.len(), t)
+        if p >= title.len() { break }
+        if !is_word_byte(title[p - 1]) {
+            return Found { score: 740, bits: low_bits(t.len()), base: p.to_u32() }
+        }
+        if best.score == 0 { best = Found { score: 480, bits: low_bits(t.len()), base: p.to_u32() } }
+        from = p + 1
+    }
+    best
+}
+
+/// Score a whole query against a title. Every term has to be there.
+@inline
+pub fn score_hay(q: Query, text: [u8], h: Hay) -> Found {
+    if q.terms.len() == 1 { return score_term(q.terms[0].text, text, h) }
+    if q.terms.is_empty() { return Found {} }
+    let whole = score_term(q.phrase, text, h)
+    if whole.score >= 740 { return whole }
+    let sum: i32 = 0
+    let bits: u64 = 0
+    for t in q.terms {
+        let f = score_term(t.text, text, h)
+        if f.score == 0 { return Found {} }
+        sum += f.score
+        if f.base == 0 { bits |= f.bits }
+    }
+    // Said in pieces is worth a little less than said in one breath.
+    Found { score: std.num.max(sum / q.terms.len().to_i32() - 30, 60), bits }
+}
+
+/// Keywords are a bag of words: whole words and the starts of words count, and nothing else.
+/// `folded` is their folded text.
+pub fn score_keywords(t: [u8], folded: [u8]) -> i32 {
+    if t.len() < 2 || folded.len() < t.len() { return 0 }
+    let from: u64 = 0
+    let best: i32 = 0
+    while from + t.len() <= folded.len() {
+        let p = std.bytes.find(folded, from, folded.len(), t)
+        if p >= folded.len() { break }
+        if p == 0 || !is_word_byte(folded[p - 1]) {
+            let end = p + t.len()
+            if end == folded.len() || !is_word_byte(folded[end]) { return 640 }
+            best = 600
+        }
+        from = p + 1
+    }
+    best
+}
+
+/// Title and keywords together: a term may be found in either, and the title is worth more.
+pub fn score_with(q: Query, text: [u8], h: Hay, keywords: [u8]) -> i32 {
+    let title = score_hay(q, text, h).score
+    if keywords.is_empty() || title >= 640 { return title }
+    let whole = score_keywords(q.phrase, keywords)
+    if q.terms.len() == 1 { return std.num.max(title, whole) }
+    let sum: i32 = 0
+    for t in q.terms {
+        let s = std.num.max(score_term(t.text, text, h).score, score_keywords(t.text, keywords))
+        if s == 0 { return std.num.max(title, whole) }
+        sum += s
+    }
+    std.num.max(std.num.max(title, whole), sum / q.terms.len().to_i32() - 30)
+}
+
+/// Score a title and its keywords against a compiled query. 0 is no match.
+pub fn Query.score(q: Query, title: str, keywords: str) -> i32 {
+    let f = bloodshed.fold.text(title)
+    let k = if keywords.is_empty() { bloodshed.fold.Folded {} } else { bloodshed.fold.text(keywords) }
+    score_with(q, f.text, Hay.of(f.text, 0, f.text.len(), f.starts), k.text)
+}
+
+// ---- Typing mistakes ----
+
+/// Slips a query of `n` bytes is allowed: none below four letters, where everything is one slip away.
+@inline(always)
+pub fn slips_for(n: u64) -> u64 { if n < 4 { 0 } else if n < 8 { 1 } else { 2 } }
+
+/// Whether a title holding `have` could contain the term despite `slips` mistakes.
+@inline(always)
+pub fn could_slip(term: u64, have: u64, slips: u64) -> bool { (term & ~have).popcount() <= slips }
+
+/// Score a term that matched nothing as typed: some word of the title starts with something close.
+@overflow(wrap)
+pub fn score_typo(t: [u8], text: [u8], h: Hay) -> Found {
+    let n = t.len()
+    let cap = slips_for(n)
+    if cap == 0 || n > MAX_TERM { return Found {} }
+    let title = text[h.at..h.at + std.num.min(h.len, 64)]
+    // Either end of the term, minus the letters a slip in the middle could touch, must be intact.
+    if cap == 1 {
+        let half = n / 2
+        if !holds(t[0..half - 1], h) && !holds(t[half + 1..n], h) { return Found {} }
+    }
+    let best = Found {}
+    let left = h.starts
+    while left != 0 {
+        let s = left.trailing_zeros()
+        left &= left - 1
+        let word = title[s..std.num.min(title.len(), s + n + cap)]
+        if word.len() + cap < n { continue }
+        // The first letter is rarely the wrong one, and never together with a second mistake.
+        let lead = word[0] == t[0]
+        if !lead && !(word.len() > 1 && (word[1] == t[0] || word[0] == t[1] || word[1] == t[1])) { continue }
+        let (d, len) = slips(t, word, cap)
+        if d > cap || (!lead && d > 1) { continue }
+        let end = s + len
+        let whole = end >= title.len() || !is_word_byte(title[end])
+        let score = 440 - 40 * d.to_i32()
+        if s == 0 { score += 20 }
+        if whole { score += 15 }
+        if !lead { score -= 30 }
+        if score > best.score { best = Found { score, bits: low_bits(len) << s } }
+    }
+    best
+}
+
+@inline(always)
+priv fn holds(t: [u8], h: Hay) -> bool {
+    if t.is_empty() { return true }
+    let run = h.places(t[0])
+    let k: u64 = 1
+    while k < t.len() && run != 0 {
+        run &= h.places(t[k]) >> k
+        k += 1
+    }
+    run != 0
+}
+
+/// Fewest slips (insert, drop, replace, swap neighbours) that turn `t` into a prefix of `word`, and
+/// how long that prefix is. More than `cap` answers `cap + 1`.
+@inline(never) @overflow(wrap)
+priv fn slips(t: [u8], word: [u8], cap: u64) -> (u64, u64) {
+    let m = word.len()
+    let two: [u8; 72] = [99; 72]
+    let one: [u8; 72] = [99; 72]
+    let now: [u8; 72] = [99; 72]
+    for j in 0..m + 1 { one[j] = j.to_u8() }
+    for i in 1..t.len() + 1 {
+        now[0] = i.to_u8()
+        let least = now[0]
+        for j in 1..m + 1 {
+            let miss: u8 = if t[i - 1] == word[j - 1] { 0 } else { 1 }
+            let d = one[j - 1] + miss
+            if one[j] + 1 < d { d = one[j] + 1 }
+            if now[j - 1] + 1 < d { d = now[j - 1] + 1 }
+            if i > 1 && j > 1 && t[i - 1] == word[j - 2] && t[i - 2] == word[j - 1] && two[j - 2] + 1 < d {
+                d = two[j - 2] + 1
+            }
+            now[j] = d
+            if d < least { least = d }
+        }
+        if least > cap { return (cap + 1, 0) }
+        two = one
+        one = now
+    }
+    let best: u64 = 99
+    let len: u64 = 0
+    for j in 1..m + 1 {
+        let d = one[j].to_u64()
+        // Ties go to the length that was typed.
+        if d < best || (d == best && gap(j, t.len()) < gap(len, t.len())) {
+            best = d
+            len = j
+        }
+    }
+    (best, len)
+}
+
+@inline(always)
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+// ---- Showing the match ----
+
+/// The parts of `title` that matched, as byte ranges on character boundaries.
+pub fn hits(q: Query, title: str) -> Vec<bloodshed.wire.Hit> {
+    let folded: Vec<u8> = []
+    let from: Vec<u32> = []
+    let starts: u64 = 0
+    bloodshed.fold.fold_into(title, mut folded, mut starts, mut from, true)
+    let h = Hay.of(folded, 0, folded.len(), starts)
+    let f = score_hay(q, folded, h)
+    if f.score == 0 {
+        // Some words may have matched elsewhere, in a path or a keyword, or with a slip.
+        for t in q.terms {
+            let part = score_term(t.text, folded, h)
+            if part.score == 0 { part = score_typo(t.text, folded, h) }
+            if part.base == f.base { f = Found { score: 0, bits: f.bits | part.bits, base: f.base } }
+        }
+    }
+    let out: Vec<bloodshed.wire.Hit> = []
+    let base = f.base.to_u64()
+    let i: u64 = 0
+    while i < 64 && base + i < folded.len() {
+        if (f.bits >> i) & 1 == 0 {
+            i += 1
+            continue
+        }
+        let a = from[base + i].to_u64()
+        while i < 64 && base + i < folded.len() && (f.bits >> i) & 1 == 1 { i += 1 }
+        // One letter can fold to several bytes; end where the next letter begins.
+        let e = base + i
+        while e < from.len() && from[e] == from[e - 1] { e += 1 }
+        let b = if e < from.len() { from[e].to_u64() } else { title.len() }
+        if b > 65535 { break }
+        push_hit(mut out, a, b)
+    }
+    out
+}
+
+priv fn push_hit(mut out: Vec<bloodshed.wire.Hit>, a: u64, b: u64) {
+    let k = out.len()
+    if k > 0 {
+        let before = out[k - 1]
+        if (before.start + before.len).to_u64() >= a {
+            out[k - 1] = bloodshed.wire.Hit { start: before.start, len: b.to_u16() - before.start }
+            return
+        }
+    }
+    out.push(bloodshed.wire.Hit { start: a.to_u16(), len: (b - a).to_u16() })
+}

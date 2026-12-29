@@ -1,0 +1,8 @@
+namespace bloodshed.state
+
+/// Leaves the engine as a trap in the middle of a call would.
+pub fn lose(move held: Held) {
+    let Held { dir: _, home: _, files, serial: _, lists, desk: _, drill: _ } = move held
+    std.sync.Shared.release(move files)
+    std.sync.Shared.release(move lists)
+}

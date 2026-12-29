@@ -1,0 +1,170 @@
+namespace bloodshed.rank
+
+/// Titles that match, best first.
+priv fn order(q: str, titles: [str]) -> Vec<str> {
+    let c = compile(q)
+    let scored: Vec<(i32, str)> = []
+    for t in titles {
+        let s = c.score(t, "")
+        if s > 0 { scored.push((s, t.clone())) }
+    }
+    scored.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<str> = []
+    for s in scored { out.push(s.1.clone()) }
+    out
+}
+
+priv fn mark(q: str, title: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for h in hits(compile(q), title) {
+        let a = h.start.to_u64()
+        let b = a + h.len.to_u64()
+        out.push(title[at..a])
+        out.push("[")
+        out.push(title[a..b])
+        out.push("]")
+        at = b
+    }
+    out.push(title[at..])
+    out
+}
+
+const APPS: [str; 14] = ["Visual Studio Code", "Firefox", "Files", "File Roller", "GIMP", "LibreOffice Writer", "LibreOffice Calc",
+    "Google Chrome", "Calculator", "Calendar", "System Settings", "Terminal", "VLC media player", "Color Profiles"]
+
+test "initials find the app" {
+    assert order("vsc", APPS)[0] == "Visual Studio Code"
+    assert order("gc", APPS)[0] == "Google Chrome"
+    assert order("lw", APPS)[0] == "LibreOffice Writer"
+    assert order("ss", APPS)[0] == "System Settings"
+}
+
+test "a prefix beats a word start, which beats the middle of a word" {
+    let s = order("code", ["Barcode", "Visual Studio Code", "Code Browser", "Code"])
+    assert s == ["Code", "Code Browser", "Visual Studio Code", "Barcode"]
+}
+
+test "pieces of words are found in order" {
+    assert order("visco", APPS)[0] == "Visual Studio Code"
+    assert order("gchr", APPS)[0] == "Google Chrome"
+    assert order("libcalc", APPS)[0] == "LibreOffice Calc"
+    assert order("ocalc", APPS)[0] == "LibreOffice Calc"
+    assert score("codevis", "Visual Studio Code", "") == 0
+}
+
+test "loose letters match, but last" {
+    assert score("ffx", "Firefox", "") > 0
+    assert score("ffx", "Firefox", "") < score("fox", "Firefox", "")
+    assert score("gmp", "GIMP", "") > 0
+    assert score("xf", "Firefox", "") == 0
+    // Letters strewn across a long title are not a match.
+    assert score("srt", "a sentence that goes on for a rather long time", "") == 0
+}
+
+test "several words match in any order" {
+    assert score("code visual", "Visual Studio Code", "") > 0
+    assert score("visual code", "Visual Studio Code", "") > score("code visual", "Visual Studio", "")
+    assert score("visual stu", "Visual Studio Code", "") >= 900
+    assert score("visual banana", "Visual Studio Code", "") == 0
+    assert score("  visual   studio ", "Visual Studio Code", "") >= 900
+}
+
+test "keywords rank below the title" {
+    let word = score("browser", "Firefox", "web browser internet")
+    assert word > 0
+    assert word < score("browser", "Browser Settings", "")
+    assert word < score("browser", "Tor Browser", "")
+    assert score("brow", "Firefox", "web browser internet") < word
+    assert score("rowse", "Firefox", "web browser internet") == 0
+    assert score("firefox web", "Firefox", "web browser internet") > 0
+}
+
+test "accents and scripts" {
+    assert score("uber", "Überweisung", "") >= 900
+    assert score("überw", "Uberweisung", "") >= 900
+    assert score("設定", "システム設定", "") >= 740
+    assert score("терм", "Терминал", "") >= 900
+    assert score("ㅎㄱ", "한글", "") > 0
+    assert score("한", "한글", "") >= 900
+    assert score("たーみ", "ターミナル", "") >= 900
+}
+
+priv fn typo(q: str, title: str) -> i32 {
+    let f = bloodshed.fold.text(title)
+    score_typo(compile(q).terms[0].text, f.text, Hay.of(f.text, 0, f.text.len(), f.starts)).score
+}
+
+test "one slip in four letters, two in eight" {
+    for q in ["firfox", "fierfox", "firefix", "firefoxx", "firefpx", "irefox", "fiirefox"] {
+        assert typo(q, "Firefox") > 0
+    }
+    assert typo("chorme", "Google Chrome") > 0
+    assert typo("clendar", "Calendar") > 0
+    assert typo("calcualtr", "Calculator") > 0
+    assert typo("fix", "Firefox") == 0
+    assert typo("banana", "Firefox") == 0
+    assert typo("firefix", "Firefox") > typo("irefox", "Firefox")
+}
+
+test "a slip never beats what was typed" {
+    assert typo("firefix", "Firefox") < SOLID
+}
+
+test "the match is marked where it is seen" {
+    assert mark("vsc", "Visual Studio Code") == "[V]isual [S]tudio [C]ode"
+    assert mark("code", "Visual Studio Code") == "Visual Studio [Code]"
+    assert mark("brul", "Crème Brûlée") == "Crème [Brûl]ée"
+    assert mark("strass", "Große Straße") == "Große [Straß]e"
+    assert mark("chorme", "Google Chrome") == "Google [Chrome]"
+    assert mark("code vis", "Visual Studio Code") == "[Vis]ual Studio [Code]"
+    assert mark("한ㄱ", "한글") == "[한글]"
+    assert mark("zzz", "Firefox") == "Firefox"
+}
+
+test "titles past sixty-four bytes still match at the far end" {
+    let long = "a very long document title that keeps going until nobody reads it anymore, quarterly report.pdf"
+    assert score("quarterly", long, "") >= 740
+    assert score("uarterly", long, "") > 0
+    assert mark("quarterly", long).ends_with("[quarterly] report.pdf")
+    // Straddling the edge of the first vector.
+    let edge = "0123456789 0123456789 0123456789 0123456789 0123456789 12345678 straddle"
+    assert score("straddle", edge, "") > 0
+}
+
+priv fn random_text(mut t: std.Tape, most: u64) -> str {
+    let letters = ["a", "b", "c", "A", "B", " ", "-", "1", "é", "ß", "한", "漢", "ガ", "."]
+    let out = ""
+    for _i in 0..t.pick(most) { out.push(letters[t.pick(letters.len())]) }
+    out
+}
+
+test "typing more never brings back what was refused" (seed: u64, mut t: std.Tape) {
+    for _n in 0u64..60 {
+        let title = random_text(mut t, 40)
+        let q = random_text(mut t, 7)
+        let longer = "$q${random_text(mut t, 4)}"
+        let a = compile(q)
+        let b = compile(longer)
+        if a.narrows_to(b) && b.score(title, "") > 0 { assert a.score(title, "") > 0 }
+        assert seed == seed
+    }
+}
+
+test "marks stay on character boundaries for any text" (seed: u64, mut t: std.Tape) {
+    for _n in 0u64..40 {
+        let title = random_text(mut t, 100)
+        let q = compile(random_text(mut t, 6))
+        let end: u64 = 0
+        for h in hits(q, title) {
+            let a = h.start.to_u64()
+            let b = a + h.len.to_u64()
+            assert a >= end && b > a && b <= title.len()
+            assert title.is_char_boundary(a) && title.is_char_boundary(b)
+            end = b
+        }
+        assert seed == seed
+    }
+}
+
+priv fn score(q: str, title: str, keywords: str) -> i32 { compile(q).score(title, keywords) }

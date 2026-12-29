@@ -1,0 +1,281 @@
+/// Unit conversion with natural phrasing: `72 f to c`, `5'11" in cm`, `how many feet in a mile`.
+namespace bloodshed.units
+
+@derive(Copy, Eq, Show)
+pub enum Dim { Length, Mass, Temperature, Volume, Area, Speed, Time, Data, Rate, Pressure, Energy, Power, Angle, Fuel }
+
+pub struct Unit {
+    /// Shown after a number.
+    pub label: str
+    pub dim: Dim
+    /// Base units in one of these, over `per`. `pi` stands for a half turn in radians.
+    pub factor: str
+    pub per: str = "1"
+    /// Added before scaling, for temperatures.
+    pub offset: str = "0"
+    /// Counts per base unit rather than base units per count.
+    pub inverse: bool = false
+    /// Every accepted spelling between bars. The same case wins over a different one.
+    pub names: str
+}
+
+pub struct Converted {
+    pub value: bloodshed.calc.Num
+    /// The number with its unit, as shown.
+    pub text: str
+    /// What was converted, tidied: `5 ft 11 in`.
+    pub from: str
+}
+
+priv fn Unit.scale(u: Unit) -> bloodshed.calc.Num {
+    if u.factor == "pi" { return .Real(180.0 / std.f64.PI) }
+    let per = bloodshed.calc.Num.from_table(u.per)
+    bloodshed.calc.Num.from_table(u.factor).div(per) ?? bloodshed.calc.Num.from_u64(0)
+}
+
+priv fn to_base(x: bloodshed.calc.Num, u: Unit) -> bloodshed.calc.Num fails { std.DivByZero } {
+    if u.inverse { return u.scale().div(x)? }
+    x.add(bloodshed.calc.Num.from_table(u.offset)).mul(u.scale())
+}
+
+priv fn from_base(x: bloodshed.calc.Num, u: Unit) -> bloodshed.calc.Num fails { std.DivByZero } {
+    if u.inverse { return u.scale().div(x)? }
+    x.div(u.scale())?.sub(bloodshed.calc.Num.from_table(u.offset))
+}
+
+/// Whether `names` lists `text[from..to]` between bars.
+priv fn listed(names: str, text: str, from: u64, to: u64, loose: bool) -> bool {
+    let n = to - from
+    let at: u64 = 1
+    while at + n < names.len() {
+        let end = std.text.find_byte_in(names, at, names.len(), '|')
+        if end - at == n {
+            let same = for i in 0..n {
+                let a = names.byte(at + i)
+                let b = text.byte(from + i)
+                if a != b && !(loose && std.text.ascii_lower(a) == std.text.ascii_lower(b)) { break false }
+            } else { true }
+            if same { return true }
+        }
+        at = end + 1
+    }
+    false
+}
+
+/// The index of the unit spelled `text[from..to]`.
+pub fn find(text: str, from: u64, to: u64) -> Option<u64> {
+    if to <= from || to - from > 28 { return .None }
+    for i in 0..UNITS.len() {
+        if listed(UNITS[i].names, text, from, to, false) { return .Some(i) }
+    }
+    for i in 0..UNITS.len() {
+        if listed(UNITS[i].names, text, from, to, true) { return .Some(i) }
+    }
+    .None
+}
+
+priv struct Quantity {
+    /// In base units.
+    base: bloodshed.calc.Num
+    unit: u64
+    shown: str
+    parts: u64
+}
+
+priv fn spaces(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    i
+}
+
+/// The end of a plain number at `from`: digits, separators, a point, and `1/2` or `5 1/2`.
+priv fn number_end(s: str, from: u64) -> u64 {
+    let i = from
+    if i < s.len() && s.byte(i) == '-' { i += 1 }
+    let start = i
+    while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || (s.byte(i) == '.' || s.byte(i) == ',') && i + 1 < s.len() && std.text.is_ascii_digit(s.byte(i + 1))) { i += 1 }
+    if i == start { from } else { i }
+}
+
+/// Reads `5 ft 11 in` as one length: numbers each followed by a unit, all of one dimension.
+priv fn chain(s: str) -> Option<Quantity> {
+    let at = spaces(s, 0)
+    let total: Option<bloodshed.calc.Num> = .None
+    let unit: u64 = 0
+    let shown: str = ""
+    let parts: u64 = 0
+    while at < s.len() {
+        if total is .Some(_) {
+            // `5 ft and 11 in`, `1 hr, 30 min`
+            if s.byte(at) == ',' { at = spaces(s, at + 1) }
+            if std.text.matches_at(s, at, "and ") { at = spaces(s, at + 4) }
+        }
+        let stop = number_end(s, at)
+        if stop == at { return .None }
+        let .Some(read) = (try bloodshed.calc.read(s[at..stop])).ok() else { return .None }
+        let word = spaces(s, stop)
+        // The longest unit name that fits and ends where a new number or the text ends.
+        let end: u64 = 0
+        let found: u64 = 0
+        let to = word
+        while to < s.len() && to - word <= 28 {
+            to += std.text.decode_char(s, to).len
+            if to < s.len() {
+                let quote = std.text.matches_at(s, word, "'") || std.text.matches_at(s, word, "’") || std.text.matches_at(s, word, "′")
+                let next = s.byte(to)
+                if !(next == ' ' || next == ',' || quote && std.text.is_ascii_digit(next) || std.text.is_ascii_digit(next) && !(s.byte(to - 1) == '^' || s.byte(to - 1) == '/')) { continue }
+            }
+            if find(s, word, to) is .Some(u) {
+                end = to
+                found = u
+            }
+        }
+        // `5'11`: inches go without saying after feet.
+        if end == 0 && word >= s.len() && total is .Some(_) && UNITS[unit].label == "ft" {
+            found = find("in", 0, 2) ?? 0
+            end = word
+        }
+        if end == 0 { return .None }
+        let .Some(base) = (try to_base(read.value, UNITS[found])).ok() else { return .None }
+        match total {
+            .None => {
+                total = .Some(base.clone())
+                shown = shown_as(read.value, UNITS[found])
+            },
+            .Some(sum) => {
+                let kind = UNITS[found].dim
+                if kind != UNITS[unit].dim || kind == .Temperature || kind == .Fuel || read.value.is_neg() { return .None }
+                // Parts run from large to small.
+                if UNITS[found].scale().cmp(UNITS[unit].scale()) != .Less { return .None }
+                total = .Some(if sum.is_neg() { sum.sub(base) } else { sum.add(base) })
+                shown.push(" ")
+                shown.push(shown_as(read.value, UNITS[found]))
+            },
+        }
+        unit = found
+        parts += 1
+        at = spaces(s, end)
+    }
+    let .Some(base) = total else { return .None }
+    .Some(Quantity { base: base.clone(), unit, shown, parts })
+}
+
+/// Reads sums before one unit: `5 * 3 ft`, `1/2 cup`.
+priv fn worked(s: str) -> Option<Quantity> {
+    let from = if s.len() > 28 { std.text.floor_char_boundary(s, s.len() - 28) } else { 0 }
+    let at = from
+    while at < s.len() {
+        let before: u8 = if at == 0 { ' ' } else { s.byte(at - 1) }
+        let first = s.byte(at)
+        let starts = before == ' ' || std.text.is_ascii_digit(before) && !std.text.is_ascii_digit(first) || before == ')'
+        if starts && first != ' ' && find(s, at, s.len()) is .Some(u) {
+            let article = s[0..at].trim()
+            let one = article == "a" || article == "an" || article == ""
+            let read = if one { try bloodshed.calc.read("1") } else { try bloodshed.calc.read(article) }
+            if read is .Ok(r) && (try to_base(r.value, UNITS[u])).ok() is .Some(base) {
+                if article == "" && s.len() < 2 { return .None }
+                return .Some(Quantity { base: base.clone(), unit: u, shown: shown_as(r.value, UNITS[u]), parts: 1 })
+            }
+            return .None
+        }
+        at += std.text.decode_char(s, at).len
+    }
+    .None
+}
+
+priv fn quantity(s: str) -> Option<Quantity> {
+    if chain(s) is .Some(q) { return .Some(q.clone()) }
+    worked(s)
+}
+
+/// A value with its unit, spaced as each unit is written: `72 °F`, `90°`.
+pub fn shown_as(x: bloodshed.calc.Num, u: Unit) -> str {
+    let out = x.brief_text()
+    if u.label != "°" { out.push(" ") }
+    out.push(u.label)
+    out
+}
+
+priv fn into(q: Quantity, unit: u64) -> Option<Converted> {
+    let u = UNITS[unit]
+    if u.dim != UNITS[q.unit].dim || unit == q.unit && q.parts == 1 { return .None }
+    // Nothing is colder than absolute zero.
+    if u.dim == .Temperature && q.base.is_neg() { return .None }
+    let .Some(value) = (try from_base(q.base, u)).ok() else { return .None }
+    if std.f64.is_infinite(value.to_f64()) { return .None }
+    let from = q.shown.clone()
+    if u.label == "ft" && !q.base.is_neg() {
+        // Height is said in feet and inches, so give both.
+        let feet = std.f64.floor(value.to_f64())
+        let inches = bloodshed.calc.Num.Real((value.to_f64() - feet) * 12.0)
+        let whole = inches.fixed(1)
+        if feet > 0.0 && feet < 1000.0 && whole != "0.0" && whole != "12.0" { from.push("  ·  ${feet.to_u64()} ft ${inches.fixed(1)} in") }
+    }
+    .Some(Converted { value: value.clone(), text: shown_as(value, u), from })
+}
+
+/// Words that sit between what is converted and the target.
+priv const LINKS: [str; 7] = [" to ", " into ", " in ", " as ", " = ", " -> ", " → "]
+
+/// Answers a whole query, or `.None` when it is not a conversion.
+pub fn convert(q: str) -> Option<Converted> {
+    if q.len() < 3 || q.len() > 80 { return .None }
+    let s = std.text.trim_matches(q, " ?")
+    if s.starts_with("convert ") { return convert(s[8..]) }
+    for start in ["how many ", "how much "] {
+        if std.text.starts_with(s, start) {
+            // `how many cm in 5 ft`, `how many feet are in a mile`
+            let rest = s[start.len()..]
+            for link in [" are in ", " is in ", " in ", " are there in ", " is "] {
+                if (try std.text.find(rest, link)) is .Ok(at) && find(rest, 0, at) is .Some(u) && quantity(rest[at + link.len()..]) is .Some(have) {
+                    return into(have, u)
+                }
+            }
+            return .None
+        }
+    }
+    // The last link wins, so `5 in in cm` converts inches.
+    let at = s.len()
+    while at > 0 {
+        at -= 1
+        let b = s.byte(at)
+        if b != ' ' { continue }
+        for link in LINKS {
+            if !std.text.matches_at(s, at, link) { continue }
+            let from = at + link.len()
+            if find(s, from, s.len()) is .Some(u) && quantity(s[0..at]) is .Some(have) { return into(have, u) }
+        }
+    }
+    .None
+}
+
+/// Where a bare measurement goes when no target is named: `6 miles` reads as kilometres.
+priv const PAIRS: [(str, str); 20] = [
+    ("mi", "km"), ("km", "mi"), ("ft", "m"), ("yd", "m"), ("cm", "in"), ("in", "cm"), ("lb", "kg"), ("kg", "lb"), ("oz", "g"), ("st", "kg"),
+    ("°F", "°C"), ("°C", "°F"), ("mph", "km/h"), ("km/h", "mph"), ("US gal", "L"), ("mpg", "L/100 km"), ("L/100 km", "mpg"), ("acres", "ha"),
+    ("ft²", "m²"), ("m²", "ft²"),
+]
+
+/// Answers a measurement on its own, when its unit is spelled clearly enough not to be a word.
+pub fn suggest(q: str) -> Option<Converted> {
+    let s = q.trim()
+    if s.len() < 3 || s.len() > 40 { return .None }
+    let first = s.byte(0)
+    if !std.text.is_ascii_digit(first) && first != '-' && first != '.' { return .None }
+    let last = s.byte(s.len() - 1)
+    let before = s.byte(s.len() - 2)
+    // `5 in` is on its way to being `5 in cm`; `4k`, `3d` and `5 m` are not questions. `72f` is.
+    let warm = (last == 'f' || last == 'F') && s.len() > 2
+    if before == ' ' || !warm && std.text.is_ascii_digit(before) && last != '"' && last != '\'' { return .None }
+    if s.ends_with(" in") { return .None }
+    let .Some(have) = chain(s) else { return .None }
+    let label = UNITS[have.unit].label
+    for (from, to) in PAIRS {
+        if from == label {
+            for i in 0..UNITS.len() {
+                if UNITS[i].label == to { return into(have, i) }
+            }
+        }
+    }
+    .None
+}

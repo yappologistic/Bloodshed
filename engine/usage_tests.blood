@@ -1,0 +1,79 @@
+namespace bloodshed.usage
+
+priv const DAY: u64 = 86_400_000
+
+priv fn add_for(u: Usage, typed: [u8], id: u64, now: u64) -> i32 {
+    for l in u.lifts(typed, now) { if l.id == id { return l.add } }
+    0
+}
+
+test "what was picked last for a text comes first for it, whatever is used more" {
+    let u = Usage {}
+    for i in 0u64..30 { u.learn(1, "firefox", b"fire", i) }
+    u.learn(1, "files", b"f", 100)
+    let fox = bloodshed.wire.row_id(1, "firefox")
+    let files = bloodshed.wire.row_id(1, "files")
+    assert add_for(u, b"f", files, 200) > add_for(u, b"f", fox, 200) + 1000
+    assert add_for(u, b"fire", fox, 200) > add_for(u, b"fire", files, 200) + 1000
+    u.learn(1, "firefox", b"f", 300)
+    assert add_for(u, b"f", fox, 400) > add_for(u, b"f", files, 400) + 1000
+}
+
+test "a pick still helps while the word grows, and fades with time" {
+    let u = Usage {}
+    u.learn(1, "a", b"f", 0)
+    let id = bloodshed.wire.row_id(1, "a")
+    assert add_for(u, b"fi", id, 1) >= 400
+    assert add_for(u, b"x", id, 1) < 60
+    assert add_for(u, b"x", id, 1) > add_for(u, b"x", id, 60 * DAY)
+}
+
+test "the journal gives back what was learned, and a torn end costs only the end" {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(entry(1, "a", b"x", 10))
+    bytes.push_bytes(entry(2, "b", b"y", 20))
+    let whole = replay(bytes)
+    assert whole.habits.len() == 2 && whole.lessons.len() == 2 && whole.written == 2
+    for cut in 0..bytes.len() {
+        let u = replay(bytes.view_of()[0..cut])
+        assert u.written <= 1
+    }
+    let last = bytes.len() - 1
+    bytes[last] = bytes[last] ^ 1
+    assert replay(bytes).written == 1
+}
+
+test "a shorter journal means the same" {
+    let u = Usage {}
+    for i in 0u64..50 { u.learn(1, "a", b"x", i) }
+    u.learn(1, "b", b"x", 60)
+    let again = replay(u.rewritten())
+    let a = bloodshed.wire.row_id(1, "a")
+    let b = bloodshed.wire.row_id(1, "b")
+    assert again.written < 20
+    assert add_for(again, b"x", b, 70) > add_for(again, b"x", a, 70)
+    assert add_for(again, b"", a, 70) > add_for(again, b"", b, 70)
+}
+
+test "forgotten means gone, and the lists stay short" {
+    let u = Usage {}
+    for i in 0u64..2100 { u.learn(5, "k${i}", b"q", i) }
+    assert u.habits.len() == 2000
+    let id = bloodshed.wire.row_id(5, "k2099")
+    assert add_for(u, b"q", id, 3000) > 0
+    u.forget(id)
+    assert add_for(u, b"q", id, 3000) == 0
+}
+
+test "picks survive on disk" {
+    provide { std.sys.Host } {
+        let dir = "${std.sys.temp_dir()}/bloodshed-usage-${std.os.current_pid()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let path = std.path.join(dir, "picks")
+        append(path, 1, "a", b"x", 1)?
+        append(path, 1, "a", b"x", 2)?
+        assert load(path).written == 2
+        assert load(std.path.join(dir, "none")).written == 0
+    }
+}

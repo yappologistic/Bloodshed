@@ -1,0 +1,230 @@
+/// What the user picked, and what they had typed when they picked it.
+///
+/// On disk this is a journal: each pick appends one small checked entry, so a crash costs at most
+/// the last one. In memory it is two short lists, replayed from the journal at start.
+namespace bloodshed.usage
+
+/// A thing the user opens, and how much lately.
+pub struct Habit {
+    pub kind: u8
+    pub key: str
+    pub id: u64
+    /// Picks, each counting half as much after two weeks. As of `last`.
+    pub weight: f64
+    pub last: u64
+}
+
+/// The last thing chosen for exactly this text.
+pub struct Lesson {
+    pub typed: Vec<u8>
+    pub id: u64
+    pub weight: f64
+    pub last: u64
+}
+
+pub struct Usage {
+    pub habits: Vec<Habit> = []
+    pub lessons: Vec<Lesson> = []
+    /// Entries in the journal, to know when it is worth rewriting.
+    pub written: u64 = 0
+}
+
+/// What a past pick is worth for the query at hand.
+@derive(Copy)
+pub struct Lift {
+    pub id: u64
+    pub add: i32
+}
+
+const HALF_LIFE_MS: f64 = 1_209_600_000.0
+const MAX_HABITS: u64 = 2_000
+const MAX_LESSONS: u64 = 3_000
+const MAX_TYPED: u64 = 48
+/// Rewrite the journal once it holds this many entries.
+const MAX_JOURNAL: u64 = 12_000
+
+priv fn faded(weight: f64, last: u64, now: u64) -> f64 {
+    let age = if now > last { now - last } else { 0 }
+    weight * std.f64.exp2(0.0 - age.to_f64() / HALF_LIFE_MS)
+}
+
+/// Learn one pick. `typed` is the folded query.
+pub fn Usage.learn(mut u: Usage, kind: u8, key: str, typed: [u8], now: u64) {
+    let id = bloodshed.wire.row_id(kind, key)
+    let known = false
+    for h in mut u.habits {
+        if h.id == id {
+            h.weight = faded(h.weight, h.last, now) + 1.0
+            h.last = std.num.max(h.last, now)
+            known = true
+        }
+    }
+    if !known {
+        if u.habits.len() >= MAX_HABITS { drop_faintest_habit(mut u.habits, now) }
+        u.habits.push(Habit { kind, key: key.clone(), id, weight: 1.0, last: now })
+    }
+    if typed.is_empty() { return }
+    let cut = typed[0..std.num.min(typed.len(), MAX_TYPED)]
+    for l in mut u.lessons {
+        if l.id == id && std.bytes.eq(l.typed, cut) {
+            l.weight = faded(l.weight, l.last, now) + 1.0
+            l.last = std.num.max(l.last, now)
+            return
+        }
+    }
+    if u.lessons.len() >= MAX_LESSONS { drop_faintest_lesson(mut u.lessons, now) }
+    let kept: Vec<u8> = []
+    kept.push_bytes(cut)
+    u.lessons.push(Lesson { typed: kept, id, weight: 1.0, last: now })
+}
+
+priv fn drop_faintest_habit(mut xs: Vec<Habit>, now: u64) {
+    let worst: u64 = 0
+    let least = std.f64.INFINITY
+    for i in 0..xs.len() {
+        let w = faded(xs[i].weight, xs[i].last, now)
+        if w < least {
+            least = w
+            worst = i
+        }
+    }
+    if worst + 1 < xs.len() { xs.swap(worst, xs.len() - 1) }
+    xs.truncate(xs.len() - 1)
+}
+
+priv fn drop_faintest_lesson(mut xs: Vec<Lesson>, now: u64) {
+    let worst: u64 = 0
+    let least = std.f64.INFINITY
+    for i in 0..xs.len() {
+        let w = faded(xs[i].weight, xs[i].last, now)
+        if w < least {
+            least = w
+            worst = i
+        }
+    }
+    if worst + 1 < xs.len() { xs.swap(worst, xs.len() - 1) }
+    xs.truncate(xs.len() - 1)
+}
+
+/// How much each known thing should rise for this query. Items not listed rise by nothing.
+///
+/// Habit alone moves things within a tier. What was chosen for this very text wins outright: the
+/// last choice for "f" is the first answer to "f" next time, and stays ahead while the word grows.
+pub fn Usage.lifts(u: Usage, typed: [u8], now: u64) -> Vec<Lift> {
+    let out: Vec<Lift> = Vec.with_capacity(u.habits.len())
+    let at: std.Map<u64, u64> = Map.new()
+    for h in u.habits {
+        let w = faded(h.weight, h.last, now)
+        at.insert(h.id, out.len())
+        out.push(Lift { id: h.id, add: (120.0 * w / (w + 3.0)).to_i32() })
+    }
+    if typed.is_empty() { return out }
+    let newest: u64 = 0
+    let newest_at: Option<u64> = .None
+    let longest: u64 = 0
+    let nearest: u64 = 0
+    let nearest_at: Option<u64> = .None
+    for l in u.lessons {
+        let .Some(slot) = at.get_cloned(l.id) else { continue }
+        let w = faded(l.weight, l.last, now)
+        let some = (w / (w + 1.0) * 160.0).to_i32()
+        if std.bytes.starts_with(l.typed, typed) {
+            // Chosen for this text, or for a longer one that begins the same way.
+            out[slot].add += some
+            if l.typed.len() == typed.len() && l.last >= newest {
+                newest = l.last
+                newest_at = .Some(slot)
+            }
+        } else if std.bytes.starts_with(typed, l.typed) {
+            out[slot].add += some / 2
+            if l.typed.len() > longest || (l.typed.len() == longest && l.last >= nearest) {
+                longest = l.typed.len()
+                nearest = l.last
+                nearest_at = .Some(slot)
+            }
+        }
+    }
+    if newest_at is .Some(slot) { out[slot].add += 1600 }
+    else if nearest_at is .Some(slot) { out[slot].add += 400 }
+    out
+}
+
+pub fn Usage.forget(mut u: Usage, id: u64) {
+    u.habits.retain { h => h.id != id }
+    u.lessons.retain { l => l.id != id }
+}
+
+// ---- The journal ----
+
+/// One entry: length, check, then `stamp, kind, key, typed`.
+pub fn entry(kind: u8, key: str, typed: [u8], now: u64) -> Vec<u8> {
+    let body: Vec<u8> = []
+    body.push_u64_le(now)
+    body.push(kind)
+    body.push_u32_le(key.len().to_u32())
+    body.push_str(key)
+    let cut = typed[0..std.num.min(typed.len(), MAX_TYPED)]
+    body.push_bytes(cut)
+    let out: Vec<u8> = []
+    out.push_u32_le(body.len().to_u32())
+    out.push_u32_le(std.hash.crc32(body))
+    out.push_bytes(body)
+    out
+}
+
+/// Read a journal as far as it makes sense. A torn or damaged tail ends the reading, not the start.
+pub fn replay(bytes: [u8]) -> Usage {
+    let u = Usage {}
+    let r = std.bytes.Reader.new(bytes)
+    loop {
+        let .Some(len) = r.u32_le() else { break }
+        let .Some(sum) = r.u32_le() else { break }
+        let .Some(body) = r.take(len.to_u64()) else { break }
+        if std.hash.crc32(body) != sum { break }
+        let b = std.bytes.Reader.new(body)
+        let .Some(now) = b.u64_le() else { break }
+        let .Some(kind) = b.u8() else { break }
+        let .Some(n) = b.u32_le() else { break }
+        let .Some(raw) = b.take(n.to_u64()) else { break }
+        let .Some(typed) = b.take(b.remaining()) else { break }
+        let key = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => break }
+        u.learn(kind, key, typed, now)
+        u.written += 1
+    }
+    u
+}
+
+/// The same knowledge in as few entries as it takes.
+pub fn Usage.rewritten(u: Usage) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for l in u.lessons {
+        for h in u.habits {
+            if h.id == l.id { out.push_bytes(entry(h.kind, h.key, l.typed, l.last)) }
+        }
+    }
+    for h in u.habits {
+        let picks = std.num.clamp(h.weight.to_u64(), 1, 12)
+        for _i in 0..picks { out.push_bytes(entry(h.kind, h.key, b"", h.last)) }
+    }
+    out
+}
+
+pub fn load(path: str) -> Usage needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return Usage {} }
+    let u = replay(bytes)
+    if u.written > MAX_JOURNAL {
+        let short = u.rewritten()
+        // If this fails the long journal is still there and still right, so go on from that one.
+        if (try std.sys.Fs.write_atomic(path, short)) is .Ok(_) { return replay(short) }
+    }
+    u
+}
+
+/// Add one pick to the journal.
+pub fn append(path: str, kind: u8, key: str, typed: [u8], now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = entry(kind, key, typed, now)
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    let wrote = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e }
+}

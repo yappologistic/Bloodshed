@@ -4,4 +4,4 @@
 set -euo pipefail
 sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends xvfb openbox xdotool imagemagick ffmpeg dbus-x11 \
-  mesa-vulkan-drivers libvulkan1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 fonts-dejavu-core
+  mesa-vulkan-drivers libvulkan1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 fonts-dejavu-core

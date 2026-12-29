@@ -1,0 +1,51 @@
+/// `blood bench tools_bench.blood`: what the tools add to one keystroke.
+namespace bloodshed.tools
+
+priv const NOW_MS: u64 = 1798531200000
+
+/// Asks one question over and over.
+priv fn asking(mut b: std.perf.Bencher, q: str) -> u64 {
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(answers(q, NOW_MS, 60).len()) }
+    sum
+}
+
+pub fn bench_answers_word(mut b: std.perf.Bencher) -> u64 { asking(mut b, "firefox") }
+pub fn bench_answers_words(mut b: std.perf.Bencher) -> u64 { asking(mut b, "visual studio code") }
+pub fn bench_answers_word_digit(mut b: std.perf.Bencher) -> u64 { asking(mut b, "7zip") }
+pub fn bench_answers_file_name(mut b: std.perf.Bencher) -> u64 { asking(mut b, "holiday photo 2024 (1).jpg") }
+pub fn bench_answers_sum(mut b: std.perf.Bencher) -> u64 { asking(mut b, "(12.5 + 3) * 4") }
+pub fn bench_answers_units(mut b: std.perf.Bencher) -> u64 { asking(mut b, "5 ft 11 in to cm") }
+pub fn bench_answers_time(mut b: std.perf.Bencher) -> u64 { asking(mut b, "time in tokyo") }
+pub fn bench_answers_colour(mut b: std.perf.Bencher) -> u64 { asking(mut b, "#ff8800") }
+pub fn bench_answers_longest(mut b: std.perf.Bencher) -> u64 { asking(mut b, "1 ".repeat(128)) }
+
+pub fn bench_emoji_rows(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(bloodshed.emoji.rows("smi", [], 0).len()) }
+    sum
+}
+
+pub fn bench_emoji_grid(mut b: std.perf.Bencher) -> u64 {
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(bloodshed.emoji.rows("", [], 0).len()) }
+    sum
+}
+
+/// A thousand long clips, a word in half of them.
+pub fn bench_clip_rows(mut b: std.perf.Bencher) -> u64 {
+    let clips: Vec<bloodshed.clip.Clip> = []
+    for i in 0..1000u64 { clips.push(bloodshed.clip.Clip { key: "k$i", kind: "text", text: "line $i ${if i % 2 == 0 { "invoice" } else { "report" }} ${"some words that were copied ".repeat(20)}", stamp: NOW_MS - i * 60000 }) }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(bloodshed.clip.rows(clips, "invoice", NOW_MS).len()) }
+    sum
+}
+
+/// The most text the history ever holds, searched for a word that is not in it.
+pub fn bench_clip_rows_full(mut b: std.perf.Bencher) -> u64 {
+    let clips: Vec<bloodshed.clip.Clip> = []
+    for i in 0..64u64 { clips.push(bloodshed.clip.Clip { key: "k$i", kind: "text", text: "some words that were copied ".repeat(4600), stamp: NOW_MS }) }
+    let sum: u64 = 0
+    while b.step() { sum = sum.wrapping_add(bloodshed.clip.rows(clips, "copper", NOW_MS).len()) }
+    sum
+}

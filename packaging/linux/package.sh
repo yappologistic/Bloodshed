@@ -13,7 +13,7 @@ root=$work/root
 bash "$here/stage.sh" "$binary" "$root"
 
 # What the app opens with dlopen, so no tool can find it by reading the binary: libxcb, libxkbcommon
-# with its X11 half, libwayland-client and the Vulkan loader. A Vulkan driver is recommended, not
+# with its X11 half, libwayland-client, fontconfig and the Vulkan loader. A Vulkan driver is recommended, not
 # required, because NVIDIA's comes from elsewhere and software rendering still works.
 
 make_deb() {
@@ -44,7 +44,7 @@ Installed-Size: $(du -sk --apparent-size --exclude=DEBIAN "$tree" | cut -f1)
 Section: utils
 Priority: optional
 Homepage: $HOMEPAGE
-Depends: libc6 (>= 2.34), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1
+Depends: libc6 (>= 2.34), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1
 Recommends: mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, fonts-noto-core | fonts-dejavu-core
 Suggests: fonts-noto-color-emoji, fonts-noto-cjk
 Description: launcher and desktop toolkit

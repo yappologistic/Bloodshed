@@ -12,7 +12,7 @@ use objc2_application_services::{
     kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList,
@@ -399,6 +399,14 @@ fn flipped(primary_height: f64, x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { x: x.round() as i64, y: (primary_height - y - h).round() as i64, w: w.round() as i64, h: h.round() as i64 }
 }
 
+/// The whole points inside what is free. The Dock can end between two points, and a window asked to
+/// reach under it is made smaller.
+fn free_part(primary_height: f64, f: CGRect) -> Rect {
+    let (x, y) = (f.origin.x.ceil(), f.origin.y.ceil());
+    let (right, top) = ((f.origin.x + f.size.width).floor(), (f.origin.y + f.size.height).floor());
+    flipped(primary_height, x, y, right - x, top - y)
+}
+
 /// What the menu bar and the Dock leave free. Only AppKit knows, and only on the main thread.
 fn visible(mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
     let height = CGDisplayBounds(CGMainDisplayID()).size.height;
@@ -411,8 +419,7 @@ fn visible(mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
                 .downcast::<NSNumber>()
                 .ok()?
                 .unsignedIntValue();
-            let f = screen.visibleFrame();
-            Some((id, flipped(height, f.origin.x, f.origin.y, f.size.width, f.size.height)))
+            Some((id, free_part(height, screen.visibleFrame())))
         })
         .collect()
 }
@@ -465,6 +472,12 @@ pub fn scale(id: CGDirectDisplayID) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dock_between_two_points_takes_both() {
+        let free = CGRect::new(CGPoint::new(0.0, 59.5), CGSize::new(1024.0, 683.5));
+        assert_eq!(free_part(768.0, free), Rect { x: 0, y: 25, w: 1024, h: 683 });
+    }
 
     #[test]
     fn appkits_rectangles_are_turned_over() {

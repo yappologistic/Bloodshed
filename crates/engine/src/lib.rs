@@ -1,20 +1,12 @@
 //! What the shell knows about the engine: rows in, effects out.
 //!
-//! [`Engine`] is the only way in. [`Fixture`] implements it with fixed data so views, scenes and
+//! [`Engine`] is the only way in. [`Blood`] is the real one; [`Fixture`] implements it with fixed data so views, scenes and
 //! tests run without an index.
 
+mod blood;
 mod fixture;
+pub use blood::{Blood, Indexed, Indexer, abi_version};
 pub use fixture::Fixture;
-
-unsafe extern "C" {
-    fn bs_abi_version() -> u32;
-}
-
-/// The contract version compiled into the linked engine.
-pub fn abi_version() -> u32 {
-    // SAFETY: takes nothing, returns a plain integer.
-    unsafe { bs_abi_version() }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]
@@ -125,16 +117,33 @@ pub enum Effect {
     CopyText(String),
     PasteText(String),
     PasteClip(String),
+    /// Puts a stored clip, picture included, on the clipboard and pastes nothing.
+    CopyClip(String),
     FocusWindow(String),
     MoveWindow(String, Rect),
-    KillProcess { pid: i64, force: bool },
+    KillProcess {
+        pid: i64,
+        force: bool,
+    },
     System(String),
-    RunScript { path: String, args: String },
-    PushView { view: String, arg: String },
-    Toast { title: String, body: String },
+    RunScript {
+        path: String,
+        args: String,
+    },
+    PushView {
+        view: String,
+        arg: String,
+    },
+    Toast {
+        title: String,
+        body: String,
+    },
     Reveal(String),
     Hide,
-    Confirm { prompt: String, token: String },
+    Confirm {
+        prompt: String,
+        token: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

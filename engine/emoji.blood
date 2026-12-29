@@ -1,0 +1,132 @@
+/// Emoji and symbols by name, in the skin tone the person chose.
+namespace bloodshed.emoji
+
+/// Light to dark. The first entry is the plain yellow.
+priv const TONES: [str; 6] = ["", "🏻", "🏼", "🏽", "🏾", "🏿"]
+pub const TONE_NAMES: [str; 6] = ["Default", "Light", "Medium-light", "Medium", "Medium-dark", "Dark"]
+/// What [[bloodshed.rank.Query.score]] gives a keyword typed in full.
+priv const WHOLE_KEYWORD: i32 = 640
+/// How many recently used characters are remembered.
+pub const RECENTS: u64 = 32
+
+/// The fields of one row of the table.
+priv struct Entry {
+    glyph: str
+    name: str
+    keywords: str
+    /// The glyph with `*` where the tone goes, or empty.
+    toned: str
+}
+
+priv fn is_group(row: str) -> bool { row.byte(0) == '#' && !row.contains("|") }
+
+/// Where the glyph ends. The vertical bar is itself a symbol, so the search starts after one letter.
+priv fn glyph_end(row: str) -> u64 {
+    let at = std.text.scalar_len(row.byte(0))
+    while row.byte(at) != '|' { at += 1 }
+    at
+}
+
+priv fn entry(row: str) -> Entry {
+    let at = glyph_end(row)
+    let rest = bloodshed.tools.part(row, at + 1, row.len()).split("|")
+    Entry {
+        glyph: bloodshed.tools.part(row, 0, at),
+        name: rest[0].clone(),
+        keywords: rest[1].clone(),
+        toned: if rest.len() > 2 { rest[2].clone() } else { "" },
+    }
+}
+
+/// `glyph` in tone 0 to 5, or as it is when it has no tones.
+pub fn with_tone(glyph: str, tone: u64) -> str {
+    if tone == 0 || tone > 5 { return glyph.clone() }
+    let .Some(i) = index_of(glyph) else { return glyph.clone() }
+    let e = entry(ROWS[i])
+    if e.toned.is_empty() { glyph.clone() } else { e.toned.replace("*", TONES[tone]) }
+}
+
+priv fn index_of(glyph: str) -> Option<u64> {
+    for i in 0..ROWS.len() {
+        if ROWS[i].starts_with(glyph) && !is_group(ROWS[i]) && glyph_end(ROWS[i]) == glyph.len() { return .Some(i) }
+    }
+    .None
+}
+
+pub fn is_known(glyph: str) -> bool { !glyph.is_empty() && index_of(glyph) is .Some(_) }
+
+priv fn row(e: Entry, group: str, tone: u64, score: i32) -> bloodshed.wire.Row {
+    let shown = if tone == 0 || e.toned.is_empty() { e.glyph.clone() } else { e.toned.replace("*", TONES[tone]) }
+    let actions: Vec<bloodshed.wire.Action> = [bloodshed.wire.Action { id: 1, label: "Paste" }, bloodshed.wire.Action { id: 2, label: "Copy", shortcut: "mod+enter" }]
+    if !e.toned.is_empty() {
+        for i in 0..6u64 { actions.push(bloodshed.wire.Action { id: 10 + i.to_u16(), label: "Always use the ${std.text.lower(TONE_NAMES[i])} skin tone" }) }
+    }
+    bloodshed.wire.Row {
+        key: e.glyph.clone(),
+        kind: bloodshed.wire.KIND_EMOJI,
+        title: e.name.clone(),
+        subtitle: group.clone(),
+        icon: shown,
+        keywords: e.keywords.clone(),
+        score,
+        actions,
+    }
+}
+
+/// Every match, best first; with no query, the recent ones and then the whole keyboard.
+pub fn rows(q: str, recents: Vec<str>, tone: u64) -> Vec<bloodshed.wire.Row> {
+    let query = bloodshed.rank.compile(q)
+    let out: Vec<bloodshed.wire.Row> = []
+    let group: str = ""
+    if query.is_empty() {
+        let used: Set<str> = Set.new()
+        for glyph in recents {
+            let .Some(i) = index_of(glyph) else { continue }
+            if used.insert(glyph.clone()) { out.push(row(entry(ROWS[i]), "Recent", tone, 0)) }
+        }
+        for r in ROWS {
+            if is_group(r) {
+                group = bloodshed.tools.part(r, 1, r.len())
+                continue
+            }
+            let e = entry(r)
+            if !used.contains(e.glyph) { out.push(row(e, group, tone, 0)) }
+        }
+        return out
+    }
+    let typed = q.trim()
+    let symbols = false
+    for r in ROWS {
+        if is_group(r) {
+            group = bloodshed.tools.part(r, 1, r.len())
+            symbols = symbols || group == "Punctuation"
+            continue
+        }
+        let end = glyph_end(r)
+        let name_end = std.text.find_from(r, "|", end + 1) ?? r.len()
+        let words_end = std.text.find_from(r, "|", name_end + 1) ?? r.len()
+        let score = query.score(r[end + 1..name_end], r[name_end + 1..words_end])
+        // Emoji are looked up by feeling more than by name, so a whole keyword counts for more here
+        // than in root search, though less than a whole word of the name.
+        if score == WHOLE_KEYWORD { score = 790 }
+        // Among equals the emoji comes before the symbol.
+        if symbols && score > 40 { score -= 40 }
+        // Pasting the character itself finds its name.
+        if score == 0 && typed.len() == end && r.starts_with(typed) { score = bloodshed.rank.BEST }
+        if score > 0 {
+            for i in 0..std.num.min(recents.len(), RECENTS) {
+                if recents[i].len() == end && r.starts_with(recents[i]) { score += 15 }
+            }
+            out.push(row(entry(r), group, tone, score))
+        }
+    }
+    out.sort_by { a, b => b.score.cmp(a.score) }
+    out
+}
+
+/// Moves `glyph` to the front of the recents.
+pub fn remember(mut recents: Vec<str>, glyph: str) {
+    let kept: Vec<str> = [glyph.clone()]
+    for g in recents { if g != glyph && kept.len() < RECENTS { kept.push(g.clone()) } }
+    recents = kept
+}

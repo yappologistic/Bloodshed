@@ -2,7 +2,16 @@
 # icons.sh OUT: every icon size and container, from the one master picture.
 # The master is packaging/icon/bloodshed.png, 1024 x 1024 with alpha. A size that was drawn by hand
 # (packaging/icon/bloodshed-32.png and so on) wins over a scaled one.
+# icons.sh --windows: renews packaging/icon/bloodshed.ico, which the Windows build puts in the
+# program. Run it after changing a picture; packaging/lint.sh notices when it was forgotten.
 source "$(dirname "$0")/lib.sh"
+if [ "${1:-}" = --windows ]; then
+  out=$(mktemp -d)
+  PLACEHOLDER_ICON='' bash "$0" "$out"
+  cp "$out/bloodshed.ico" "$ROOT/packaging/icon/"
+  cd "$ROOT/packaging/icon" && sha256sum bloodshed*.png bloodshed.ico >SHA256SUMS
+  exit
+fi
 out=${1:?where to}
 master=$ROOT/packaging/icon/bloodshed.png
 magick=$(command -v magick || command -v convert) || die "ImageMagick is needed"
@@ -19,8 +28,13 @@ identify=$(command -v identify || echo "$magick identify")
 
 for size in 16 20 24 32 40 48 64 128 256 512 1024; do
   drawn=$ROOT/packaging/icon/bloodshed-$size.png
-  if [ -f "$drawn" ]; then cp "$drawn" "$out/$size.png"; continue; fi
-  "$magick" "$master" -filter Lanczos -resize "${size}x$size" -strip -define png:exclude-chunks=date,time \
+  if [ -f "$drawn" ] && [ "${PLACEHOLDER_ICON:-}" != 1 ]; then cp "$drawn" "$out/$size.png"; continue; fi
+  # Between the small drawn sizes, the drawn 48 is a better start than the detailed master.
+  from=$master
+  if [ "$size" -lt 48 ] && [ -f "$ROOT/packaging/icon/bloodshed-48.png" ] && [ "${PLACEHOLDER_ICON:-}" != 1 ]; then
+    from=$ROOT/packaging/icon/bloodshed-48.png
+  fi
+  "$magick" "$from" -filter Lanczos -resize "${size}x$size" -strip -define png:exclude-chunks=date,time \
     -define png:color-type=6 "$out/$size.png"
 done
 

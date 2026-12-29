@@ -1,0 +1,102 @@
+namespace bloodshed.settings
+
+priv fn json(text: str) -> std.json.Value { (try std.json.Value.parse(text)).ok() ?? std.json.Value.Null }
+
+priv fn refusal(change: str) -> str {
+    try {
+        let _s = merged(defaults(), json(change))?
+        "accepted"
+    } catch { Invalid { message } => message }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text(path)).ok() ?? "missing" }
+
+test "a new folder starts from the defaults and a saved change comes back" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        let first = open("/data")
+        assert first.settings == defaults() && first.problems.is_empty() && first.writable
+        let changed = merged(first.settings, json("{\"sounds\":false,\"clip_limit\":20,\"aliases\":{\"file-search\":\"ff\"},\"zones\":[{\"name\":\"Left\",\"x\":0,\"y\":0,\"w\":400,\"h\":1000}],\"text_scale\":1.25}"))?
+        save("/data", changed)?
+        let again = open("/data")
+        assert again.settings == changed && again.problems.is_empty()
+        assert again.settings.zones[0].w == 400 && !again.settings.sounds && again.settings.aliases[0].value == "ff"
+    }
+}
+
+test "keys from a newer version survive a round trip untouched" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        bloodshed.store.save("/data", FILE, "{\"version\":9,\"sounds\":false,\"future\":{\"a\":[1,2.50]},\"later\":\"x\"}")?
+        let opened = open("/data")
+        assert opened.problems.is_empty() && opened.settings.extra.len() == 2
+        save("/data", merged(opened.settings, json("{\"clip_days\":7}"))?)?
+        let kept = json(read("/data/settings.json"))
+        assert kept.get("future")?.get("a")?.at(1)?.as_f64() == .Some(2.5)
+        assert kept.get("later")?.as_str() == .Some("x") && kept.get("clip_days")?.as_u64() == .Some(7)
+    }
+}
+
+test "a file that is not JSON is set aside whole, each time" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        for (text, aside) in [("{\"sounds\": fal", "settings.json.broken"), ("[]", "settings.json.broken-2"), ("", "settings.json.broken-3")] {
+            bloodshed.store.save("/data", FILE, text)?
+            let opened = open("/data")
+            assert opened.settings == defaults() && opened.problems.len() == 1 && opened.problems[0].contains(aside)
+            assert read("/data/$aside") == text
+            assert !std.sys.Fs.exists("/data/settings.json")?
+        }
+    }
+}
+
+test "one wrong value costs only itself and is kept aside" {
+    provide { std.sys.MemFs } {
+        bloodshed.store.prepare("/data")?
+        let text = "{\"sounds\":false,\"clip_limit\":\"many\",\"quality\":\"potato\"}"
+        bloodshed.store.save("/data", FILE, text)?
+        let opened = open("/data")
+        assert !opened.settings.sounds && opened.settings.quality == "potato" && opened.settings.clip_limit == 500
+        assert opened.problems.len() == 1 && opened.problems[0].contains("clip_limit")
+        assert read("/data/settings.json.broken") == text
+    }
+}
+
+test "a bad change is refused with a reason and changes nothing" {
+    for (change, part) in [
+        ("[]", "object"), ("{\"sounds\":1}", "true or false"), ("{\"text_scale\":9}", "0.5 to 3"), ("{\"quality\":\"best\"}", "auto, full, potato"), ("{\"hotkey\":\"space\"}", "one more key"), ("{\"hotkey\":\"ctrl+shift\"}", "one more key"),
+        ("{\"clip_limit\":0}", "1 to 5000"), ("{\"clip_limit\":1.5}", "whole number"), ("{\"file_roots\":\"x\"}", "list"), ("{\"aliases\":{\"a\":1}}", "text"), ("{\"hotkeys\":{\"a\":\"ctrl+k\",\"b\":\"Ctrl+K\"}}", "twice"),
+        ("{\"zones\":[{\"name\":\"A\",\"x\":500,\"y\":0,\"w\":501,\"h\":1000}]}", "inside the screen"), ("{\"zones\":[{\"name\":\"\",\"x\":0,\"y\":0,\"w\":500,\"h\":500}]}", "name"), ("{\"sounds\":false,\"skin_tone\":6}", "0 to 5"),
+    ] {
+        if !refusal(change).contains(part) { std.test.fail_msg("$change -> ${refusal(change)}") }
+        assert refusal(change).contains(part)
+    }
+}
+
+test "null puts a default back" {
+    let s = merged(defaults(), json("{\"sounds\":false,\"hotkey\":\"ctrl+alt+k\",\"mystery\":1}"))?
+    assert s != defaults()
+    assert merged(s, json("{\"sounds\":null,\"hotkey\":null,\"mystery\":null}"))? == defaults()
+}
+
+test "files are readable by their owner alone" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("bloodshed")?
+        defer dir.close_quiet()
+        let data = "${dir.path()}/a/data"
+        bloodshed.store.prepare(data)?
+        save(data, defaults())?
+        let folder = std.sys.Fs.stat(data)?.mode & 0o777
+        let file = std.sys.Fs.stat("$data/settings.json")?.mode & 0o777
+        assert folder == 0o700 && file == 0o600
+    }
+}
+
+test "a file that cannot be read is never written over" {
+    provide { std.sys.MemFs } {
+        // A folder where the file should be: reading fails and it is not ours to move.
+        bloodshed.store.prepare("/data/settings.json")?
+        let opened = open("/data")
+        assert !opened.writable && opened.problems.len() == 1 && opened.settings == defaults()
+    }
+}

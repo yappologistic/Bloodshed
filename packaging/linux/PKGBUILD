@@ -9,7 +9,7 @@ arch=(x86_64 aarch64)
 url=https://github.com/yappologistic/Bloodshed
 license=(GPL-3.0-only)
 # The app opens all but the first two at run time, so namcap cannot see them.
-depends=('glibc>=2.34' libgcc libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader hicolor-icon-theme)
+depends=('glibc>=2.34' libgcc libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig hicolor-icon-theme)
 optdepends=('vulkan-driver: draw with the graphics card'
             'vulkan-swrast: draw without one'
             'xdg-desktop-portal: global keys and screen capture on Wayland'

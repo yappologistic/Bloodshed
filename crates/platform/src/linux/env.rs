@@ -1,7 +1,9 @@
 //! Where things live and what kind of session this is, read once from the environment.
 
-use std::ffi::OsString;
+use crate::{DRIVER_VARIABLES, NO_DRIVER};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -143,6 +145,18 @@ impl Env {
         }
         found
     }
+}
+
+/// A command that finds the graphics drivers again if we hid them from ourselves. Everything we
+/// start has to be made here. A value the user set is theirs, and stays.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for name in DRIVER_VARIABLES {
+        if std::env::var_os(name).is_some_and(|value| value == NO_DRIVER) {
+            command.env_remove(name);
+        }
+    }
+    command
 }
 
 fn runnable(path: &Path) -> bool {

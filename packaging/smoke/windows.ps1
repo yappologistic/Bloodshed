@@ -98,8 +98,8 @@ try {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $process = Start-Process $App -PassThru -RedirectStandardError "$Out\app.log" -RedirectStandardOutput "$Out\app.out.log"
   $null = $process.Handle # Without this, PowerShell forgets the exit code.
-  WaitFor 40 'the app answers' { (Ctl 'ctl', 'show').Code -eq 0 }
-  WaitFor 20 'the window appears' { -not (Window).IsEmpty }
+  WaitFor -Seconds 40 -What 'the app answers' -Done { (Ctl 'ctl', 'show').Code -eq 0 }
+  WaitFor -Seconds 20 -What 'the window appears' -Done { -not (Window).IsEmpty }
   Write-Host "window after $($clock.ElapsedMilliseconds) ms"
   Start-Sleep -Milliseconds 1500
   [Desk]::Shot("$Out\start.png")
@@ -118,14 +118,14 @@ try {
 
   Say 'hide and show'
   $null = Ctl 'ctl', 'hide'
-  WaitFor 5 'the window hides' { (Window).IsEmpty }
+  WaitFor -Seconds 5 -What 'the window hides' -Done { (Window).IsEmpty }
   Start-Sleep -Milliseconds 1500
   $process.Refresh(); $memory = [math]::Round($process.WorkingSet64 / 1MB); $before = $process.TotalProcessorTime
   Start-Sleep 4
   $process.Refresh(); $used = [math]::Round(($process.TotalProcessorTime - $before).TotalMilliseconds)
   Write-Host "hidden: $memory MB in memory, $used ms of CPU in 4 s"
   $null = Ctl 'ctl', 'show'
-  WaitFor 5 'the window returns' { -not (Window).IsEmpty }
+  WaitFor -Seconds 5 -What 'the window returns' -Done { -not (Window).IsEmpty }
   Start-Sleep 1
   [Desk]::Shot("$Out\again.png")
 

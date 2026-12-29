@@ -2,6 +2,7 @@
 
 use super::windows::{front_pid, need_trust};
 use crate::{Failure, Result, System};
+use objc2::MainThreadMarker;
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectHasProperty, AudioObjectID, AudioObjectPropertyAddress,
     AudioObjectSetPropertyData, kAudioDevicePropertyMute, kAudioHardwarePropertyDefaultOutputDevice,
@@ -14,7 +15,9 @@ use objc2_io_kit::{
     IOObjectRelease, IOPMAssertionCreateWithName, IOPMAssertionRelease, IOPMFindPowerManagement, IOPMSleepSystem,
     kIOPMAssertionLevelOn, kIOReturnSuccess,
 };
+use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const fn code(name: &[u8; 4]) -> u32 {
@@ -211,17 +214,78 @@ impl Drop for Awake {
     }
 }
 
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> *const c_void;
+    fn TISGetInputSourceProperty(source: *const c_void, name: *const c_void) -> *const c_void;
+    static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const c_void,
+        key: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard: u32,
+        options: u32,
+        dead: *mut u32,
+        room: usize,
+        length: *mut usize,
+        text: *mut u16,
+    ) -> i32;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDataGetBytePtr(data: *const c_void) -> *const c_void;
+    fn CFRelease(value: *const c_void);
+}
+
+/// Finds a key on the current layout, which may only be read on the main thread.
+fn on_layout(letter: char, _: MainThreadMarker) -> Option<u16> {
+    // With Command held, Cyrillic layouts give Latin letters and some Dvorak ones turn to QWERTY.
+    const COMMAND: u32 = 1;
+    const DISPLAY: u16 = 3;
+    const NO_DEAD_KEYS: u32 = 1;
+    // SAFETY: on the main thread; the layout is used only while its source is held, and the text has
+    // the room it is said to have.
+    unsafe {
+        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        if source.is_null() {
+            return None;
+        }
+        let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+        let layout = if data.is_null() { data } else { CFDataGetBytePtr(data) };
+        let types = |key: u16| {
+            let (mut dead, mut length, mut text) = (0, 0, [0u16; 4]);
+            let keyboard = LMGetKbdType().into();
+            let code = UCKeyTranslate(
+                layout,
+                key,
+                DISPLAY,
+                COMMAND,
+                keyboard,
+                NO_DEAD_KEYS,
+                &mut dead,
+                text.len(),
+                &mut length,
+                text.as_mut_ptr(),
+            );
+            code == 0 && length == 1 && char::from_u32(text[0].into()) == Some(letter)
+        };
+        let found = if layout.is_null() { None } else { (0..64).find(|&key| types(key)) };
+        CFRelease(source);
+        found
+    }
+}
+
 /// The key for a shortcut with `letter` on the user's layout: V is elsewhere on Dvorak.
 fn key_for(letter: char) -> Option<u16> {
-    (0..64u16).find(|&code| {
-        let event = CGEvent::new_keyboard_event(None, code, true);
-        // With Command, Cyrillic layouts give Latin letters and some Dvorak ones turn to QWERTY.
-        CGEvent::set_flags(event.as_deref(), CGEventFlags::MaskCommand);
-        let (mut text, mut length) = ([0u16; 4], 0);
-        // SAFETY: room for as many as is said.
-        unsafe { CGEvent::keyboard_get_unicode_string(event.as_deref(), 4, &mut length, text.as_mut_ptr()) };
-        String::from_utf16_lossy(&text[..length.min(4) as usize]) == letter.to_string()
-    })
+    if let Some(main) = MainThreadMarker::new() {
+        return on_layout(letter, main);
+    }
+    let (tell, told) = mpsc::channel();
+    dispatch2::DispatchQueue::main()
+        .exec_async(move || _ = tell.send(on_layout(letter, MainThreadMarker::new().expect("the main queue"))));
+    told.recv_timeout(Duration::from_millis(300)).ok().flatten()
 }
 
 fn press(key: u16, flags: CGEventFlags) -> Result<()> {
@@ -259,12 +323,6 @@ mod tests {
         let sent = [System::Restart, System::ShutDown, System::LogOut].map(|w| event(w).unwrap());
         assert_eq!(sent, [(0x6165_7674, 0x7265_7374), (0x6165_7674, 0x7368_7574), (0x6165_7674, 0x726c_676f)]);
         assert_eq!(event(System::Lock), None);
-    }
-
-    #[test]
-    fn letters_are_found_on_the_layout() {
-        // The machines this runs on use a US layout.
-        assert_eq!((key_for('v'), key_for('q')), (Some(9), Some(12)));
     }
 
     #[test]

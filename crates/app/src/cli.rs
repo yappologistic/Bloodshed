@@ -1,0 +1,226 @@
+//! `bloodshed`, `bloodshed --background` and `bloodshed ctl ...`.
+//!
+//! The running copy hears `ctl` over the single-instance channel, which only goes one way. To get
+//! an answer back, `ctl` runs itself once more with a token on the end, and the running copy
+//! leaves its answer in the cache folder under that token.
+
+use crate::host::{self, Ask};
+use crate::state::State;
+use rune::Tx;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    Show,
+    Background,
+    Hide,
+    Toggle,
+    Query(String),
+    Run(String),
+    Quit,
+}
+
+pub const HELP: &str = "\
+Bloodshed, a launcher and desktop toolkit.
+
+  bloodshed                    Start, or show the window if it is running
+  bloodshed --background       Start without showing the window
+  bloodshed --version          Print the version
+  bloodshed ctl show           Show the window
+  bloodshed ctl hide           Hide it
+  bloodshed ctl toggle         Show or hide it; bind this to a key in your desktop's settings
+  bloodshed ctl query <text>   Show it with this text typed in, and print what it found
+  bloodshed ctl run <command>  Run a command, such as clipboard or settings
+  bloodshed ctl quit           Quit
+";
+const REPLY: &str = "--reply=";
+
+/// What the arguments after the program's name ask for. `Err` is the text to print and the exit code.
+pub fn read(args: &[String]) -> Result<Order, (String, i32)> {
+    let args: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with(REPLY)).collect();
+    let wrong = |what: &str| Err((format!("{what}\n\n{HELP}"), 2));
+    Ok(match args.as_slice() {
+        [] => Order::Show,
+        ["--background"] => Order::Background,
+        ["--version" | "-V"] => return Err((format!("bloodshed {}\n", env!("CARGO_PKG_VERSION")), 0)),
+        ["--help" | "-h" | "help"] => return Err((HELP.into(), 0)),
+        ["ctl", "show"] => Order::Show,
+        ["ctl", "hide"] => Order::Hide,
+        ["ctl", "toggle"] => Order::Toggle,
+        ["ctl", "quit"] => Order::Quit,
+        ["ctl", "query", rest @ ..] => Order::Query(rest.join(" ")),
+        ["ctl", "run", name] => Order::Run((*name).to_owned()),
+        ["ctl", "run"] => return wrong("`ctl run` needs the name of a command."),
+        ["ctl"] => return wrong("`ctl` needs something to do."),
+        ["ctl", what, ..] => return wrong(&format!("`ctl {what}` is not something Bloodshed can do.")),
+        [what, ..] => return wrong(&format!("`{what}` is not an option.")),
+    })
+}
+
+/// The token of a `ctl` that waits for an answer. Letters and digits only: it becomes a file name.
+pub fn token(args: &[String]) -> Option<String> {
+    args.iter()
+        .find_map(|a| a.strip_prefix(REPLY))
+        .filter(|t| (8..=40).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(str::to_owned)
+}
+fn mailbox(cache: &Path, token: &str) -> PathBuf {
+    cache.join("replies").join(token)
+}
+
+/// Leaves the answer to a `ctl` where it is looking: an exit code, then what to print.
+pub fn reply(s: &State, token: String, code: i32, words: String) {
+    let path = mailbox(&s.cache, &token);
+    // Not behind the work already waiting for the system thread: somebody is looking at a terminal.
+    s.desk.long(move |_, _| {
+        let draft = path.with_extension("part");
+        let Some(folder) = path.parent() else { return };
+        std::fs::create_dir_all(folder)
+            .and_then(|()| std::fs::write(&draft, format!("{code}\n{words}")))
+            .and_then(|()| std::fs::rename(&draft, &path))
+            .ok();
+    });
+}
+
+/// The `ctl` side: hands the arguments to the running copy, prints its answer, gives the exit code.
+pub fn control(args: &[String], cache: &Path) -> i32 {
+    let token = format!("{:x}{:x}", std::process::id(), crate::clock::unix_ms());
+    let path = mailbox(cache, &token);
+    let sent = std::env::current_exe()
+        .and_then(|me| std::process::Command::new(me).args(args).arg(format!("{REPLY}{token}")).status());
+    match sent {
+        Ok(done) if done.success() => {}
+        Ok(done) => return done.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("bloodshed: {e}");
+            return 1;
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < until {
+        if let Ok(answer) = std::fs::read_to_string(&path) {
+            std::fs::remove_file(&path).ok();
+            let (code, words) = answer.split_once('\n').unwrap_or((&answer, ""));
+            let code = code.parse().unwrap_or(1);
+            if code == 0 && args.last().is_some_and(|a| a == "quit") {
+                return gone(until);
+            }
+            if !words.is_empty() {
+                if code == 0 {
+                    println!("{words}");
+                } else {
+                    eprintln!("{words}");
+                }
+            }
+            return code;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    eprintln!("bloodshed: the running copy did not answer.");
+    1
+}
+
+/// Waits for the running copy to be gone, so that whoever asked can replace or restart it.
+fn gone(until: Instant) -> i32 {
+    let asks_in_vain = || {
+        let me = std::env::current_exe()?;
+        let quiet = std::process::Stdio::null;
+        // With a token, so this only asks whether anyone is there.
+        std::process::Command::new(me)
+            .args(["ctl", "quit", &format!("{REPLY}waiting0")])
+            .stdout(quiet())
+            .stderr(quiet())
+            .status()
+    };
+    while Instant::now() < until {
+        if asks_in_vain().is_ok_and(|s| !s.success()) {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    eprintln!("bloodshed: it is still closing.");
+    1
+}
+
+pub fn obey(s: &mut State, order: Order, activation: Option<String>, token: Option<String>, tx: &mut Tx) {
+    let mut answer = (0, String::new());
+    match order {
+        Order::Background => {}
+        Order::Show => s.show(activation, tx),
+        Order::Hide => s.close(tx),
+        Order::Toggle => {
+            if s.visible {
+                s.close(tx);
+            } else {
+                s.show(activation, tx);
+            }
+        }
+        Order::Query(text) => {
+            s.start_over();
+            if let Some(list) = s.list_mut() {
+                list.query = crate::state::field(&text);
+                list.query.focused = true;
+            }
+            s.requery();
+            s.show(activation, tx);
+            // Answered when the rows are there.
+            if let Some(token) = token {
+                s.reply = s.list().map(|l| (l.asked, token));
+            }
+            return host::settle(s);
+        }
+        Order::Run(key) => {
+            if !crate::effects::run_command(s, &key, tx) {
+                answer = (1, format!("There is no command called “{key}”."));
+            }
+        }
+        Order::Quit => s.host.ask(Ask::Quit),
+    }
+    if let Some(token) = token {
+        if s.host.quitting() {
+            reply_now(s, &token);
+        } else {
+            reply(s, token, answer.0, answer.1);
+        }
+    }
+    host::settle(s);
+}
+/// Quitting does not wait for the other threads, so its answer is written right here.
+fn reply_now(s: &State, token: &str) {
+    let path = mailbox(&s.cache, token);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).ok();
+    }
+    std::fs::write(path, "0\n").ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn split(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn arguments_become_orders() {
+        let read = |line: &str| super::read(&split(line));
+        assert_eq!(read(""), Ok(Order::Show));
+        assert_eq!(read("--background"), Ok(Order::Background));
+        assert_eq!(read("ctl query red panda --reply=abcdef0123"), Ok(Order::Query("red panda".into())));
+        assert_eq!(read("ctl run clipboard"), Ok(Order::Run("clipboard".into())));
+        assert_eq!(read("--version").unwrap_err().1, 0);
+        for bad in ["ctl", "ctl run", "ctl dance", "--fast"] {
+            assert_eq!(read(bad).unwrap_err().1, 2, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_token_cannot_name_a_file_elsewhere() {
+        assert_eq!(token(&split("ctl hide --reply=1a2b3c4d5e")).as_deref(), Some("1a2b3c4d5e"));
+        for bad in ["--reply=../../../etc/x", "--reply=", "--reply=short", "--reply=a/b/c/d/e/f"] {
+            assert_eq!(token(&split(bad)), None, "{bad}");
+        }
+    }
+}

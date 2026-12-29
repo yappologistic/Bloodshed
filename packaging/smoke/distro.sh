@@ -32,7 +32,7 @@ esac
 missing=$(ldd /usr/bin/bloodshed | grep 'not found' || true)
 [ -z "$missing" ] || die "missing libraries: $missing"
 ldconfig -p >"$out/libraries.txt"
-for lib in libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 libvulkan.so.1; do
+for lib in libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 libvulkan.so.1 libfontconfig.so.1; do
   grep -q "$lib" "$out/libraries.txt" || die "$lib did not come with the package"
 done
 grep -q '^Hidden=true' "/etc/xdg/autostart/$APP_ID.desktop" || die "autostart must be off"

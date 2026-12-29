@@ -1,0 +1,119 @@
+namespace bloodshed.rename
+
+priv fn names(files: Vec<str>, r: Rules) -> str {
+    try {
+        let out: Vec<str> = []
+        for p in plan(files, r, [])? { out.push(if p.problem is .Some(why) { "${p.to} [$why]" } else { p.to.clone() }) }
+        std.text.join(out, ", ")
+    } catch { BadPattern { message } => "refused: $message" }
+}
+
+test "the rules" {
+    assert names(["IMG_1.JPG", "/a.b/IMG_2.tar.gz", ".profile"], Rules { find: "IMG_", replace: "Trip " }) == "Trip 1.JPG, /a.b/Trip 2.tar.gz, .profile"
+    assert names(["a.txt", "b.txt"], Rules { prefix: "x-", suffix: "-y" }) == "x-a-y.txt, x-b-y.txt"
+    assert names(["my FILE.txt"], Rules { case: "title" }) == "My File.txt"
+    assert names(["My FILE.TXT"], Rules { case: "lower", extension: true }) == "my file.txt"
+    assert names(["2024-05-06 note.md"], Rules { find: r"(\d+)-(?P<m>\d+)-(\d+)", replace: r"$3.${m}.$1$$", regex: true }) == r"06.05.2024$ note.md"
+    assert names(["aaa.txt"], Rules { find: "x*", replace: "-", regex: true }) == "-a-a-a-.txt"
+    assert names(["é1.txt"], Rules { find: r"\d", replace: r"É$9", regex: true }) == "éÉ.txt"
+    assert names(["a.txt"], Rules { prefix: "{date} ", date: "2026-12-29" }) == "2026-12-29 a.txt"
+    assert names(["a"], Rules { find: "(", regex: true }).starts_with("refused: At character")
+}
+
+test "numbers line up and follow the order given" {
+    let files: Vec<str> = []
+    for i in 0..10u64 { files.push("f$i.png") }
+    let p = plan(files, Rules { number: true, find: r"\d", regex: true }, [])?
+    assert p[0].to == "f 01.png" && p[9].to == "f 10.png"
+    assert names(["a.x", "b.x"], Rules { find: "^.*$$", replace: "", regex: true, prefix: "Day {n}", number: true, start: 5, step: 5, digits: 3 }) == "Day 005.x, Day 010.x"
+}
+
+test "problems are found before anything moves" {
+    assert names(["a1.txt", "a2.txt"], Rules { find: r"\d", regex: true }) == "a.txt [Two files would get this name], a.txt [Two files would get this name]"
+    assert names(["A.txt", "b.txt"], Rules { find: "b", replace: "a" }) == "A.txt, a.txt [Another file already has this name]"
+    assert plan(["a.txt"], Rules { find: "a", replace: "Z" }, ["a.txt", "z.TXT"])?[0].problem == .Some("Another file already has this name")
+    assert names(["a", "b"], Rules { find: "b", replace: "con", windows: true }) == "a, con [CON is reserved by Windows]"
+    assert names(["a.txt"], Rules { find: "a" }) == ".txt [The name would be empty]"
+    assert names(["a.txt"], Rules { find: "a", replace: "b/c" }).contains("slash")
+    for (name, ok) in [("con", false), ("Com1", false), ("com¹", false), ("lpt10", true), ("console", true), ("nul.x", false), ("a:b", false), ("a?", false), ("a.", false), ("b ", false), ("com", true)] {
+        let p = plan(["q"], Rules { find: "q", replace: name.clone(), windows: true }, [])?
+        if (p[0].problem is .None) != ok { std.test.fail_msg(name) }
+        assert (p[0].problem is .None) == ok
+    }
+    assert names(["q"], Rules { find: "q", replace: "a:b" }) == "a:b"
+}
+
+/// Carries out moves on a make-believe folder, failing if one would write over a file.
+priv fn carry_out(mut disk: Map<str, str>, moves: Vec<Move>) needs { std.test.Asserts } {
+    for m in moves {
+        let content = disk.lookup(same_name(m.from)) ?? "missing"
+        assert content != "missing"
+        let _old = disk.remove(same_name(m.from))
+        assert !disk.contains(same_name(m.to))
+        disk.insert(same_name(m.to), content)
+    }
+}
+
+test "chains and circles move without writing over anything" {
+    let shift: Vec<Planned> = [Planned { from: "1", to: "2" }, Planned { from: "2", to: "3" }, Planned { from: "3", to: "4" }]
+    let s = steps(shift, [])
+    assert s.go.len() == 3 && s.go[0].from == "3" && s.go[2].from == "1"
+    let circle: Vec<Planned> = [Planned { from: "/d/a", to: "/d/b" }, Planned { from: "/d/b", to: "/d/c" }, Planned { from: "/d/c", to: "/d/a" }]
+    let c = steps(circle, ["/d/.renaming-0"])
+    assert c.go.len() == 4 && c.go[0].to == "/d/.renaming-1" && c.undo.len() == 4 && c.undo[0].from == "/d/b"
+    let cased: Vec<Planned> = [Planned { from: "a", to: "A" }]
+    assert steps(cased, []).go.len() == 1
+}
+
+test "any plan carries out safely and undoes completely" (seed: u64, mut t: std.Tape) {
+    let letters = ["a", "b", "c", "A", "ab", "ba", "é"]
+    let files: Vec<str> = []
+    let used: Set<str> = Set.new()
+    let disk: Map<str, str> = Map.new()
+    for i in 0..1 + t.pick(7) {
+        let name = "${letters[t.pick(letters.len())]}${letters[t.pick(letters.len())]}"
+        if used.insert(same_name(name)) {
+            disk.insert(same_name(name), "content $i")
+            files.push(name)
+        }
+    }
+    let taken: Vec<str> = []
+    // Some of the folder is not being renamed.
+    if files.len() > 2 && t.pick(2) == 0 { taken.push(files.pop()?) }
+    let find = letters[t.pick(letters.len())].clone()
+    let rules = Rules { find, replace: if t.pick(3) == 0 { "" } else { letters[t.pick(letters.len())].clone() }, case: if t.pick(3) == 0 { "upper" } else { "" } }
+    let planned = plan(files, rules, taken)?
+    let s = steps(planned, taken)
+    let before = disk.clone()
+    carry_out(mut disk, s.go)
+    for p in planned {
+        let stays = p.problem is .Some(_)
+        assert disk.lookup(same_name(if stays { p.from.clone() } else { p.to.clone() })) == before.lookup(same_name(p.from))
+    }
+    assert disk.len() == before.len()
+    carry_out(mut disk, s.undo)
+    for f in files { assert disk.lookup(same_name(f)) == before.lookup(same_name(f)) }
+}
+
+test "any shuffle of names carries out and undoes" (seed: u64, mut t: std.Tape) {
+    let n = 1 + t.pick(9)
+    let to: Vec<u64> = []
+    for i in 0..n { to.push(i) }
+    for i in 0..n {
+        let j = i + t.pick(n - i)
+        let x = to[i]
+        to[i] = to[j]
+        to[j] = x
+    }
+    let planned: Vec<Planned> = []
+    let disk: Map<str, str> = Map.new()
+    for i in 0..n {
+        planned.push(Planned { from: "f$i", to: "f${to[i]}" })
+        disk.insert("f$i", "$i")
+    }
+    let s = steps(planned, [])
+    carry_out(mut disk, s.go)
+    for i in 0..n { assert disk.lookup("f${to[i]}") == .Some("$i") }
+    carry_out(mut disk, s.undo)
+    for i in 0..n { assert disk.lookup("f$i") == .Some("$i") }
+}

@@ -1,0 +1,34 @@
+namespace bloodshed.table
+
+priv fn rec(key: str, title: str, keywords: str) -> bloodshed.wire.Record {
+    bloodshed.wire.Record { key: key.clone(), title: title.clone(), keywords: keywords.clone() }
+}
+
+priv fn keys(t: Table) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in t.items { out.push(i.rec.key.clone()) }
+    out
+}
+
+test "records come, change and go by key" {
+    let t = build(1, [rec("a", "Alpha", ""), rec("b", "Beta", ""), rec("a", "Again", "")])
+    assert keys(t) == ["a", "b"]
+    assert t.items[0].rec.title == "Again"
+    let more = changed(t, 1, [rec("c", "Gamma", ""), rec("b", "Best", "")])
+    assert keys(more) == ["a", "b", "c"]
+    assert more.items[1].rec.title == "Best"
+    assert keys(changed(more, 2, [rec("a", "", ""), rec("zzz", "", "")])) == ["b", "c"]
+    assert keys(changed(more, 0, [])).is_empty()
+    let .Some(at) = more.find(bloodshed.wire.row_id(1, "c")) else { assert false
+        return }
+    assert at == 2
+}
+
+test "titles beat keywords, and keywords find what titles do not say" {
+    let t = build(1, [rec("a", "GIMP", "image editor photo paint"), rec("b", "Photos", "")])
+    let q = bloodshed.rank.compile("photo")
+    assert t.score(q, 0, false) > 0
+    assert t.score(q, 1, false) > t.score(q, 0, false)
+    assert t.score(bloodshed.rank.compile("gipm"), 0, false) == 0
+    assert t.score(bloodshed.rank.compile("gipm"), 0, true) > 0
+}

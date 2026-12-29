@@ -1,0 +1,228 @@
+/// The shapes that cross the C boundary, and the codec for them. See `docs/ABI.md`.
+///
+/// ## Contract between this file and `bloodshed.tools`
+///
+///     bloodshed.tools.answers(q: str, now_ms: u64, tz_offset_min: i64) -> Vec<bloodshed.tools.Answer>
+///         Answer { title: str, subtitle: str, copy: str }
+///     bloodshed.tools.State                          owned, `std.Portable + std.Storable`
+///     bloodshed.tools.open(data_dir: str) -> State   never fails or traps: a bad file means defaults
+///     bloodshed.tools.rows(s: State, scope: u32, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row>
+///         scopes 2 clipboard, 3 emoji, 4 snippets, 5 quicklinks
+///     bloodshed.tools.ingest(mut s: State, mode: u32, records: Vec<bloodshed.wire.Record>)
+///         `bs_ingest` kind 5, clipboard entries. The stamp of a record is its time in ms.
+///     bloodshed.tools.call(mut s: State, name: str, json: str, now_ms: u64) -> Option<str>
+///         the whole reply, `{"ok":..}` or `{"err":..}`; `.None` when the name is not yours
+///     bloodshed.tools.act(mut s: State, key: str, kind: u8, action: u16, arg: str, now_ms: u64)
+///         -> Vec<bloodshed.wire.Effect>
+///
+/// None of these take services: open one inside (`provide { std.sys.Host }`) only where you touch
+/// the disk. Write anything the user would miss before returning. If a call traps, the engine
+/// throws your `State` away and calls `open` again, so the disk is the truth.
+///
+/// A `Row` you return needs `key`, `kind`, `title`; the rest has defaults. `key` must be stable and
+/// unique within its kind: row ids and usage history hang off it. Set `score` with
+/// `bloodshed.rank.compile(q).score(title, keywords)` (0 is no match) so rows compare with the rest of root
+/// search; leave `matches` empty and the engine fills it in for the rows it shows. With an empty
+/// query, order the rows as they should appear.
+///
+/// To ask before doing harm, return `Effect.confirm(prompt, token)`. The app calls again with the
+/// same row and action and `arg` set to the token.
+namespace bloodshed.wire
+
+pub const KIND_APP: u8 = 1
+pub const KIND_FILE: u8 = 2
+pub const KIND_COMMAND: u8 = 3
+pub const KIND_ANSWER: u8 = 4
+pub const KIND_CLIP: u8 = 5
+pub const KIND_SNIPPET: u8 = 6
+pub const KIND_QUICKLINK: u8 = 7
+pub const KIND_EMOJI: u8 = 8
+pub const KIND_WINDOW: u8 = 9
+pub const KIND_PROCESS: u8 = 10
+pub const KIND_SCRIPT: u8 = 11
+pub const KIND_FALLBACK: u8 = 12
+
+pub const SCOPE_ROOT: u32 = 0
+pub const SCOPE_FILES: u32 = 1
+pub const SCOPE_CLIPBOARD: u32 = 2
+pub const SCOPE_EMOJI: u32 = 3
+pub const SCOPE_SNIPPETS: u32 = 4
+pub const SCOPE_QUICKLINKS: u32 = 5
+pub const SCOPE_WINDOWS: u32 = 6
+pub const SCOPE_PROCESSES: u32 = 7
+pub const SCOPE_COMMANDS: u32 = 8
+
+/// Something a row can do. The first one runs on Return.
+pub struct Action {
+    pub id: u16
+    pub label: str
+    pub shortcut: str = ""
+}
+
+/// Byte range of a title, on character boundaries.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub start: u16
+    pub len: u16
+}
+
+pub struct Row {
+    pub key: str
+    pub kind: u8
+    pub title: str
+    pub subtitle: str = ""
+    pub icon: str = ""
+    pub accessory: str = ""
+    /// Extra words the row answers to. They rank below the title and never cross the boundary.
+    pub keywords: str = ""
+    pub score: i32 = 0
+    pub section: u8 = 0
+    pub flags: u16 = 0
+    pub matches: Vec<Hit> = []
+    pub actions: Vec<Action> = []
+}
+
+/// One thing the shell tells the engine about: an app, a window, a process, a clip.
+pub struct Record {
+    pub key: str
+    pub title: str
+    pub subtitle: str = ""
+    pub keywords: str = ""
+    pub icon: str = ""
+    pub stamp: u64 = 0
+    pub flags: u32 = 0
+}
+
+/// Work for the platform layer. The constructors below are the only shapes the shell understands.
+pub struct Effect {
+    pub kind: u16
+    pub a: str = ""
+    pub b: str = ""
+    pub n0: i64 = 0
+    pub n1: i64 = 0
+    pub n2: i64 = 0
+    pub n3: i64 = 0
+}
+
+pub fn Effect.open_path(path: str) -> Effect { Effect { kind: 1, a: path.clone() } }
+pub fn Effect.open_url(url: str) -> Effect { Effect { kind: 2, a: url.clone() } }
+pub fn Effect.launch_app(key: str) -> Effect { Effect { kind: 3, a: key.clone() } }
+pub fn Effect.copy_text(text: str) -> Effect { Effect { kind: 4, a: text.clone() } }
+pub fn Effect.paste_text(text: str) -> Effect { Effect { kind: 5, a: text.clone() } }
+pub fn Effect.paste_clip(key: str) -> Effect { Effect { kind: 6, a: key.clone() } }
+pub fn Effect.focus_window(key: str) -> Effect { Effect { kind: 7, a: key.clone() } }
+/// `key` empty means the window that had focus before the launcher.
+pub fn Effect.move_window(key: str, x: i64, y: i64, w: i64, h: i64) -> Effect {
+    Effect { kind: 8, a: key.clone(), n0: x, n1: y, n2: w, n3: h }
+}
+pub fn Effect.kill_process(pid: i64, force: bool) -> Effect {
+    Effect { kind: 9, n0: pid, n1: if force { 1 } else { 0 } }
+}
+pub fn Effect.system(verb: str) -> Effect { Effect { kind: 10, a: verb.clone() } }
+pub fn Effect.run_script(path: str, args: str) -> Effect { Effect { kind: 11, a: path.clone(), b: args.clone() } }
+pub fn Effect.push_view(view_name: str, arg: str) -> Effect { Effect { kind: 12, a: view_name.clone(), b: arg.clone() } }
+pub fn Effect.toast(title: str, body: str) -> Effect { Effect { kind: 13, a: title.clone(), b: body.clone() } }
+pub fn Effect.reveal(path: str) -> Effect { Effect { kind: 14, a: path.clone() } }
+/// Puts a stored clip, pictures included, on the clipboard and pastes nothing.
+pub fn Effect.copy_clip(key: str) -> Effect { Effect { kind: 17, a: key.clone() } }
+/// The engine changed a setting by itself. The app reads them all again and wears what they say.
+pub fn Effect.settings_changed() -> Effect { Effect.system("settings-changed") }
+pub fn Effect.hide() -> Effect { Effect { kind: 15 } }
+pub fn Effect.confirm(prompt: str, token: str) -> Effect { Effect { kind: 16, a: prompt.clone(), b: token.clone() } }
+
+pub const MAGIC: u32 = 0x31515342
+
+/// Why a buffer was refused. The numbers are the ABI's error codes.
+@derive(Copy, Eq, Show)
+pub enum Refused {
+    Truncated
+    BadText
+    TooMany
+}
+
+/// More records than any desktop has. A count past this is a broken caller, not a big disk.
+pub const MAX_RECORDS: u32 = 4_000_000
+
+/// Read `bs_ingest`'s payload. The count is only trusted as far as the bytes behind it reach.
+pub fn decode_records(bytes: [u8]) -> Vec<Record> fails { Refused } {
+    let r = std.bytes.Reader.new(bytes)
+    let count = r.u32_le() ?? 0
+    if bytes.len() < 4 { fail .Truncated }
+    if count > MAX_RECORDS { fail .TooMany }
+    // Six empty strings, a stamp and flags: the least a record can take.
+    if count.to_u64() * 32 > r.remaining() { fail .Truncated }
+    let out: Vec<Record> = Vec.with_capacity(count.to_u64())
+    for _i in 0..count {
+        let key = take_text(mut r)?
+        let title = take_text(mut r)?
+        let subtitle = take_text(mut r)?
+        let keywords = take_text(mut r)?
+        let icon = take_text(mut r)?
+        let .Some(stamp) = r.u64_le() else { fail .Truncated }
+        let .Some(flags) = r.u32_le() else { fail .Truncated }
+        out.push(Record { key, title, subtitle, keywords, icon, stamp, flags })
+    }
+    out
+}
+
+priv fn take_text(mut r: std.bytes.Reader) -> str fails { Refused } {
+    let .Some(n) = r.u32_le() else { fail .Truncated }
+    let .Some(raw) = r.take(n.to_u64()) else { fail .Truncated }
+    std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => fail Refused.BadText }
+}
+
+priv fn put_text(mut out: Vec<u8>, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+/// A stable name for a thing: the same key gives the same id in every run, so usage survives restarts.
+pub fn row_id(kind: u8, key: str) -> u64 {
+    let raw: [u8] = key
+    let h = std.hash.xxh64(raw, kind.to_u64())
+    if h == 0 { 1 } else { h }
+}
+
+pub fn encode_rows(rows: Vec<Row>, flags: u32, elapsed_us: u32, mut out: Vec<u8>) {
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(rows.len().to_u32())
+    out.push_u32_le(flags)
+    out.push_u32_le(elapsed_us)
+    for row in rows {
+        out.push_u64_le(row_id(row.kind, row.key))
+        out.push(row.kind)
+        out.push(row.section)
+        out.push_u16_le(row.flags)
+        out.push_u32_le(row.score.to_u32())
+        put_text(mut out, row.title)
+        put_text(mut out, row.subtitle)
+        put_text(mut out, row.icon)
+        put_text(mut out, row.accessory)
+        let hits = std.num.min(row.matches.len(), 65535)
+        out.push_u16_le(hits.to_u16())
+        for h in row.matches.view_of()[..hits] {
+            out.push_u16_le(h.start)
+            out.push_u16_le(h.len)
+        }
+        let acts = std.num.min(row.actions.len(), 255)
+        out.push(acts.to_u8())
+        for a in row.actions.view_of()[..acts] {
+            out.push_u16_le(a.id)
+            put_text(mut out, a.label)
+            put_text(mut out, a.shortcut)
+        }
+    }
+}
+
+pub fn encode_effects(effects: Vec<Effect>, mut out: Vec<u8>) {
+    out.push_u32_le(effects.len().to_u32())
+    for e in effects {
+        out.push_u16_le(e.kind)
+        put_text(mut out, e.a)
+        put_text(mut out, e.b)
+        out.push_u64_le(e.n0.to_u64())
+        out.push_u64_le(e.n1.to_u64())
+        out.push_u64_le(e.n2.to_u64())
+        out.push_u64_le(e.n3.to_u64())
+    }
+}

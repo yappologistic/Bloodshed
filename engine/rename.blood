@@ -1,0 +1,269 @@
+/// Plans renames for many files at once. Nothing here touches the disk: the plan is a list of
+/// single moves, in an order that never writes over a file, and the list that takes them back.
+namespace bloodshed.rename
+
+pub struct Rules {
+    pub find: str = ""
+    pub replace: str = ""
+    pub regex: bool = false
+    /// lower, upper, title, or nothing.
+    pub case: str = ""
+    pub prefix: str = ""
+    pub suffix: str = ""
+    /// Numbers the files in the order given, at `{n}`, or at the end when there is no `{n}`.
+    pub number: bool = false
+    pub start: u64 = 1
+    pub step: u64 = 1
+    /// The least digits a number is written with. 0 makes them all as long as the longest.
+    pub digits: u64 = 0
+    /// What `{date}` becomes.
+    pub date: str = ""
+    /// Applies the rules to the extension too.
+    pub extension: bool = false
+    /// Follows the stricter naming rules of Windows.
+    pub windows: bool = false
+}
+
+pub struct Planned {
+    pub from: str
+    pub to: str
+    /// Why this one will not be renamed.
+    pub problem: Option<str> = .None
+}
+
+pub struct Move {
+    pub from: str
+    pub to: str
+}
+
+pub struct Steps {
+    pub go: Vec<Move>
+    pub undo: Vec<Move>
+}
+
+pub struct BadPattern {
+    pub message: str
+}
+
+priv struct Split {
+    folder: str
+    stem: str
+    ext: str
+}
+
+/// The folder with its separator, the name, and the extension with its dot. A leading dot is part
+/// of the name, and `.tar.gz` counts as one extension.
+priv fn split(path: str, windows: bool) -> Split {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' && !(windows && path.byte(at - 1) == '\\') { at -= 1 }
+    let name = bloodshed.tools.part(path, at, path.len())
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot > 4 && std.text.ascii_lower_str(bloodshed.tools.part(name, dot - 4, dot)) == ".tar" { dot -= 4 }
+    if dot == 0 || dot + 1 == name.len() { dot = name.len() }
+    Split { folder: bloodshed.tools.part(path, 0, at), stem: bloodshed.tools.part(name, 0, dot), ext: bloodshed.tools.part(name, dot, name.len()) }
+}
+
+/// What two names have in common on a disk that ignores case, as those of Windows and macOS do.
+priv fn same_name(path: str) -> str { std.text.lower(path.replace("\\", "/")) }
+
+/// Why a name cannot be used, or nothing.
+priv fn problem_with(name: str, windows: bool) -> Option<str> {
+    if name.trim().is_empty() { return .Some("The name would be empty") }
+    if name == "." || name == ".." { return .Some("$name already means a folder") }
+    if name.len() > 255 { return .Some("The name would be too long") }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b < 32 || b == 127 { return .Some("A name cannot hold a slash or a line break") }
+        if windows && (b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|') { return .Some("Windows does not allow ${bloodshed.tools.part(name, i, i + 1)} in a name") }
+    }
+    if !windows { return .None }
+    if name.ends_with(".") || name.ends_with(" ") { return .Some("Windows does not allow a name to end in a dot or a space") }
+    let dot = std.text.find(name, ".") ?? name.len()
+    let base = std.text.upper(bloodshed.tools.part(name, 0, dot)).trim()
+    let device = base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$$" || base == "CONOUT$$"
+    let port = (base.starts_with("COM") || base.starts_with("LPT")) && is_port(bloodshed.tools.part(base, 3, base.len()))
+    if device || port { .Some("$base is reserved by Windows") } else { .None }
+}
+
+priv fn is_port(s: str) -> bool {
+    for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"] { if s == d { return true } }
+    false
+}
+
+/// `$1`, `${1}`, `${name}` and `$0` in a replacement; `$$` is a dollar sign.
+priv fn substituted(template: str, hay: str, found: regex.Captures, names: Vec<str>) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < template.len() {
+        let b = template.byte(i)
+        if b != '$' || i + 1 >= template.len() {
+            let end = i + 1
+            while end < template.len() && !template.is_char_boundary(end) { end += 1 }
+            out.push(template[i..end])
+            i = end
+            continue
+        }
+        let next = template.byte(i + 1)
+        if next == '$' {
+            out.push("$$")
+            i += 2
+            continue
+        }
+        let from = i + 1
+        let end = from
+        if next == '{' {
+            from += 1
+            end = std.text.find_from(template, "}", from) ?? template.len()
+        } else {
+            while end < template.len() && std.text.is_ascii_digit(template.byte(end)) { end += 1 }
+        }
+        let word = bloodshed.tools.part(template, from, end)
+        let group = (try std.text.parse_u64(word)).ok() ?? std.u64.MAX
+        for g in 0..names.len() { if !word.is_empty() && names[g] == word { group = g + 1 } }
+        if word.is_empty() || end >= template.len() && next == '{' {
+            out.push("$$")
+            i += 1
+            continue
+        }
+        if group < found.len() && found.get(group) is .Some(span) { out.push(hay[span.lo..span.hi]) }
+        i = if next == '{' { end + 1 } else { end }
+    }
+    out
+}
+
+/// The new name for every file, in the order given, with whatever stops it. `taken` lists other
+/// names already in those folders.
+pub fn plan(files: Vec<str>, r: Rules, taken: Vec<str>) -> Vec<Planned> fails { BadPattern } {
+    let matcher: Option<regex.Matcher> = .None
+    let names: Vec<str> = []
+    if r.regex && !r.find.is_empty() {
+        let made = try { regex.Matcher.compile(r.find, regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { from, why, .. } => fail BadPattern { message: "At character ${from + 1} of the pattern: $why" } }
+        for n in made.capture_names() { names.push(n.clone()) }
+        matcher = .Some(made)
+    }
+    let width = r.digits
+    if width == 0 { width = "${std.u64.saturating_add(r.start, std.u64.saturating_mul(r.step, files.len()))}".len() }
+    let out: Vec<Planned> = []
+    let number = r.start
+    for path in files {
+        let s = split(path, r.windows)
+        let name = if r.extension { "${s.stem}${s.ext}" } else { s.stem.clone() }
+        if matcher is .Some(m) {
+            let next: str = ""
+            let at: u64 = 0
+            for c in m.captures_all(name) {
+                let .Some(whole) = c.get(0) else { continue }
+                next.push(name[at..whole.lo])
+                next.push(substituted(r.replace, name, c, names))
+                at = whole.hi
+            }
+            next.push(name[at..name.len()])
+            name = next
+        } else if !r.find.is_empty() {
+            name = name.replace(r.find, r.replace)
+        }
+        name = match r.case {
+            "lower" => std.text.lower(name),
+            "upper" => std.text.upper(name),
+            "title" => bloodshed.text.capitalised(name, true),
+            _ => name.clone(),
+        }
+        name = "${r.prefix}$name${r.suffix}"
+        if r.number {
+            let digits = "$number"
+            let padded: str = ""
+            for _i in digits.len()..std.num.max(std.num.min(width, 20), digits.len()) { padded.push("0") }
+            padded.push(digits)
+            name = if name.contains("{n}") { name.replace("{n}", padded) } else if name.is_empty() { padded.clone() } else { "$name $padded" }
+            number = std.u64.saturating_add(number, r.step)
+        }
+        if !r.date.is_empty() { name = name.replace("{date}", r.date) }
+        let full = if r.extension { name.clone() } else { "$name${s.ext}" }
+        let to = "${s.folder}$full"
+        // A name that already breaks a rule may stay as it is.
+        let problem = if to == path { Option.None<str> } else if name.is_empty() && !r.extension { Option.Some("The name would be empty") } else { problem_with(full, r.windows) }
+        out.push(Planned { from: path.clone(), to, problem })
+    }
+    mark_clashes(mut out, taken)
+    out
+}
+
+/// Finds targets that two files want, or that belong to a file that is staying. Each file held back
+/// keeps its old name, which may be in the way of another, so this repeats until nothing changes.
+priv fn mark_clashes(mut plan: Vec<Planned>, taken: Vec<str>) {
+    let wanted: Map<str, u64> = Map.new()
+    let sources: Set<str> = Set.new()
+    for p in plan {
+        let _new = sources.insert(same_name(p.from))
+        if p.problem is .None && p.to != p.from { wanted.insert(same_name(p.to), (wanted.lookup(same_name(p.to)) ?? 0) + 1) }
+    }
+    for i in 0..plan.len() { if plan[i].problem is .None && plan[i].to != plan[i].from && (wanted.lookup(same_name(plan[i].to)) ?? 0) > 1 { plan[i].problem = .Some("Two files would get this name") } }
+    let held: Set<str> = Set.new()
+    // The files being renamed may be listed among those already there; they are about to move.
+    for t in taken { if !sources.contains(same_name(t)) { let _new = held.insert(same_name(t)) } }
+    let settled = false
+    while !settled {
+        settled = true
+        for p in plan { if p.problem is .Some(_) || p.to == p.from { let _new = held.insert(same_name(p.from)) } }
+        for i in 0..plan.len() {
+            if plan[i].problem is .None && plan[i].to != plan[i].from && held.contains(same_name(plan[i].to)) {
+                plan[i].problem = .Some("Another file already has this name")
+                settled = false
+            }
+        }
+    }
+}
+
+/// Turns a plan into moves. A file moves only once its new name is free; names that go round in a
+/// circle are broken by parking one file under a spare name first.
+pub fn steps(plan: Vec<Planned>, taken: Vec<str>) -> Steps {
+    let go: Vec<Move> = []
+    // Where each file still to be moved is now, and where it goes.
+    let left: Vec<Move> = []
+    let there: Map<str, u64> = Map.new()
+    let known: Set<str> = Set.new()
+    for t in taken { let _new = known.insert(same_name(t)) }
+    for p in plan {
+        let _a = known.insert(same_name(p.from))
+        let _b = known.insert(same_name(p.to))
+        if p.problem is .None && p.to != p.from {
+            there.insert(same_name(p.from), left.len())
+            left.push(Move { from: p.from.clone(), to: p.to.clone() })
+        }
+    }
+    let done = Vec.filled<bool>(left.len(), false)
+    let spare: u64 = 0
+    for first in 0..left.len() {
+        if done[first] { continue }
+        // Follow who is in whose way until somebody can move. No two files want the same name, so a
+        // circle can only close where it began.
+        let chain: Vec<u64> = [first]
+        loop {
+            let last = chain[chain.len() - 1]
+            let .Some(blocker) = there.lookup(same_name(left[last].to)) else { break }
+            // Changing only the case of a name is a move onto itself, and is allowed.
+            if done[blocker] || blocker == last { break }
+            if blocker == first {
+                let folder = split(left[first].from, true).folder
+                let temp = "$folder.renaming-$spare"
+                while known.contains(same_name(temp)) {
+                    spare += 1
+                    temp = "$folder.renaming-$spare"
+                }
+                let _new = known.insert(same_name(temp))
+                go.push(Move { from: left[first].from.clone(), to: temp.clone() })
+                left[first].from = temp
+                break
+            }
+            chain.push(blocker)
+        }
+        for k in 0..chain.len() {
+            let i = chain[chain.len() - 1 - k]
+            done[i] = true
+            go.push(left[i].clone())
+        }
+    }
+    let undo: Vec<Move> = []
+    for k in 0..go.len() { undo.push(Move { from: go[go.len() - 1 - k].to.clone(), to: go[go.len() - 1 - k].from.clone() }) }
+    Steps { go, undo }
+}

@@ -23,7 +23,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/toolchain
         with: { token: '${{ github.token }}' }
-      - run: bash packaging/lint.sh
+      - name: Rust, shell and metadata
+        run: bash packaging/lint.sh
+      - name: Workflows
+        if: always()
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: PowerShell
+        if: always()
+        shell: pwsh
+        run: ./packaging/lint.ps1
 
   engine:
     name: Engine, ${{ matrix.name }}
@@ -44,6 +52,8 @@ jobs:
       - name: Check
         working-directory: engine
         run: blood check
+      - name: Lint
+        run: bash packaging/lint-engine.sh
       - name: Test
         working-directory: engine
         run: blood test --all-reaching

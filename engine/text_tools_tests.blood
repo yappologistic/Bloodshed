@@ -1,0 +1,202 @@
+namespace bloodshed.text
+
+priv const NOW: u64 = 1798545600000
+
+priv fn go(id: str, input: str) -> str needs { std.sys.Random } {
+    try { run(id, input, NOW, 60)? } catch { Refused { message } => "refused: $message" }
+}
+
+priv fn check_all(cases: [(str, str, str)]) needs { std.test.Asserts, std.sys.Random } {
+    let bad: Vec<str> = []
+    for (id, input, want) in cases {
+        let got = go(id, input)
+        if got != want { bad.push("$id $input -> $got, not $want") }
+    }
+    if !bad.is_empty() { std.test.fail_msg(std.text.join(bad, "\n")) }
+    assert bad.is_empty()
+}
+
+test "JSON keeps its order and its numbers" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("json.format", "{\"b\":1.10,\"a\":[1,2],\"c\":{}}", "{\n  \"b\": 1.10,\n  \"a\": [\n    1,\n    2\n  ],\n  \"c\": {}\n}"),
+            ("json.minify", "{ \"b\" : 12345678901234567890.10 ,\n \"a b\": \"x \\\" y\" }", "{\"b\":12345678901234567890.10,\"a b\":\"x \\\" y\"}"),
+            ("json.check", " [1, true, null] ", "Valid JSON"),
+            ("json.escape", "a\"b\n", "\"a\\\"b\\n\""), ("json.unescape", "\"a\\u00e9\\n\"", "aé\n"),
+        ])
+    }
+}
+
+test "a JSON mistake is placed by line and column" {
+    provide { std.sys.Random.Live } {
+        let got = go("json.check", "{\n  \"a\": 1,\n  \"b\": oops\n}")
+        assert got.starts_with("refused: Line 3, column 8:")
+        assert go("json.format", "[1, 2").contains("the text ends")
+        assert go("json.minify", "") == "refused: There is nothing here to read"
+        assert go("json.check", "[1] 2").starts_with("refused: Line 1, column 5")
+    }
+}
+
+test "encodings both ways" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("base64.encode", "foobar", "Zm9vYmFy"), ("base64.encode", "fo", "Zm8="), ("base64.decode", "Zm8=", "fo"), ("base64.decode", "Zm8", "fo"), ("base64.decode", " Zm9v\nYmFy ", "foobar"),
+            ("base64.decode", "w6nCtS8_", "éµ/?"), ("base64.decode", "////", "refused: This decodes to 3 bytes that are not text: ffffff"), ("base64.decode", "a", "refused: This is not Base64: a letter is wrong or one is missing"),
+            ("url.encode", "a b&c=é/", "a%20b%26c%3D%C3%A9%2F"), ("url.decode", "a%20b%26c%3D%C3%A9", "a b&c=é"), ("url.decode", "100%", "refused: A % here is not followed by two hex digits, or the bytes are not text"),
+            ("html.encode", "<a href=\"x\">&</a>", "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;"), ("html.decode", "&lt;b&gt; &amp;amp; &#233; &hellip;", "<b> &amp; é …"),
+            ("hex.encode", "hi é", "686920c3a9"), ("hex.decode", "68 69:20C3a9", "hi é"), ("hex.decode", "abc", "refused: Hex comes in pairs, and one digit is missing"), ("rot13", "Hello, Zé", "Uryyb, Mé"),
+        ])
+    }
+}
+
+test "hashes match the published vectors" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("hash.md5", "abc", "900150983cd24fb0d6963f7d28e17f72"), ("hash.md5", "", "d41d8cd98f00b204e9800998ecf8427e"), ("hash.sha1", "abc", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+            ("hash.sha256", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            ("hash.sha512", "abc", "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"),
+        ])
+        for t in TOOLS { if t.id == "hash.md5" || t.id == "hash.sha1" { assert t.hint.contains("not for security") } }
+    }
+}
+
+test "cases" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("case.camel", "HTML parser_v2-final", "htmlParserV2Final"), ("case.pascal", "parseHTTPRequest", "ParseHttpRequest"), ("case.snake", "parseHTTPRequest", "parse_http_request"),
+            ("case.kebab", "Don't Stop\nMe now", "dont-stop\nme-now"), ("case.constant", "maxRetryCount", "MAX_RETRY_COUNT"), ("case.title", "the o'brien ÉTUDE", "The O'brien Étude"),
+            ("case.sentence", "HELLO there. how ARE you? 3.5 is fine.\nyes", "Hello there. How are you? 3.5 is fine.\nYes"), ("case.upper", "straße é", "STRASSE É"), ("case.snake", "version2Beta", "version2_beta"),
+            ("slug", "  Crème Brûlée: it's 100% Ægir!  ", "creme-brulee-its-100-aegir"), ("slug", "東京 タワー", "東京-タワー"), ("slug", "***", ""),
+        ])
+    }
+}
+
+test "lines" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("lines.sort", "file 10\nfile 9\nFile 1\nfile 09", "File 1\nfile 09\nfile 9\nfile 10"), ("lines.dedupe", "b\na\nb\nA", "b\na\nA"), ("lines.reverse", "1\n2\n3", "3\n2\n1"),
+            ("lines.tidy", "  a \n\n\t\nb", "a\nb"), ("count", "héllo 👩‍👩‍👧 wörld\nx", "Characters  15\nWords       4\nLines       2\nBytes       34\nReading     under a minute"),
+            ("count", "", "Characters  0\nWords       0\nLines       0\nBytes       0\nReading     nothing to read"),
+        ])
+    }
+}
+
+test "natural order is a total order" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Random.Live } {
+        let pieces = ["1", "01", "2", "10", "a", "B", "b", " ", "é"]
+        let xs: Vec<str> = []
+        for _i in 0..3u64 {
+            let s: str = ""
+            for _j in 0..t.pick(5) { s.push(pieces[t.pick(pieces.len())]) }
+            xs.push(s)
+        }
+        assert natural(xs[0], xs[1]) == natural(xs[1], xs[0]).reverse()
+        assert (natural(xs[0], xs[1]) == .Equal) == (xs[0] == xs[1])
+        if natural(xs[0], xs[1]) != .Greater && natural(xs[1], xs[2]) != .Greater { assert natural(xs[0], xs[2]) != .Greater }
+    }
+}
+
+test "UUIDs carry their version and v7 sorts by time" {
+    provide { std.sys.Random.Live } {
+        let four = go("uuid.v4", "")
+        assert four.len() == 36 && four.byte(14) == '4'
+        let seven = go("uuid.v7", "50").lines()
+        assert seven.len() == 50 && seven[0].starts_with("01a2c1") && seven[0].byte(14) == '7'
+        for i in 1..50u64 { assert seven[i - 1].cmp(seven[i]) == .Less }
+        assert go("uuid.v4", "9999").starts_with("refused")
+    }
+}
+
+test "passwords hold every kind and no look-alikes" {
+    provide { std.sys.Random.Live } {
+        for _i in 0..60u64 {
+            let p = run("password", "12", NOW, 0)?
+            assert p.len() == 12
+            let digit = false
+            let symbol = false
+            for i in 0..12u64 {
+                digit = digit || std.text.is_ascii_digit(p.byte(i))
+                symbol = symbol || !std.text.is_ascii_alnum(p.byte(i))
+            }
+            assert digit && symbol
+            for bad in ["l", "I", "O", "0", "1", "o"] { assert !p.contains(bad) }
+            let plain = run("password", "plain 16", NOW, 0)?
+            assert plain.len() == 16
+            for i in 0..16u64 { assert std.text.is_ascii_alnum(plain.byte(i)) }
+        }
+        assert go("password", "3") == "refused: Choose from 8 to 256 characters"
+    }
+}
+
+test "passwords differ when the system's own random source is used" {
+    provide { std.sys.Random.Live } {
+        assert run("password", "", NOW, 0)? != run("password", "", NOW, 0)?
+    }
+}
+
+test "passphrases draw on 2048 distinct words" {
+    provide { std.sys.Random.Live } {
+        let words = word_list()
+        let seen: Set<str> = Set.new()
+        for w in words { assert seen.insert(w.clone()) && w.len() >= 3 && w.len() <= 8 }
+        assert seen.len() == 2048
+        assert go("passphrase", "").split("-").len() == 6
+        assert go("passphrase", "4").split("-").len() == 4
+    }
+}
+
+test "a token is read and plainly marked as unverified" {
+    provide { std.sys.Random.Live } {
+        let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyLCJleHAiOjE1MTYyMzkwMjN9.x"
+        let got = go("jwt.decode", token)
+        assert got.starts_with("Not verified")
+        assert got.contains("\"alg\": \"HS256\"") && got.contains("\"name\": \"John Doe\"") && got.contains("Issued 2018-01-18 01:30:22 UTC") && got.contains("Expires 2018-01-18 01:30:23 UTC (expired)")
+        assert go("jwt.decode", "a.b") == "refused: A JWT has three parts joined by dots, and this has 2"
+        assert go("jwt.decode", "a.b.c").starts_with("refused")
+    }
+}
+
+test "regular expressions show every match and its groups" {
+    provide { std.sys.Random.Live } {
+        check_all([
+            ("regex.test", "(?P<y>\\d+)-(\\d+)?\né 2026-12, 7-", "2 matches\n\n1. \"2026-12\" at character 3\n   y: \"2026\"\n   2: \"12\"\n\n2. \"7-\" at character 12\n   y: \"7\"\n   2: no match"),
+            ("regex.test", "/HELLO/gi\nhello Hello", "2 matches\n\n1. \"hello\" at character 1\n\n2. \"Hello\" at character 7"), ("regex.test", "x\nabc", "No match"),
+            ("regex.test", "", "refused: Put the pattern on the first line and the text below it"),
+        ])
+        assert go("regex.test", "a(b\nab").starts_with("refused: At character ")
+        // A pattern that runs for years in a backtracking engine.
+        let long: str = ""
+        for _i in 0..5000u64 { long.push("a") }
+        assert go("regex.test", "^(a+)+$\n${long}b") == "No match"
+    }
+}
+
+test "timestamps go both ways" {
+    provide { std.sys.Random.Live } {
+        assert go("timestamp", "2026-12-29 13:00").starts_with("Seconds       1798545600\nMilliseconds  1798545600000\nUTC           2026-12-29T12:00:00Z\nYour time     2026-12-29 13:00:00")
+        assert go("timestamp", "1798545600") == go("timestamp", "1798545600000")
+        assert go("timestamp", "") == go("timestamp", "1798545600")
+        assert go("timestamp", "soon").starts_with("refused")
+    }
+}
+
+test "lorem ipsum starts as people expect and gives the paragraphs asked for" {
+    provide { std.sys.Random.Live } {
+        let text = go("lorem", "3")
+        assert text.starts_with("Lorem ipsum dolor sit amet, consectetur adipiscing elit.") && text.split("\n\n").len() == 3
+    }
+}
+
+test "every tool listed runs, has its own id, and never traps" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Random.Live } {
+        let pieces = ["a", "É", "\n", " ", "{", "}", "\"", "1", "9", ".", "%", "\\", "(", "[", "+", "=", "-", "👩‍👧", "&#", ";", "/", "eyJ", "*", ":", ","]
+        let input: str = ""
+        for _i in 0..t.pick(24) { input.push(pieces[t.pick(pieces.len())]) }
+        let seen: Set<str> = Set.new()
+        for tool in TOOLS {
+            assert seen.insert(tool.id.clone())
+            assert !go(tool.id, input).contains("There is no text tool")
+        }
+        assert go("nope", input) == "refused: There is no text tool called \"nope\""
+    }
+}

@@ -1,0 +1,80 @@
+/// Short lists that change often: apps, windows, processes, scripts, commands. Held whole and
+/// immutable; news from the shell makes a new one.
+namespace bloodshed.table
+
+pub struct Item {
+    pub rec: bloodshed.wire.Record
+    pub id: u64
+    priv letters: u64
+    priv words: Vec<u8>
+}
+
+pub struct Table {
+    pub kind: u8
+    pub items: Vec<Item> = []
+    /// Folded titles, end to end, with 64 zero bytes behind them.
+    priv text: Vec<u8> = []
+    priv at: Vec<u32> = [0]
+    priv starts: Vec<u64> = []
+    priv by_id: std.Map<u64, u32> = Map.new()
+}
+
+pub fn Table.len(t: Table) -> u64 { t.items.len() }
+
+pub fn Table.find(t: Table, id: u64) -> Option<u64> {
+    let i = t.by_id.get_cloned(id)?
+    .Some(i.to_u64())
+}
+
+/// A later record with the same key replaces an earlier one, in its place.
+pub fn build(kind: u8, move records: Vec<bloodshed.wire.Record>) -> Table {
+    let kept: Vec<bloodshed.wire.Record> = Vec.with_capacity(records.len())
+    let t = Table { kind }
+    for r in move records {
+        let id = bloodshed.wire.row_id(kind, r.key)
+        if t.by_id.get_cloned(id) is .Some(i) { kept[i.to_u64()] = r }
+        else {
+            t.by_id.insert(id, kept.len().to_u32())
+            kept.push(r)
+        }
+    }
+    for r in move kept {
+        let starts: u64 = 0
+        let none: Vec<u32> = []
+        let from = t.text.len()
+        bloodshed.fold.fold_into(r.title, mut t.text, mut starts, mut none, false)
+        let letters = bloodshed.rank.mask_of(t.text.view_of()[from..])
+        t.at.push(t.text.len().to_u32())
+        t.starts.push(starts)
+        let words = if r.keywords.is_empty() { bloodshed.fold.Folded {} } else { bloodshed.fold.text(r.keywords) }
+        letters |= bloodshed.rank.mask_of(words.text)
+        let id = bloodshed.wire.row_id(kind, r.key)
+        t.items.push(Item { rec: r, id, letters, words: move words.text })
+    }
+    for _i in 0u64..64 { t.text.push(0) }
+    t
+}
+
+/// The table after `bs_ingest`: 0 replaces it, 1 adds to it, 2 takes the keys away.
+pub fn changed(old: Table, mode: u32, move records: Vec<bloodshed.wire.Record>) -> Table {
+    if mode == 0 { return build(old.kind, move records) }
+    let all: Vec<bloodshed.wire.Record> = Vec.with_capacity(old.items.len() + records.len())
+    let gone: std.Set<str> = Set.new()
+    if mode == 2 { for r in records { gone.insert(r.key.clone()) } }
+    for i in old.items { if !gone.contains(i.rec.key) { all.push(i.rec.clone()) } }
+    if mode == 1 { for r in move records { all.push(r) } }
+    build(old.kind, move all)
+}
+
+/// Score item `i`; 0 is no match. `typos` also accepts a slip or two.
+pub fn Table.score(t: Table, q: bloodshed.rank.Query, i: u64, typos: bool) -> i32 {
+    let have = t.items[i].letters
+    if have & q.mask != q.mask && !typos { return 0 }
+    let from = t.at[i].to_u64()
+    let h = bloodshed.rank.Hay.of(t.text, from, t.at[i + 1].to_u64() - from, t.starts[i])
+    if !typos { return bloodshed.rank.score_with(q, t.text, h, t.items[i].words) }
+    if q.terms.len() != 1 { return 0 }
+    let term = q.terms[0].text.view_of()
+    if !bloodshed.rank.could_slip(q.mask, have, bloodshed.rank.slips_for(term.len())) { return 0 }
+    bloodshed.rank.score_typo(term, t.text, h).score
+}

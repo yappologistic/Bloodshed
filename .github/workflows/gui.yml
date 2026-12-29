@@ -1,5 +1,4 @@
-# Uses the packaged app on each system's real desktop: the window has to appear, answer, hide, come
-# back and quit. Screenshots and a video are kept either way.
+# Builds the packages and uses them on every system's desktop.
 name: Desktop
 on:
   pull_request:
@@ -16,38 +15,7 @@ jobs:
     uses: ./.github/workflows/build.yml
 
   desktop:
-    name: ${{ matrix.name }}
+    name: Desktop
     if: github.repository == 'yappologistic/Bloodshed'
     needs: packages
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Linux, os: ubuntu-24.04, package: linux-x86_64 }
-          - { name: Linux arm64, os: ubuntu-24.04-arm, package: linux-arm64 }
-          - { name: Windows, os: windows-2025, package: windows-x86_64 }
-          - { name: macOS, os: macos-15, package: macos-arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { name: 'package-${{ matrix.package }}', path: dist }
-      - name: Linux, from the AppImage
-        if: runner.os == 'Linux'
-        run: |
-          bash packaging/linux/desktop.sh
-          chmod +x dist/*.AppImage
-          bash packaging/smoke/linux.sh "$(echo "$PWD"/dist/*.AppImage)" shots
-      - name: Windows, from the installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install ffmpeg --yes --no-progress --limit-output
-          ./packaging/smoke/windows-installer.ps1 -Setup (Get-Item dist/*-setup.exe).FullName -Out shots
-      - name: macOS, from the disk image
-        if: runner.os == 'macOS'
-        run: bash packaging/smoke/macos.sh dist/*.dmg shots
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: { name: 'desktop-${{ matrix.package }}', path: shots/, retention-days: 14 }
+    uses: ./.github/workflows/desktop-check.yml

@@ -8,3 +8,7 @@ links = "bloodshed"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "keystroke"
+harness = false

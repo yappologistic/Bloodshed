@@ -1,0 +1,77 @@
+/// Addresses with a gap to fill: `https://example.com/search?q={query}`.
+namespace bloodshed.quicklinks
+
+pub const FILE: str = "quicklinks.json"
+
+pub struct BadAddress {
+    pub message: str
+}
+
+/// Checks an address as it was typed and completes it: `example.com` becomes `https://example.com`.
+///
+/// Addresses that run code in the browser are refused. An import from someone else must not be able
+/// to plant one.
+pub fn checked(url: str) -> str fails { BadAddress } {
+    let s = url.trim()
+    if s.is_empty() { fail BadAddress { message: "Type an address, with {query} where the search goes" } }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { fail BadAddress { message: "An address has to be a single line" } }
+    }
+    let end: u64 = 0
+    while end < s.len() && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '+' || s.byte(end) == '-' || s.byte(end) == '.') { end += 1 }
+    let scheme = if end > 0 && end < s.len() && s.byte(end) == ':' && std.text.is_ascii_alpha(s.byte(0)) { std.text.ascii_lower_str(bloodshed.tools.part(s, 0, end)) } else { "" }
+    // `localhost:3000` has a port, not a scheme.
+    let port = !scheme.is_empty() && end + 1 < s.len() && std.text.is_ascii_digit(s.byte(end + 1))
+    if scheme.is_empty() || port && scheme != "tel" && scheme != "sms" {
+        if s.starts_with("/") || s.starts_with("{") || s.contains(" ") || !s.contains(".") && !port { fail BadAddress { message: "This is not an address. Try https://example.com/search?q={query}" } }
+        return "https://$s"
+    }
+    if scheme == "javascript" || scheme == "data" || scheme == "vbscript" || scheme == "blob" { fail BadAddress { message: "Addresses that start with $scheme: can run code, so they are not allowed" } }
+    let rest = bloodshed.tools.part(s, end + 1, s.len())
+    if (scheme == "http" || scheme == "https") && (!rest.starts_with("//") || rest.len() < 3 || rest.byte(2) == '/') { fail BadAddress { message: "The address needs a site after $scheme://" } }
+    s
+}
+
+/// Fills the gaps, percent-encoding whatever goes in.
+pub fn filled(url: str, c: bloodshed.snippets.Context) -> str { bloodshed.snippets.expand(url, c, true).text }
+
+/// `example.com`, for the row's second line.
+pub fn site(url: str) -> str {
+    let at = std.text.find(url, "://") ?? return url.clone()
+    let end = at + 3
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let host = bloodshed.tools.part(url, at + 3, end)
+    if host.starts_with("www.") { bloodshed.tools.part(host, 4, host.len()) } else { host }
+}
+
+pub fn rows(items: Vec<bloodshed.snippets.Item>, q: str) -> Vec<bloodshed.wire.Row> {
+    let query = bloodshed.rank.compile(q)
+    let (word, rest) = bloodshed.snippets.split_query(q)
+    let out: Vec<bloodshed.wire.Row> = []
+    for item in items {
+        let called = !item.keyword.is_empty() && std.text.lower(item.keyword) == word
+        let gap = bloodshed.snippets.wants_argument(item.body)
+        let takes = called && gap && !rest.is_empty()
+        let score = if called && (rest.is_empty() || takes) { bloodshed.rank.BEST } else if query.is_empty() { 0 } else { query.score(item.name, "${item.keyword} ${site(item.body)}") }
+        if score == 0 && !query.is_empty() { continue }
+        out.push(bloodshed.wire.Row {
+            key: bloodshed.snippets.keyed(item.key, if takes { rest } else { "" }),
+            kind: bloodshed.wire.KIND_QUICKLINK,
+            title: if takes { "${item.name}: $rest" } else { item.name.clone() },
+            subtitle: if gap && !takes && !item.keyword.is_empty() { "Type ${item.keyword} and what to look for" } else { site(item.body) },
+            accessory: item.keyword.clone(),
+            keywords: item.keyword.clone(),
+            score,
+            section: 8,
+            actions: [
+                bloodshed.wire.Action { id: 1, label: "Open" },
+                bloodshed.wire.Action { id: 2, label: "Copy the address", shortcut: "mod+enter" },
+                bloodshed.wire.Action { id: 3, label: "Edit", shortcut: "mod+e" },
+                bloodshed.wire.Action { id: 5, label: "Delete", shortcut: "mod+shift+delete" },
+            ],
+        })
+    }
+    if !query.is_empty() { out.sort_by { a, b => b.score.cmp(a.score) } }
+    out
+}

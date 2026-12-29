@@ -11,6 +11,7 @@ Requires: libxkbcommon.so.0()(64bit)
 Requires: libxkbcommon-x11.so.0()(64bit)
 Requires: libwayland-client.so.0()(64bit)
 Requires: libvulkan.so.1()(64bit)
+Requires: libfontconfig.so.1()(64bit)
 Requires: hicolor-icon-theme
 Recommends: mesa-vulkan-drivers
 Recommends: xdg-desktop-portal

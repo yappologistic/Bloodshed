@@ -41,16 +41,18 @@ hdiutil detach -quiet "$work/mount"
 codesign --verify --strict "$work/Bloodshed.app"
 app=$work/Bloodshed.app/Contents/MacOS/bloodshed
 
+ask() { perl -e 'alarm 15; exec @ARGV' "$app" "$@"; } # An app that ignores its arguments must not hang the test.
+
 say "version"
-version=$("$app" --version); echo "$version"
+version=$(ask --version) || die "--version did not return"; echo "$version"
 [[ "$version" == *"$VERSION"* ]] || die "expected $VERSION"
-if "$app" ctl show >/dev/null 2>&1; then die "ctl claims success while nothing runs"; fi
+if ask ctl show >/dev/null 2>&1; then die "ctl claims success while nothing runs"; fi
 
 screencapture -v -V 45 -x "$out/video.mov" >/dev/null 2>&1 & film=$!
 say "start"
 began=$(now)
 "$app" >"$out/app.log" 2>&1 & pid=$!
-wait_for 40 "the app answers" "$app" ctl show
+wait_for 40 "the app answers" ask ctl show
 wait_for 20 "the window appears" window
 echo "window after $(($(now) - began)) ms"
 sleep 2
@@ -61,19 +63,19 @@ colours=$("$work/desk" colours "$out/window.png"); echo "$colours colours"
 [ "$colours" -gt 24 ] || die "the window is blank"
 
 say "query"
-"$app" ctl query '2+2' | tee "$out/query.txt"
+ask ctl query '2+2' | tee "$out/query.txt"
 grep -q 4 "$out/query.txt" || die "2+2 has no answer"
 
 say "hide and show"
-"$app" ctl hide; wait_for 5 "the window hides" hidden
+ask ctl hide; wait_for 5 "the window hides" hidden
 sleep 1.5
 memory=$(($(ps -o rss= -p "$pid") / 1024)); before=$(ps -o time= -p "$pid"); sleep 4; after=$(ps -o time= -p "$pid")
 echo "hidden: $memory MB resident, CPU time $before then $after"
-"$app" ctl show; wait_for 5 "the window returns" window
+ask ctl show; wait_for 5 "the window returns" window
 sleep 1; screencapture -x "$out/again.png"
 
 say "quit"
-"$app" ctl quit
+ask ctl quit
 for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
 if kill -0 "$pid" 2>/dev/null; then die "the app did not quit"; fi
 wait "$pid" || die "the app ended with code $?"

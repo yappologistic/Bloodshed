@@ -1,0 +1,97 @@
+namespace bloodshed.units
+
+priv fn answer(q: str) -> str { if convert(q) is .Some(c) { c.text.clone() } else { "none" } }
+
+priv fn check_all(cases: [(str, str)]) needs { std.test.Asserts } {
+    let bad: Vec<str> = []
+    for (q, want) in cases {
+        let got = answer(q)
+        if got != want { bad.push("$q -> $got, not $want") }
+    }
+    if !bad.is_empty() { std.test.fail_msg(std.text.join(bad, "\n")) }
+    assert bad.is_empty()
+}
+
+test "conversions in the words people use" {
+    check_all([
+        ("72 f to c", "22.2222 °C"), ("72°F in celsius", "22.2222 °C"), ("-40 c to f", "-40 °F"), ("0 K to c", "-273.15 °C"), ("100 c in k", "373.15 K"),
+        ("5'11\" in cm", "180.34 cm"), ("5'11 to cm", "180.34 cm"), ("5 ft 11 in to cm", "180.34 cm"), ("5 feet 11 inches in m", "1.8034 m"), ("5’11” in cm", "180.34 cm"),
+        ("5 in in cm", "12.7 cm"), ("5 cm in in", "1.9685 in"), ("10 in to cm", "25.4 cm"), ("1 mile in feet", "5,280 ft"), ("a mile in km", "1.60934 km"),
+        ("km to miles", "0.621371 mi"), ("5 * 3 ft to m", "4.572 m"), ("1/2 cup in ml", "118.294 mL"), ("convert 5 km to miles", "3.10686 mi"),
+        ("how many feet in a mile", "5,280 ft"), ("how many cm are in 5 inches?", "12.7 cm"), ("1 hr 30 min in minutes", "90 min"), ("90 min in hours", "1.5 h"),
+        ("2 lb 3 oz to g", "992.233 g"), ("1,500 g to kg", "1.5 kg"), ("1e3 m to km", "1 km"), ("10 stone in kg", "63.5029 kg"), ("3.5t to kg", "3,500 kg"),
+        ("1 year in days", "365.243 days"), ("180 cm in ft", "5.90551 ft"), ("5 km = miles", "3.10686 mi"), ("1 acre as m2", "4,046.86 m²"), ("5m2 to sq ft", "53.8196 ft²"),
+    ])
+}
+
+test "every dimension" {
+    check_all([
+        ("1 us gallon to l", "3.78541 L"), ("1 uk gallon to l", "4.54609 L"), ("1 tbsp in tsp", "3 tsp"), ("1 m^3 to l", "1,000 L"), ("1 ha to acres", "2.47105 acres"),
+        ("100 km/h to mph", "62.1371 mph"), ("60 mph in km/h", "96.5606 km/h"), ("10 m/s to km/h", "36 km/h"), ("1 knot to km/h", "1.852 km/h"),
+        ("1 GiB to MiB", "1,024 MiB"), ("1 GB in MB", "1,000 MB"), ("1 GiB in bytes", "1,073,741,824 B"), ("100 Mbit to MB", "12.5 MB"), ("8 Mb to mb", "1 MB"), ("1 gb to mb", "1,000 MB"),
+        ("1 TB to TiB", "0.909495 TiB"), ("100 Mbps to MB/s", "12.5 MB/s"), ("1 atm to psi", "14.6959 psi"), ("1 bar to kPa", "100 kPa"), ("760 mmHg to atm", "1 atm"),
+        ("1 kWh to J", "3,600,000 J"), ("250 kcal in kJ", "1,046 kJ"), ("1 hp to W", "745.7 W"), ("5 mW to W", "0.005 W"), ("5 MW to kW", "5,000 kW"),
+        ("180 deg to rad", "3.14159 rad"), ("1 turn in degrees", "360°"), ("1 rad to deg", "57.2958°"), ("30 mpg to l/100km", "7.84049 L/100 km"),
+        ("5 l/100km to mpg", "47.0429 mpg"), ("1 ly to km", "9,460,730,472,581 km"), ("1 g to t", "0.000001 t"), ("1 eV to J", "1.60218e-19 J"),
+    ])
+}
+
+test "what is not a conversion gets no answer" {
+    for q in [
+        "", "in", "may", "to", "7zip", "5 usd to eur", "$5 in gbp", "5 km to kg", "5 km to", "km", "to do in may", "made in china", "5 apples to m", "c to f", "back to work",
+        "-5 K to c", "5 ft 3 kg to cm", "5 in 11 ft to cm", "how many people in london", "how many cm", "in in in", "0 mpg to l/100km", "sign in", "log in to m",
+    ] {
+        if convert(q) is .Some(c) { std.test.fail_msg("$q -> ${c.text}") }
+        assert convert(q) is .None
+    }
+}
+
+test "a measurement on its own" {
+    assert (suggest("6 miles") ?? fail NotFound {}).text == "9.65606 km"
+    assert (suggest("72f") ?? fail NotFound {}).text == "22.2222 °C"
+    assert (suggest("72°f") ?? fail NotFound {}).text == "22.2222 °C"
+    assert (suggest("5'11\"") ?? fail NotFound {}).text == "180.34 cm"
+    assert (suggest("150 lbs") ?? fail NotFound {}).text == "68.0389 kg"
+    for q in ["4k", "3d", "5 m", "7 days", "10 min", "5 in", "7zip", "2 cups", "1080p", "ft", "365"] { assert suggest(q) is .None }
+}
+
+test "feet also read as feet and inches" {
+    let c = convert("180 cm in ft") ?? fail NotFound {}
+    assert c.from == "180 cm  ·  5 ft 10.9 in"
+}
+
+/// There and back lands where it started, for every pair in a dimension.
+test "conversions invert" {
+    for a in 0..UNITS.len() {
+        for b in 0..UNITS.len() {
+            if UNITS[a].dim != UNITS[b].dim { continue }
+            let start = bloodshed.calc.Num.from_table("12.5")
+            let there = from_base(to_base(start, UNITS[a])?, UNITS[b])?
+            let back = from_base(to_base(there, UNITS[b])?, UNITS[a])?
+            assert (back.to_f64() - 12.5).abs() < 1.0e-9
+        }
+    }
+}
+
+test "each spelling names one unit" {
+    let seen: Map<str, str> = Map.new()
+    for u in UNITS {
+        assert u.names.starts_with("|") && u.names.ends_with("|")
+        for n in u.names.split("|") {
+            if n.is_empty() { continue }
+            if seen.contains(n) { std.test.fail_msg("$n names ${u.label} and ${seen.get(n)?}") }
+            assert !seen.contains(n)
+            seen.insert(n.clone(), u.label.clone())
+        }
+    }
+}
+
+test "arbitrary phrases never trap" (seed: u64, mut t: std.Tape) {
+    let pieces = ["5", " ", "ft", "'", "\"", "in", " in ", " to ", "°", "µ", "m", "2", "^", "-", ".", ",", "/", "km", "1e300", "how many ", "a", "é", "l/100km", "K", "0", "and ", "(", "100!"]
+    let q: str = ""
+    for _i in 0..t.pick(12) { q.push(pieces[t.pick(pieces.len())]) }
+    for found in [suggest(q), convert(q)] {
+        let shown = match found { .Some(c) => !c.text.is_empty() && !c.from.is_empty(), .None => true }
+        assert shown
+    }
+}

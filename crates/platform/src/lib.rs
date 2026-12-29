@@ -39,6 +39,11 @@ impl std::fmt::Display for Failure {
 impl std::error::Error for Failure {}
 pub type Result<T> = std::result::Result<T, Failure>;
 
+/// The app sets [`DRIVER_VARIABLES`] to this file, which does not exist, so that drawing on the
+/// processor loads no graphics driver. Whatever the platform starts is kept from inheriting it.
+pub const NO_DRIVER: &str = "/nonexistent/bloodshed-draws-on-the-processor.json";
+pub const DRIVER_VARIABLES: [&str; 2] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Lock,

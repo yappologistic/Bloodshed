@@ -1,8 +1,8 @@
 //! Volume, through whichever audio server is running. Its own command is the stable interface.
 
-use super::env::Env;
+use super::env::{Env, command};
 use crate::{Failure, Result, System};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const STEP: u32 = 5;
 
@@ -53,7 +53,7 @@ pub fn change(env: &Env, what: System) -> Result<()> {
 
 fn run<S: AsRef<std::ffi::OsStr>>(program: &std::path::Path, args: &[S]) -> std::result::Result<String, String> {
     let out =
-        Command::new(program).args(args).env("LC_ALL", "C").stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        command(program).args(args).env("LC_ALL", "C").stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }

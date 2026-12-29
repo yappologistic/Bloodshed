@@ -1,0 +1,93 @@
+/// The hosts file as rows that can be switched on and off, and back to text.
+///
+/// Lines that are not entries (headings, blank lines, prose) are carried through untouched, so an
+/// edit never costs anybody their comments.
+namespace bloodshed.hosts
+
+pub struct Row {
+    /// An entry that is commented out is off.
+    pub on: bool = false
+    pub ip: str = ""
+    pub names: str = ""
+    pub comment: str = ""
+    /// A line that is not an entry, as it stands.
+    pub raw: Option<str> = .None
+}
+
+pub struct Invalid {
+    pub message: str
+}
+
+/// An address with an optional interface, as in `fe80::1%lo0`.
+priv fn is_ip(s: str) -> bool {
+    let at = std.text.find(s, "%") ?? return (try std.sys.IpAddr.parse(s)) is .Ok(_)
+    let zone = bloodshed.tools.part(s, at + 1, s.len())
+    for i in 0..zone.len() { if !std.text.is_ascii_alnum(zone.byte(i)) { return false } }
+    !zone.is_empty() && s.contains(":") && (try std.sys.IpAddr.parse(bloodshed.tools.part(s, 0, at))) is .Ok(_)
+}
+
+/// Letters, digits, hyphens and dots; underscores too, which development set-ups use.
+priv fn is_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 253 { return false }
+    for label in s.split(".") {
+        if label.is_empty() || label.len() > 63 || label.byte(0) == '-' || label.byte(label.len() - 1) == '-' { return false }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+        }
+    }
+    true
+}
+
+priv fn entry(line: str, on: bool) -> Option<Row> {
+    let cut = std.text.find(line, "#") ?? line.len()
+    let words = std.text.split_whitespace(bloodshed.tools.part(line, 0, cut))
+    if words.len() < 2 || !is_ip(words[0]) { return .None }
+    let names: Vec<str> = []
+    for i in 1..words.len() {
+        // `# 10.0.0.1 is the printer` is prose that begins with an address.
+        if !on && !is_name(words[i]) { return .None }
+        names.push(words[i].clone())
+    }
+    .Some(Row { on, ip: words[0].clone(), names: std.text.join(names, " "), comment: if cut < line.len() { bloodshed.tools.part(line, cut + 1, line.len()).trim() } else { "" } })
+}
+
+pub fn parse(text: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for line in text.lines() {
+        let bare = line.trim()
+        let found = if bare.starts_with("#") {
+            let inner = bloodshed.tools.part(bare, 1, bare.len()).trim()
+            // Off entries are one address and its names. More than a few words is a sentence.
+            if std.text.split_whitespace(inner).len() <= 12 { entry(inner, false) } else { Option.None<Row> }
+        } else {
+            entry(bare, true)
+        }
+        out.push(if found is .Some(row) { row.clone() } else { Row { raw: .Some(line.clone()) } })
+    }
+    out
+}
+
+/// The whole file. A row that would break it, or smuggle in a second line, is refused.
+pub fn write(rows: Vec<Row>) -> str fails { Invalid } {
+    let out: str = ""
+    for r in rows {
+        if r.raw is .Some(line) {
+            if line.contains("\n") || line.contains("\r") { fail Invalid { message: "A line cannot hold a line break" } }
+            out.push(line)
+            out.push("\n")
+            continue
+        }
+        let ip = r.ip.trim()
+        if !is_ip(ip) { fail Invalid { message: if ip.is_empty() { "Every entry needs an address" } else { "$ip is not an address" } } }
+        let names = std.text.split_whitespace(r.names)
+        if names.is_empty() { fail Invalid { message: "$ip needs a name" } }
+        for n in names { if !is_name(n) { fail Invalid { message: "$n is not a name a computer can have" } } }
+        if r.comment.contains("\n") || r.comment.contains("\r") { fail Invalid { message: "A comment cannot hold a line break" } }
+        if !r.on { out.push("# ") }
+        out.push("$ip\t${std.text.join(names, " ")}")
+        if !r.comment.trim().is_empty() { out.push(" # ${r.comment.trim()}") }
+        out.push("\n")
+    }
+    out
+}

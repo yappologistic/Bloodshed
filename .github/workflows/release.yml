@@ -16,10 +16,22 @@ jobs:
     uses: ./.github/workflows/build.yml
     with: { release: true }
 
+  desktop:
+    name: Desktop
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: packages
+    uses: ./.github/workflows/desktop-check.yml
+
+  install:
+    name: Install
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: packages
+    uses: ./.github/workflows/distro-check.yml
+
   publish:
     name: Check and publish
     if: github.repository == 'yappologistic/Bloodshed'
-    needs: packages
+    needs: [packages, desktop, install]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
