@@ -78,13 +78,7 @@ impl Play {
 }
 
 fn event(chord: &str) -> KeyEvent {
-    match chord {
-        "up" => Key::Up.into(),
-        "down" => Key::Down.into(),
-        "right" => Key::Right.into(),
-        "left" => Key::Left.into(),
-        c => crate::ui::event(c).expect(c),
-    }
+    crate::ui::event(chord).expect(chord)
 }
 
 #[test]

@@ -248,8 +248,13 @@ pub fn event(chord: &str) -> Option<KeyEvent> {
         "delete" => Key::Delete,
         "backspace" => Key::Backspace,
         "space" => Key::Text(" ".into()),
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
         k => {
-            let ch = k.chars().next()?;
+            // Half of a name would pass for a letter.
+            let ch = k.parse().ok()?;
             if c.primary { Key::Command(ch) } else { Key::Text(ch.to_string()) }
         }
     };

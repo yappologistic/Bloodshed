@@ -101,6 +101,17 @@ fn the_end_of_the_program_waits_for_the_last_letters() {
 }
 
 #[test]
+fn the_arrows_go_from_note_to_note() {
+    let mut d = Desktop::new();
+    d.rt.update(|s, tx| _ = s.open_view("notes", "", tx));
+    while d.work(true) {}
+    for (chord, text) in [("alt+down", "older"), ("alt+up", "old")] {
+        d.press(chord);
+        assert_eq!(d.body().as_deref(), Some(text));
+    }
+}
+
+#[test]
 fn nothing_typed_into_a_note_is_ever_lost() {
     for seed in 1..=80 {
         let mut dice = Dice(seed * 0x9E37_79B9);
