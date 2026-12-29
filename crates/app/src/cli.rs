@@ -95,10 +95,10 @@ fn post(path: &Path, answer: &str) {
         .ok();
 }
 
-/// Whoever holds this is the only one finding out which copy is running. To find out, a `ctl` has
-/// to be that copy for a moment, and a start that met it then would leave its order with it. So a
-/// `ctl` holds this until it ends; the system lets go of it then, however it ends. Where nothing
-/// can be locked, or somebody holds it for long, starting matters more.
+/// Whoever holds this is the only one finding out which copy is running, until it is that copy or
+/// ends; the system lets go of it then, however it ends. Two starts at once would otherwise meet
+/// before either can answer. Where nothing can be locked, or somebody holds it for long, starting
+/// matters more.
 pub fn turn(cache: &Path) -> Option<std::fs::File> {
     std::fs::create_dir_all(cache).ok()?;
     let turn = std::fs::File::create(cache.join("start.lock")).ok()?;
@@ -112,24 +112,106 @@ pub fn turn(cache: &Path) -> Option<std::fs::File> {
     Some(turn)
 }
 
-/// Once this process has claimed the socket where all copies meet, it is there. If it is not, none
-/// can be had here, and this says why. Windows meets elsewhere.
-pub fn unreachable(id: &str) -> Option<String> {
+/// What became of the arguments of this process.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Offer {
+    /// The running copy has them.
+    Taken,
+    /// No copy is running.
+    Nobody,
+    /// One is, and does not answer. It will not act on them later either.
+    Silent,
+}
+
+/// Hands the arguments to the running copy. Rune does that too, but gives it 50 ms to answer, then
+/// takes it for dead and its socket away. On a busy computer that would cut a healthy copy off from
+/// every `ctl` and every start for good. So this sends Rune's own message, waits longer, and never
+/// touches the socket.
+#[cfg(unix)]
+pub fn offer(id: &str, patience: Duration) -> Offer {
+    use rune_shell::open_url::instance::{handoff, linux::socket_path};
+    use std::io::{ErrorKind, Read, Write};
+    let Some(at) = socket_path(id) else { return Offer::Nobody };
+    let until = Instant::now() + patience;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Offer::Silent;
+        }
+        match std::os::unix::net::UnixStream::connect(&at) {
+            Ok(mut copy) => {
+                let mut answer = [0];
+                let heard = copy.set_write_timeout(Some(left)).is_ok()
+                    && copy.set_read_timeout(Some(left)).is_ok()
+                    && copy.write_all(&handoff::message()).is_ok()
+                    && copy.read_exact(&mut answer).is_ok();
+                if heard && answer == [handoff::ACCEPTED] {
+                    return Offer::Taken;
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Offer::Nobody,
+            Err(_) => {}
+        }
+        // It is closing, or ended just now: soon nobody is there.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Hands over a `ctl` and gives its exit code. It never takes the place of the running copy.
+#[cfg(unix)]
+pub fn hand_over(id: &str, _: &Path) -> i32 {
+    match offer(id, PATIENCE) {
+        Offer::Taken => return 0,
+        Offer::Silent => eprintln!("Bloodshed is running but does not answer."),
+        Offer::Nobody => match unreachable(id, false) {
+            Some(why) => eprintln!("Nobody can tell whether Bloodshed is running: {why}"),
+            None => eprintln!("{NOT_RUNNING}"),
+        },
+    }
+    1
+}
+/// On Windows Rune itself gives a slow copy more time and removes nothing.
+#[cfg(not(unix))]
+pub fn hand_over(id: &str, cache: &Path) -> i32 {
+    // This is the running copy for a moment, and a start that met it then would be lost.
+    let _turn = turn(cache);
+    if !rune::single_instance(id) {
+        return 0;
+    }
+    eprintln!("{NOT_RUNNING}");
+    rune::release_instance();
+    1
+}
+const NOT_RUNNING: &str = "Bloodshed is not running. Start it with `bloodshed` or `bloodshed --background`.";
+/// How long a running copy may be too busy to answer.
+#[cfg(unix)]
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Why no copy can be reached here, if so. One that has `claimed` the socket where all copies meet
+/// finds it there; a `ctl` can only see whether it could be. Windows meets elsewhere.
+pub fn unreachable(id: &str, claimed: bool) -> Option<String> {
     #[cfg(unix)]
     {
         let (temp, most) = if cfg!(target_os = "macos") { ("/tmp".into(), 103) } else { (std::env::temp_dir(), 107) };
         let own = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir());
         // SAFETY: it only gives a number.
         let folder = own.unwrap_or_else(|| temp.join(format!("rune-{}", unsafe { libc::getuid() })));
-        let socket = folder.join(format!("rune-instance-{id}.sock"));
-        (!socket.exists()).then(|| {
+        let could = |at: &Path| {
+            let lock = at.with_extension("lock");
+            std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock).is_ok()
+        };
+        let there = rune_shell::open_url::instance::linux::socket_path(id)
+            .is_some_and(|at| at.exists() || (!claimed && could(&at)));
+        (!there).then(|| {
+            let socket = folder.join(format!("rune-instance-{id}.sock"));
             let socket = socket.display();
             format!("there is no socket at {socket}. The folder has to be yours alone, and the path at most {most} bytes long.")
         })
     }
     #[cfg(not(unix))]
     {
-        _ = id;
+        _ = (id, claimed);
         None
     }
 }
@@ -231,8 +313,9 @@ pub fn obey(s: &mut State, order: Order, activation: Option<String>, token: Opti
         if s.host.quitting() {
             // Quitting does not wait for the other threads, so its answer is written right here.
             post(&mailbox(&s.cache, &token), "0\n");
-        } else if showing && s.visible {
-            // Answered when it is on the screen.
+        } else if showing && s.visible && !cfg!(target_os = "macos") {
+            // Answered when it is on the screen. A Mac never says so while its display sleeps or
+            // something covers the window, so there it is answered at once.
             tx.after_presented(move |s: &mut State, there, _| {
                 let (code, words) = if there.is_presented() { (0, "") } else { (1, "The window did not come up.") };
                 reply(s, token, code, words.into());

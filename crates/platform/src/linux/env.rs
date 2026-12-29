@@ -22,12 +22,6 @@ pub enum Session {
     /// No display at all, such as an SSH login.
     Headless,
 }
-impl Session {
-    /// Its displays are measured in physical pixels. Every other session divides by the scale first.
-    pub fn counts_pixels(self) -> bool {
-        self == Self::X11
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct Env {
@@ -366,12 +360,6 @@ mod tests {
         assert_eq!((native.session, native.x11_window), (Session::Gnome, false));
         assert_eq!((through.session, through.x11_window), (Session::Gnome, true));
         assert_eq!(native.wayland, through.wayland);
-        assert!(!through.session.counts_pixels(), "GNOME still says how large its displays are");
-        assert!(of(&[("DISPLAY", ":0")]).counts_pixels());
-        for desktop in ["ubuntu:GNOME", "KDE", "COSMIC"] {
-            let wayland = of(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", desktop)]);
-            assert!(!wayland.counts_pixels(), "{desktop}");
-        }
     }
 
     #[test]

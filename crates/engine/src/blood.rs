@@ -128,6 +128,8 @@ impl Blood {
     fn open_with(data_dir: &Path, flags: u32) -> Result<Self> {
         let refuse = |why: &str| EngineError { code: -2, message: format!("{why}: {}", data_dir.display()) };
         let dir = data_dir.to_str().ok_or_else(|| refuse("The data folder's name is not text"))?;
+        #[cfg(unix)]
+        close_to_others(data_dir);
         // SAFETY: `dir` outlives the call.
         match guarded(|| unsafe { bs_open(dir.as_ptr(), dir.len(), flags) })? {
             0 => Err(refuse("The engine could not open")),
@@ -143,6 +145,21 @@ impl Blood {
     /// Runs a call that fills a buffer, growing it as often as it takes.
     fn fill(&mut self, call: impl Fn(u64, *mut u8, usize) -> i64) -> Result<&[u8]> {
         fill(self.handle.0, &mut self.out, call)
+    }
+}
+
+/// Takes from everybody else the right to look into a folder an older version made. What fails here
+/// failed already when the folder was made, so it is no news.
+#[cfg(unix)]
+fn close_to_others(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let allow = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    _ = allow(dir, 0o700);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        // Not a link's target, which may be anything.
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            _ = allow(&entry.path(), 0o600);
+        }
     }
 }
 
@@ -316,7 +333,7 @@ fn effects(bytes: &[u8]) -> Option<Vec<Effect>> {
             2 => Effect::OpenUrl(a),
             3 => Effect::LaunchApp(a),
             4 => Effect::CopyText(a),
-            5 => Effect::PasteText(a),
+            5 => Effect::PasteText { text: a, back: n[0].try_into().unwrap_or(0) },
             6 => Effect::PasteClip(a),
             7 => Effect::FocusWindow(a),
             8 => Effect::MoveWindow(a, Rect { x: n[0], y: n[1], w: n[2], h: n[3] }),
@@ -379,6 +396,26 @@ mod tests {
         assert_eq!(top.actions[0].label, "Open");
         assert_eq!(e.act(top.id, 1, "", NOW).unwrap(), [Effect::LaunchApp("a.desktop".into())]);
         assert!(e.call("command.list", "{}", NOW).unwrap().starts_with(r#"{"ok":[{"key":"files""#));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_could_read_is_closed_to_them() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (dir, away) = (Scratch::new("closed-to-others"), Scratch::new("away"));
+        let set = |p: &Path, mode| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+        let (old, elsewhere, tool) = (dir.0.join("picks.log"), away.0.join("mine"), dir.0.join("bin/tool"));
+        std::fs::create_dir(dir.0.join("bin")).unwrap();
+        for file in [&old, &elsewhere, &tool] {
+            std::fs::write(file, "").unwrap();
+            set(file, 0o755);
+        }
+        symlink(&elsewhere, dir.0.join("link")).unwrap();
+        set(&dir.0, 0o755);
+        let _e = Blood::open(&dir.0).unwrap();
+        assert_eq!((mode(&dir.0), mode(&old)), (0o700, 0o600));
+        assert_eq!((mode(&elsewhere), mode(&tool)), (0o755, 0o755), "only its own files");
     }
 
     #[test]

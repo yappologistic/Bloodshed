@@ -25,6 +25,22 @@ test "the cursor lands on its mark, counted in characters" {
     assert waiting.text == "Hi !" && waiting.back == 1
 }
 
+test "pressing Left that many times puts the cursor on its mark" (seed: u64, mut t: std.Tape) {
+    // Each is one step for a cursor, whatever stands beside it.
+    let steps = ["a", " ", "é", "e\u{301}", "\r\n", "\n", "👩‍👧", "👍🏽", "🇩🇪", "❤️", "漢", "}"]
+    // Around the farthest one it walks, and well below it.
+    let after = if t.pick(4) == 0 { FARTHEST - 2 + t.pick(5) } else { t.pick(40) }
+    let before: str = ""
+    for _i in 0..t.pick(20) { before.push(steps[t.pick(steps.len())]) }
+    let rest: str = ""
+    // A letter first, so that nothing joins across the mark.
+    if after > 0 { rest.push("b") }
+    for _i in 1..after { rest.push(steps[t.pick(steps.len())]) }
+    let e = expand("$before{cursor}$rest", context("x"), false)
+    assert e.text == "$before$rest"
+    assert e.back == (if after > FARTHEST { 0 } else { after })
+}
+
 test "values are escaped for an address and the address is not" { assert expand("https://x.test/a b?q={clipboard}&r={query}", context("50% é"), true).text == "https://x.test/a b?q=a%20b%26c&r=50%25%20%C3%A9" }
 
 test "expansion never traps and leaves text without braces alone" (seed: u64, mut t: std.Tape) {

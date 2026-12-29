@@ -128,8 +128,8 @@ impl Platform for Windows {
         self.awake.set(on)
     }
 
-    fn paste(&self) -> Result<()> {
-        screen::paste()
+    fn paste(&self, back: u32) -> Result<()> {
+        screen::paste(back)
     }
     fn capture(&self, area: Option<Rect>) -> Result<Bitmap> {
         screen::capture(area)

@@ -58,9 +58,12 @@ pub struct Context {
     pub uuid: str
 }
 
+priv const FARTHEST: u64 = 2000
+
 pub struct Expanded {
     pub text: str
-    /// How many characters the cursor has to move back from the end.
+    /// How many characters the cursor has to move back from the end: 0 when its mark is more than
+    /// `FARTHEST` away, where walking there would take longer than a click.
     pub back: u64
 }
 
@@ -137,7 +140,7 @@ pub fn expand(s: str, c: Context, escaped: bool) -> Expanded {
     }
     out.push(s[from..s.len()])
     let back = std.text.grapheme_count(bloodshed.tools.part(out, cursor ?? out.len(), out.len()))
-    Expanded { text: out, back }
+    Expanded { text: out, back: if back > FARTHEST { 0 } else { back } }
 }
 
 // Rows.

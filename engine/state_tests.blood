@@ -37,3 +37,22 @@ priv fn count(h: u64) -> u64 needs { std.sys.Fs } {
     give(h, move held)
     n
 }
+
+test "what is written here is for its owner's eyes alone" {
+    provide { std.sys.Host } {
+        let dir = "${std.sys.temp_dir()}/bloodshed-private-${std.os.current_pid()}"
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let h = open("$dir/data", false)
+        defer close(h)
+        let _done = refresh_files(h, [dir.clone()], 1)
+        for at in 1..4u64 { bloodshed.usage.append("$dir/data/$PICKS", 1, "k", b"q", at)? }
+        bloodshed.usage.load("$dir/data/$PICKS").keep("$dir/data/again.log")?
+        // Windows keeps a folder private by where it is.
+        if std.os.windows() { return }
+        assert std.sys.Fs.stat("$dir/data")?.mode & 0o777 == 0o700
+        for name in [FILES, PICKS, "again.log"] {
+            if std.sys.Fs.stat("$dir/data/$name")?.mode & 0o777 != 0o600 { std.test.fail_msg(name) }
+            assert std.sys.Fs.stat("$dir/data/$name")?.mode & 0o777 == 0o600
+        }
+    }
+}

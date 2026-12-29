@@ -410,7 +410,8 @@ pub fn displays() -> Result<Vec<Display>> {
     let x = X::open()?;
     let scale = scale(&x);
     let whole = x.client(x.root)?;
-    let old = || vec![Display { id: "screen".into(), frame: whole, work_area: whole, scale, primary: true }];
+    let old =
+        || vec![Display { id: "screen".into(), frame: whole, work_area: whole, scale, unit: scale, primary: true }];
     // The version is negotiated first, as servers before 1.5 do not know about monitors.
     let version = x
         .conn
@@ -433,7 +434,14 @@ pub fn displays() -> Result<Vec<Display>> {
                         .and_then(|c| c.reply().ok())
                         .map(|r| String::from_utf8_lossy(&r.name).into_owned());
                     let frame = Rect { x: m.x.into(), y: m.y.into(), w: m.width.into(), h: m.height.into() };
-                    Display { id: name.unwrap_or_default(), frame, work_area: frame, scale, primary: m.primary }
+                    Display {
+                        id: name.unwrap_or_default(),
+                        frame,
+                        work_area: frame,
+                        scale,
+                        unit: scale,
+                        primary: m.primary,
+                    }
                 })
                 .collect()
         }
@@ -584,8 +592,12 @@ fn one_is_terminal(class: &str) -> bool {
 pub const SHIFT: u32 = 0xffe1;
 pub const CONTROL: u32 = 0xffe3;
 pub const LETTER_V: u32 = 0x76;
+pub const LEFT: u32 = 0xff51;
+/// Many apps ask for the clipboard and take more keys before it has come, so a Left sent at once
+/// would move the cursor first and put the text in the wrong place.
+pub const PASTED: Duration = Duration::from_millis(150);
 
-pub fn paste() -> Result<()> {
+pub fn paste(back: u32) -> Result<()> {
     let x = X::open()?;
     if x.conn.extension_information(xtest::X11_EXTENSION_NAME).map_err(broken)?.is_none() {
         return Err(Failure::Unsupported(
@@ -633,7 +645,20 @@ pub fn paste() -> Result<()> {
     }
     key(false, control)?;
     // A round trip, so everything has arrived before the connection closes.
-    x.focus().map(drop)
+    let window = x.focus()?;
+    if back > 0 {
+        std::thread::sleep(PASTED);
+        // Whoever went elsewhere meanwhile does not want the cursor moved there.
+        if x.focus()? == window {
+            let left = code(LEFT).unwrap_or(113);
+            for _ in 0..back {
+                key(true, left)?;
+                key(false, left)?;
+            }
+            x.focus()?;
+        }
+    }
+    Ok(())
 }
 
 /// Keeps a bare X server from blanking. It lasts as long as this connection.

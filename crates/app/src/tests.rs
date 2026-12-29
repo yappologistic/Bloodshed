@@ -34,10 +34,11 @@ impl Play {
         play
     }
     /// Lets `seconds` go by, a frame at a time.
-    fn run(&mut self, seconds: f64) {
+    fn run(&mut self, seconds: f64) -> &mut Self {
         for _ in 0..(seconds * 60.0).ceil() as usize {
             self.rt.frame(1.0 / 60.0);
         }
+        self
     }
     fn press(&mut self, chord: &str) -> &mut Self {
         let ev = event(chord);
@@ -408,6 +409,35 @@ fn blood_rises_while_the_key_is_held_and_falls_when_it_is_let_go() {
     }
 }
 
+#[test]
+fn gnome_takes_the_hotkey_only_when_its_button_is_pressed() {
+    let caps = crate::keys::hotkey_caps("ctrl+space").join(" + ");
+    let set = format!("Set {caps} in GNOME");
+    for (key, button, wish) in [(None, set.as_str(), true), (Some("ctrl+space"), "Take it out of GNOME", false)] {
+        for place in ["settings", "welcome"] {
+            let mut p = Play::new();
+            p.rt.update(move |s, _| {
+                s.settings.hotkey = "ctrl+space".into();
+                scenes::gnome(s, key, None);
+            });
+            p.open(place);
+            if place == "welcome" {
+                p.press("enter");
+            }
+            let asked = |p: &mut Play| p.see(|s| s.host.log.iter().filter(|a| matches!(a, Ask::InGnome(_))).count());
+            assert_eq!(asked(&mut p), 0, "{place}: only on their word");
+            p.rt.focus_by_role("button", button);
+            p.press("enter");
+            assert!(p.see(|s| s.host.log.contains(&Ask::InGnome(wish))), "{place}: {button}");
+            assert_eq!(asked(&mut p), 1);
+            // Refused, the button keeps the keyboard for another try.
+            p.rt.update(move |s, _| scenes::gnome(s, key, Some("GNOME already uses this key.")));
+            p.run(0.1).press("enter");
+            assert_eq!(asked(&mut p), 2, "{place}: pressed again");
+        }
+    }
+}
+
 /// Runs a command by its key while the window is hidden, as its hotkey does.
 fn by_hotkey(key: &'static str) -> Play {
     let mut p = Play::new();
@@ -471,6 +501,14 @@ fn moving_on_lets_a_question_go() {
     p.open("processes").press("ctrl+shift+f").press("down");
     assert!(p.see(|s| s.hold.is_none()));
     assert_eq!(p.title(), "files");
+}
+
+#[test]
+fn a_paste_is_told_how_far_the_cursor_goes_back() {
+    let mut p = Play::new();
+    p.type_in("129.50 * 1.2").press("ctrl+shift+v");
+    p.run(0.1);
+    assert_eq!(p.said(), ["act 1 9", "paste 2"]);
 }
 
 #[test]
@@ -800,25 +838,24 @@ fn the_window_fits_every_screen_at_every_text_size() {
     let mut s = scenes::state();
     for (w, h) in [(800, 480), (1024, 600), (1280, 720), (1366, 768), (1440, 900), (1920, 1080), (3840, 2160)] {
         // On a Mac or a Wayland desktop the scale is in the numbers already.
-        for (scale, physical) in [(1.0, true), (1.25, true), (1.5, true), (2.0, true), (2.0, false)] {
-            s.physical = physical;
+        for (scale, unit) in [(1.0, 1.0), (1.25, 1.25), (1.5, 1.5), (2.0, 2.0), (2.0, 1.0)] {
             let area = |x| Rect { x, y: 30, w, h: h - 70 };
-            let one = |id: &str, x, scale| Display {
+            let one = |id: &str, x, scale, unit| Display {
                 id: id.into(),
                 frame: area(x),
                 work_area: area(x),
                 scale,
+                unit,
                 primary: x == 0,
             };
             // A second, larger screen changes nothing for the small one.
-            s.displays = vec![one("a", 0, scale), one("b", w, 1.0)];
+            s.displays = vec![one("a", 0, scale, unit), one("b", w, 1.0, 1.0)];
             for text in [0.8, 1.0, 1.15, 1.3, 1.6] {
                 s.settings.text_scale = text;
                 let fit = crate::ui::fit(&s);
                 let (wide, high) = fit.window();
-                let scale = if physical { scale } else { 1.0 };
-                let (room, tall) = (w as f32 / scale as f32, (h - 70) as f32 / scale as f32);
-                let what = format!("{w}x{h} at {scale}, text {text}: {fit:?}");
+                let (room, tall) = (w as f32 / unit as f32, (h - 70) as f32 / unit as f32);
+                let what = format!("{w}x{h} at {scale}, unit {unit}, text {text}: {fit:?}");
                 assert!(fit.scale <= text, "{what}");
                 if room >= 440.0 && tall >= 270.0 {
                     assert!(wide <= room + 1.0 && high + fit.top <= tall + 1.0, "{what}");

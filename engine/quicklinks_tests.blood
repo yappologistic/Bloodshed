@@ -9,7 +9,7 @@ test "addresses are completed and checked" {
         if tried(url) != want { std.test.fail_msg("$url -> ${tried(url)}") }
         assert tried(url) == want
     }
-    for url in ["", "hello", "hello world.com", "javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:x", "data:text/html,x", "https://", "http:/x", "https:///x", "/etc/hosts", "{query}"] {
+    for url in ["", "hello", "hello world.com", "javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:x", "data:text/html,x", "file:///usr/bin/reboot", "FILE:\\\\host\\share\\a.exe", "file://host/a", "https://", "http:/x", "https:///x", "/etc/hosts", "{query}"] {
         if !tried(url).starts_with("refused") { std.test.fail_msg("$url -> ${tried(url)}") }
         assert tried(url).starts_with("refused")
     }

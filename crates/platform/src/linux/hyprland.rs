@@ -216,7 +216,7 @@ fn displays_of(monitors: &Value) -> Vec<Display> {
             let edge = |i: usize| m["reserved"][i].as_i64().unwrap_or(0);
             let work_area =
                 Rect { x: frame.x + edge(0), y: frame.y + edge(1), w: w - edge(0) - edge(2), h: h - edge(1) - edge(3) };
-            Some(Display { id: m["name"].as_str()?.into(), frame, work_area, scale, primary: false })
+            Some(Display { id: m["name"].as_str()?.into(), frame, work_area, scale, unit: 1.0, primary: false })
         })
         .collect()
 }

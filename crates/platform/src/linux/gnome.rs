@@ -105,9 +105,9 @@ pub fn displays(env: &Env) -> Result<Vec<Display>> {
     let state: State =
         call(Bus::Session, method, &())?.body().deserialize().map_err(|e| Failure::Failed(e.to_string()))?;
     let mut out = displays_of(&state);
-    // Work areas are private to the shell too, but it tells X11 apps. Their coordinates agree with
-    // these only while nothing is scaled.
-    if std::env::var_os("DISPLAY").is_some() && !env.desktops.is_empty() && out.iter().all(|d| d.scale == 1.0) {
+    // Work areas are private to the shell too, but it tells X11 apps. That helps where both count alike,
+    // which the same frame shows.
+    if std::env::var_os("DISPLAY").is_some() && !env.desktops.is_empty() {
         for known in super::x11::displays().unwrap_or_default() {
             if let Some(d) = out.iter_mut().find(|d| d.frame == known.frame) {
                 d.work_area = known.work_area;
@@ -133,7 +133,14 @@ fn displays_of((_, monitors, logical, properties): &State) -> Vec<Display> {
                 std::mem::swap(&mut w, &mut h);
             }
             let frame = Rect { x: (*x).into(), y: (*y).into(), w, h };
-            Some(Display { id: first.0.clone(), frame, work_area: frame, scale: *scale, primary: *primary })
+            Some(Display {
+                id: first.0.clone(),
+                frame,
+                work_area: frame,
+                scale: *scale,
+                unit: if physical { *scale } else { 1.0 },
+                primary: *primary,
+            })
         })
         .collect()
 }
@@ -148,7 +155,7 @@ mod tests {
         let yes =
             |key: &str| Properties::from([(key.to_owned(), OwnedVariant::try_from(Variant::from(true)).unwrap())]);
         let id = |c: &str| (c.to_owned(), "ACM".to_owned(), "Slate".to_owned(), "0".to_owned());
-        let state: State = (
+        let mut state: State = (
             1,
             vec![
                 (
@@ -170,5 +177,12 @@ mod tests {
         let all = displays_of(&state);
         assert_eq!((all[0].frame, all[0].scale, all[0].primary), (Rect { x: 0, y: 0, w: 1440, h: 900 }, 2.0, true));
         assert_eq!((all[1].id.as_str(), all[1].frame), ("DP-2", Rect { x: 1440, y: 0, w: 1080, h: 1920 }));
+        assert_eq!((all[0].unit, all[1].unit), (1.0, 1.0));
+
+        // Without fractional scaling the same screen counts every pixel, and our window covers more.
+        let mode = OwnedVariant::try_from(Variant::from(2u32)).unwrap();
+        state.3.insert("layout-mode".into(), mode);
+        let all = displays_of(&state);
+        assert_eq!((all[0].frame, all[0].scale, all[0].unit), (Rect { x: 0, y: 0, w: 2880, h: 1800 }, 2.0, 2.0));
     }
 }

@@ -329,7 +329,7 @@ fn portals(os: &dyn bloodshed_platform::Platform, stage: &Mutex<Stage>, home: &s
     );
 
     // The focused window is a terminal, so Shift is held too.
-    os.paste().unwrap();
+    os.paste(2).unwrap();
     let sent: Vec<String> = calls().into_iter().map(|c| c.replace("RemoteDesktop.NotifyKeyboardKeysym", "")).collect();
     assert_eq!(
         sent,
@@ -340,11 +340,15 @@ fn portals(os: &dyn bloodshed_platform::Platform, stage: &Mutex<Stage>, home: &s
             "(76 1)",
             "(76 0)",
             "(ffe1 0)",
-            "(ffe3 0)"
+            "(ffe3 0)",
+            "(ff51 1)",
+            "(ff51 0)",
+            "(ff51 1)",
+            "(ff51 0)"
         ]
     );
 
     stage.lock().unwrap().decline = true;
-    assert!(matches!(os.paste(), Err(Failure::Permission(_))));
+    assert!(matches!(os.paste(2), Err(Failure::Permission(_))));
     assert!(!os.has_access(Access::Control), "a refusal is remembered as one");
 }

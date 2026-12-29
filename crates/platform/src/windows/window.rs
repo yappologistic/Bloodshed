@@ -462,6 +462,7 @@ fn monitor(m: HMONITOR) -> Option<Display> {
         frame: from_rect(info.monitorInfo.rcMonitor),
         work_area: from_rect(info.monitorInfo.rcWork),
         scale: f64::from(dpi) / 96.0,
+        unit: f64::from(dpi) / 96.0,
         primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
     })
 }

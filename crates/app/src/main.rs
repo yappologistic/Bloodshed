@@ -70,22 +70,22 @@ fn main() {
     if control && cli::handed_on() {
         return;
     }
+    if control {
+        std::process::exit(cli::hand_over(ID, &platform.paths().cache));
+    }
     let turn = cli::turn(&platform.paths().cache);
-    // Another copy is running: it has the arguments now and does the rest.
+    // Another copy is running: it has the arguments now and does the rest. What a copy that quits
+    // starts in its place waits for that one instead, which Rune does.
+    #[cfg(unix)]
+    if !cli::handed_on() && cli::offer(ID, cli::PATIENCE) == cli::Offer::Taken {
+        return;
+    }
     // A Mac would leave this to its own ways of opening apps, which never deliver a `ctl`.
     if !rune::single_instance_with(ID, rune::SingleInstanceOptions::new().macos_bundled(true)) {
         return;
     }
-    match cli::unreachable(ID) {
-        Some(why) => eprintln!("No start of Bloodshed can reach another, and neither can `bloodshed ctl`: {why}"),
-        None if control => {
-            eprintln!("Bloodshed is not running. Start it with `bloodshed` or `bloodshed --background`.");
-        }
-        None => {}
-    }
-    if control {
-        rune::release_instance();
-        std::process::exit(1);
+    if let Some(why) = cli::unreachable(ID, true) {
+        eprintln!("No start of Bloodshed can reach another, and neither can `bloodshed ctl`: {why}");
     }
     drop(turn);
     trace::mark("our.alone");

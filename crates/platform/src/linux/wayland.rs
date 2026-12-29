@@ -3,7 +3,7 @@
 
 use super::env::Env;
 use super::limit::{Alarm, reach};
-use super::x11::is_terminal;
+use super::x11::{PASTED, is_terminal};
 use crate::shared::{bounds, join, meet, outside};
 use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
 use rustix::fs::MemfdFlags;
@@ -158,6 +158,7 @@ pub fn displays() -> Result<Vec<Display>> {
             frame: o.frame(),
             work_area: o.frame(),
             scale: o.scale(),
+            unit: 1.0,
             primary: false,
         })
         .collect())
@@ -228,18 +229,18 @@ pub fn focus(wanted: &str) -> Result<()> {
     s.round_trip()
 }
 
-/// Three keys, numbered as on any PC keyboard, so the meaning does not depend on the user's layout.
+/// Four keys, numbered as on any PC keyboard, so the meaning does not depend on the user's layout.
 const KEYMAP: &str = r#"xkb_keymap {
-xkb_keycodes "paste" { minimum = 8; maximum = 255; <CTRL> = 37; <SHFT> = 50; <PAST> = 55; };
+xkb_keycodes "paste" { minimum = 8; maximum = 255; <CTRL> = 37; <SHFT> = 50; <PAST> = 55; <LEFT> = 113; };
 xkb_types "paste" { include "complete" };
 xkb_compatibility "paste" { include "complete" };
 xkb_symbols "paste" {
-key <CTRL> { [ Control_L ] }; key <SHFT> { [ Shift_L ] }; key <PAST> { [ v, V ] };
+key <CTRL> { [ Control_L ] }; key <SHFT> { [ Shift_L ] }; key <PAST> { [ v, V ] }; key <LEFT> { [ Left ] };
 modifier_map Control { <CTRL> }; modifier_map Shift { <SHFT> };
 };
 };"#;
 
-pub fn paste(class: Option<&str>) -> Result<()> {
+pub fn paste(class: Option<&str>, back: u32) -> Result<()> {
     let mut s = Session::open()?;
     let handle = s.queue.handle();
     let keyboards: ZwpVirtualKeyboardManagerV1 = s.globals.bind(&handle, 1..=1, ()).map_err(|_| {
@@ -285,6 +286,20 @@ pub fn paste(class: Option<&str>) -> Result<()> {
         step += 1;
     }
     keyboard.modifiers(0, 0, 0, 0);
+    s.round_trip()?;
+    if back > 0 {
+        std::thread::sleep(PASTED);
+    }
+    for i in 0..back {
+        for down in [1, 0] {
+            keyboard.key(step, 105, down);
+            step += 1;
+        }
+        // Now and then, so that the connection never fills up.
+        if i % 100 == 99 {
+            s.round_trip()?;
+        }
+    }
     s.round_trip()?;
     // Let the focused app read the keys before its keymap goes back to the real one.
     std::thread::sleep(std::time::Duration::from_millis(20));

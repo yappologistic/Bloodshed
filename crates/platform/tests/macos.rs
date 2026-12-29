@@ -271,7 +271,7 @@ mod mac {
         if !mac.has_access(Access::Control) {
             println!("  no permission to control other apps");
             for refused in
-                [mac.windows().map(drop), mac.active_window().map(drop), mac.focus_window("mac:1:1"), mac.paste()]
+                [mac.windows().map(drop), mac.active_window().map(drop), mac.focus_window("mac:1:1"), mac.paste(0)]
             {
                 assert!(matches!(refused, Err(Failure::Permission(_))), "{refused:?}");
             }
@@ -346,7 +346,7 @@ mod mac {
         let mut copy = Command::new("pbcopy").stdin(std::process::Stdio::piped()).spawn().unwrap();
         std::io::Write::write_all(&mut copy.stdin.take().unwrap(), b"pasted by the test").unwrap();
         copy.wait().unwrap();
-        mac.paste().unwrap();
+        mac.paste(4).unwrap();
         let arrives =
             |text: &str| assert!(wait(10, || typed().as_deref() == Some(text)), "{:?} is not {text:?}", typed());
         arrives("pasted by the test");
@@ -358,8 +358,9 @@ mod mac {
         if keyboard::choose("com.apple.keylayout.Dvorak") {
             mac.focus_window(&window.key).unwrap();
             wait(1, || false);
-            mac.paste().unwrap();
-            arrives(&"pasted by the test".repeat(2));
+            mac.paste(0).unwrap();
+            // The first paste left the cursor before "test".
+            arrives("pasted by the pasted by the testtest");
             assert!(keyboard::choose("com.apple.keylayout.US"));
         } else {
             println!("  the Dvorak keyboard could not be chosen");

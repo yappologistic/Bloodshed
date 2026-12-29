@@ -112,7 +112,11 @@ pub enum Effect {
     OpenUrl(String),
     LaunchApp(String),
     CopyText(String),
-    PasteText(String),
+    /// `back` is how many characters the cursor then goes back from the end.
+    PasteText {
+        text: String,
+        back: u32,
+    },
     PasteClip(String),
     /// Puts a stored clip, picture included, on the clipboard and pastes nothing.
     CopyClip(String),

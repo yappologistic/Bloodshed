@@ -47,9 +47,9 @@ pub fn perform(s: &mut State, effects: Vec<Effect>, from: Option<(u64, u16)>, ag
                 tx.copy(text);
                 s.tell("Copied", "", tx);
             }
-            Effect::PasteText(text) => {
+            Effect::PasteText { text, back } => {
                 tx.copy(text);
-                paste(s);
+                paste(s, back);
             }
             Effect::PasteClip(key) => crate::clip::fetch(s, &key, true),
             Effect::CopyClip(key) => crate::clip::fetch(s, &key, false),
@@ -121,13 +121,13 @@ fn question(s: &mut State, row: u64, action: u16, prompt: String, token: String,
     s.hold = Some(Hold { row, action, token, prompt, stage: HoldStage::Asked });
 }
 
-/// Puts what was just copied into the app underneath.
-pub fn paste(s: &mut State) {
+/// Puts what was just copied into the app underneath, and the cursor `back` characters from its end.
+pub fn paste(s: &mut State, back: u32) {
     s.hide();
-    s.desk.os("paste into the app underneath", |os| {
+    s.desk.os("paste into the app underneath", move |os| {
         // The app needs a moment with the keyboard before it can take the shortcut.
         std::thread::sleep(std::time::Duration::from_millis(60));
-        os.paste()
+        os.paste(back)
     });
 }
 

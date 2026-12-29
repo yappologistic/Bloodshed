@@ -227,6 +227,7 @@ fn displays(outputs: &Value, tree: &Value) -> Vec<Display> {
                 frame,
                 work_area: shown.unwrap_or(frame),
                 scale: o["scale"].as_f64().unwrap_or(1.0),
+                unit: 1.0,
                 primary: o["primary"] == true,
             })
         })

@@ -39,6 +39,27 @@ test "no text makes the answers trap" (seed: u64, mut t: std.Tape) {
     assert answers(q, NOW, 120).len() <= 1
 }
 
+test "no line, however hostile, makes the answers trap or keeps the next key waiting" (seed: u64, mut t: std.Tape) {
+    let heads = ["", "=", "days until ", "sqrt ", "0x", "5 km in ", "time in ", "-", "2027-01-01 + ", "$$"]
+    let bits = ["9", "999999999999", "!", "^", "^9", "(", ")", "((((((((((", "))))))))))", "-", "- ", "+", "*", "/", "%", "<<", ">>", "sqrt(", "max(", "min(", ",", ".", "0.0000001", "e99", "e-99", "1e308", "log(", "sin(", "tan(", " in ", " to ", "hex", "km", "days", "weeks", "months", "years", "2027-01-01", "9999-12-31", "0000-00-00", "-99999999999", "today", "tomorrow", "until", "ago", "next friday", "12:00", "25:99", "utc", "tokyo", "london", " ", "é", "日", "\u{0}", "\u{202e}", "👩‍👧", "~", "&", "|", "xor", "mod", "of", "€", "π", "\t", "°", "="]
+    let q: str = heads[t.pick(heads.len())].clone()
+    if t.pick(3) == 0 {
+        let a = bits[t.pick(bits.len())]
+        let b = bits[t.pick(bits.len())]
+        for _i in 0..t.pick(3000) { q.push("$a$b") }
+    } else { for _i in 0..t.pick(60) { q.push(bits[t.pick(bits.len())]) } }
+    // A busy machine may take the processor away once, not three times running.
+    let least: u64 = 1_000_000
+    for _try in 0..3u64 {
+        let began = std.perf.now_ns()
+        assert answers(q, NOW, 120).len() <= 1
+        least = std.num.min(least, (std.perf.now_ns() - began) / 1_000_000)
+        if least <= 50 { break }
+    }
+    if least > 50 { std.test.fail_msg("$least ms for ${q.len()} bytes: ${part(q, 0, q.floor_char_boundary(120))}") }
+    assert least <= 50
+}
+
 priv fn ask(mut s: State, name: str, json: str) -> str needs { std.sys.Fs, std.sys.Random } { call(mut s, name, json, NOW) ?? "not mine" }
 
 test "every call name answers" {
@@ -306,5 +327,43 @@ test "a keyword given up in an import is free for the next entry" {
         let _a = ask(mut s, "snippet.save", "{\"key\":\"1\",\"name\":\"One\",\"keyword\":\"a\",\"text\":\"x\"}")
         let got = ask(mut s, "settings.import", "{\"bloodshed\":1,\"snippets\":[{\"key\":\"1\",\"name\":\"One\",\"keyword\":\"b\",\"text\":\"x\"},{\"key\":\"2\",\"name\":\"Two\",\"keyword\":\"a\",\"text\":\"y\"}]}")
         assert got.contains("\"skipped\":[]") && s.snippets.len() == 2
+    }
+}
+
+test "an import never puts something older in the place of what is here" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = open("/d")
+        for _i in 0..4u64 {
+            let before: Vec<Vec<bloodshed.snippets.Item>> = []
+            for k in SHELVES { before.push(s.items(k)) }
+            let doc = "{\"bloodshed\":1,\"snippets\":${dated_entries(mut t, "text")},\"quicklinks\":${dated_entries(mut t, "url")},\"notes\":${dated_entries(mut t, "text")}}"
+            assert ask(mut s, "settings.import", doc).starts_with("{\"ok\"")
+            for at in 0..3u64 {
+                let now = s.items(SHELVES[at])
+                for old in before[at] {
+                    let kept = now.any { i => i.key == old.key && (i.stamp > old.stamp || i.stamp == old.stamp) }
+                    if !kept { std.test.fail_msg("${old.key} of ${old.stamp} is gone after $doc") }
+                    assert kept
+                }
+            }
+        }
+    }
+}
+
+priv fn dated_entries(mut t: std.Tape, field: str) -> str {
+    let out: Vec<str> = []
+    for _i in 0..t.pick(5) { out.push("{\"key\":\"${["1", "2"][t.pick(2)]}\",\"name\":\"n\",\"$field\":\"${["p.test", "q.test", "r.test"][t.pick(3)]}\",\"stamp\":${1 + t.pick(4)}}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+test "what an import leaves alone because it is older is named" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "note.save", "{\"key\":\"1\",\"text\":\"Milk\\nand eggs, today\"}")
+        let _b = ask(mut s, "snippet.save", "{\"key\":\"2\",\"name\":\"Sign-off\",\"text\":\"new\"}")
+        let doc = "{\"bloodshed\":1,\"notes\":[{\"key\":\"1\",\"text\":\"Milk\",\"stamp\":5},{\"key\":\"3\",\"text\":\"Milk\",\"stamp\":5}],\"snippets\":[{\"key\":\"2\",\"name\":\"Sign-off\",\"text\":\"old\",\"stamp\":5}]}"
+        let got = ask(mut s, "settings.import", doc)
+        assert s.notes.len() == 2 && s.notes[0].body == "Milk\nand eggs, today" && s.snippets[0].body == "new"
+        assert got.contains("\"snippets\":0") && got.contains("\"notes\":1") && got.contains("Milk: The one here is newer") && got.contains("Sign-off: The one here is newer")
     }
 }

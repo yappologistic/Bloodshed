@@ -64,6 +64,7 @@ dependencies = [
  "rqrr",
  "rune",
  "rune-notify",
+ "rune-shell",
  "serde",
  "serde_json",
  "tempfile",

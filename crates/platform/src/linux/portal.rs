@@ -3,7 +3,7 @@
 
 use super::dbus::{Bus, Method, Options, call, connect, next_within, on};
 use super::env::Env;
-use super::x11::{CONTROL, LETTER_V, SHIFT};
+use super::x11::{CONTROL, LEFT, LETTER_V, PASTED, SHIFT};
 use crate::{Bitmap, Failure, Result};
 use serde::ser::Serialize;
 use std::collections::HashMap;
@@ -129,9 +129,9 @@ pub fn allowed(env: &Env) -> bool {
     token_file(env).is_file()
 }
 
-/// Opens a keyboard session, sends Ctrl+V (with Shift for a terminal) unless only the question was
-/// wanted, and closes it.
-pub fn keys(env: &Env, paste: Option<bool>) -> Result<()> {
+/// Opens a keyboard session, sends Ctrl+V (with Shift for a terminal) and so many times Left unless
+/// only the question was wanted, and closes it.
+pub fn keys(env: &Env, paste: Option<(bool, u32)>) -> Result<()> {
     block_on(async {
         let bus = open().await?;
         let (first, second, third, name) = (token(), token(), token(), token());
@@ -168,14 +168,18 @@ pub fn keys(env: &Env, paste: Option<bool>) -> Result<()> {
         if started.get("devices").and_then(|v| v.downcast_ref::<u32>().ok()).is_some_and(|d| d & 1 == 0) {
             return Err(Failure::Permission("The keyboard was not allowed, so press Ctrl+V yourself.".into()));
         }
-        if let Some(terminal) = paste {
+        if let Some((terminal, back)) = paste {
             let mut held = vec![CONTROL];
             if terminal {
                 held.push(SHIFT);
             }
             held.push(LETTER_V);
             let presses = held.iter().map(|k| (*k, 1u32)).chain(held.iter().rev().map(|k| (*k, 0u32)));
-            for (key, state) in presses {
+            let lefts = (0..back).flat_map(|_| [(LEFT, 1), (LEFT, 0)]);
+            for (i, (key, state)) in presses.chain(lefts).enumerate() {
+                if i == held.len() * 2 {
+                    std::thread::sleep(PASTED);
+                }
                 on(
                     &bus,
                     Method(SERVICE, DESKTOP, KEYS, "NotifyKeyboardKeysym"),

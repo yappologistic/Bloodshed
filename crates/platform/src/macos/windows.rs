@@ -423,7 +423,7 @@ pub fn displays(server: Server) -> Result<Vec<Display>> {
                 h: b.size.height.round() as i64,
             };
             let work_area = free.iter().find(|(other, _)| *other == id).map_or(frame, |(_, r)| *r);
-            Display { id: id.to_string(), frame, work_area, scale: scale(server, id), primary: id == main }
+            Display { id: id.to_string(), frame, work_area, scale: scale(server, id), unit: 1.0, primary: id == main }
         })
         .collect();
     arrange(all)

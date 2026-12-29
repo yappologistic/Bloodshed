@@ -12,8 +12,8 @@ use ::windows::Win32::Graphics::Gdi::{
 };
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-    VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_LCONTROL, VK_LEFT, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -94,7 +94,7 @@ fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
-    if [VK_LWIN, VK_RWIN, VK_RMENU, VK_RCONTROL].contains(&code) {
+    if [VK_LWIN, VK_RWIN, VK_RMENU, VK_RCONTROL, VK_LEFT].contains(&code) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     // Some apps read the hardware code instead of the virtual one.
@@ -104,18 +104,20 @@ fn key(code: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
 }
 
-/// Lets go of what the user still holds from the hotkey, then presses Control and V.
-fn paste_keys(held: &[VIRTUAL_KEY]) -> Vec<(VIRTUAL_KEY, bool)> {
+/// Lets go of what the user still holds from the hotkey, then presses Control and V, and Left
+/// `back` times.
+fn paste_keys(held: &[VIRTUAL_KEY], back: u32) -> Vec<(VIRTUAL_KEY, bool)> {
     let mut keys = Vec::new();
     if !held.is_empty() {
         keys.extend([(NOTHING, false), (NOTHING, true)]);
     }
     keys.extend(held.iter().map(|k| (*k, true)));
     keys.extend([(VK_LCONTROL, false), (VK_V, false), (VK_V, true), (VK_LCONTROL, true)]);
+    keys.extend((0..back).flat_map(|_| [(VK_LEFT, false), (VK_LEFT, true)]));
     keys
 }
 
-pub fn paste() -> Result<()> {
+pub fn paste(back: u32) -> Result<()> {
     let own = std::process::id();
     let ours = || window::pid(unsafe { GetForegroundWindow() }) == own;
     // Hiding our window hands the keyboard back, but not at once.
@@ -138,7 +140,7 @@ pub fn paste() -> Result<()> {
     // SAFETY: plain integers; the inputs are a live slice of the size announced.
     let sent = unsafe {
         let held: Vec<_> = MODIFIERS.into_iter().filter(|k| GetAsyncKeyState(k.0.into()) < 0).collect();
-        let keys: Vec<INPUT> = paste_keys(&held).into_iter().map(|(code, up)| key(code, up)).collect();
+        let keys: Vec<INPUT> = paste_keys(&held, back).into_iter().map(|(code, up)| key(code, up)).collect();
         SendInput(&keys, size_of::<INPUT>() as i32) as usize == keys.len()
     };
     if sent { Ok(()) } else { Err(Failure::Failed("Windows blocked the paste. The text is on the clipboard.".into())) }
@@ -150,7 +152,7 @@ mod tests {
 
     #[test]
     fn held_modifiers_are_let_go_before_the_shortcut() {
-        let keys = paste_keys(&[VK_LWIN, VK_LSHIFT]);
+        let keys = paste_keys(&[VK_LWIN, VK_LSHIFT], 1);
         assert_eq!(
             keys,
             [
@@ -162,9 +164,11 @@ mod tests {
                 (VK_V, false),
                 (VK_V, true),
                 (VK_LCONTROL, true),
+                (VK_LEFT, false),
+                (VK_LEFT, true),
             ]
         );
-        assert_eq!(paste_keys(&[]).len(), 4);
+        assert_eq!(paste_keys(&[], 0).len(), 4);
     }
 
     #[test]

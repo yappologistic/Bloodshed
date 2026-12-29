@@ -36,8 +36,8 @@ pub fn fit(s: &State) -> Fit {
     let whole = bloodshed_forge::Frame::window(PANEL);
     let edges = whole.1 - PANEL.1;
     let areas = s.displays.iter().map(|d| {
-        let scale = if s.physical { d.scale as f32 } else { 1.0 };
-        (d.work_area.w as f32 / scale, d.work_area.h as f32 / scale)
+        let unit = d.unit as f32;
+        (d.work_area.w as f32 / unit, d.work_area.h as f32 / unit)
     });
     let (wide, high) = areas.fold((f32::MAX, f32::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
     let top = Fit::WHOLE.top.min(high / 10.0).round();

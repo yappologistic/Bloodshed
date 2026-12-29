@@ -112,8 +112,8 @@ impl Platform for Machine {
         self.0.note(format!("system {what:?}"));
         Ok(())
     }
-    fn paste(&self) -> Done<()> {
-        self.0.note("paste");
+    fn paste(&self, back: u32) -> Done<()> {
+        self.0.note(format!("paste {back}"));
         Ok(())
     }
     fn keep_awake(&self, on: bool) -> Done<()> {
@@ -137,6 +137,7 @@ pub fn displays() -> Vec<Display> {
         frame: Rect { x: 0, y: 0, w: 1920, h: 1080 },
         work_area: Rect { x: 0, y: 30, w: 1920, h: 1050 },
         scale: 1.0,
+        unit: 1.0,
         primary: true,
     }]
 }
@@ -423,7 +424,7 @@ impl Engine for Demo {
                 )]
             }
             (_, 3, _) => vec![Effect::CopyText("copied".into())],
-            (_, 9, _) => vec![Effect::PasteText("pasted".into())],
+            (_, 9, _) => vec![Effect::PasteText { text: "pasted".into(), back: 2 }],
             _ => vec![Effect::Hide],
         })
     }

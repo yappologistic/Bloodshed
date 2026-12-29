@@ -345,6 +345,13 @@ test "every clip can be copied, pictures too, and edit opens the form" {
         let snippet = ask(h, 4, "greet")?[0]
         let edit = run(h, snippet.id, 3, "")?
         assert edit.len() == 1 && edit[0].0 == 12 && edit[0].1 == "snippet" && !edit[0].2.is_empty()
+        let _ = say(h, "snippet.save", "{\"name\":\"Letter\",\"keyword\":\"le\",\"text\":\"Dear {cursor},\\nbye\"}")
+        let letter = ask(h, 4, "letter")?[0]
+        assert run(h, letter.id, 1, "")? == [(5u16, "Dear ,\nbye", "")]
+        let out: Vec<u8> = std.Vec.filled(200, 0)
+        let n = perform(h, letter.id, 1, NOW, std.bytes.of_str(""), mut out).to_u64()
+        let r = std.bytes.Reader.new(out.view_of()[n - 32..n])
+        assert r.u64_le() == .Some(5)
     }? }
 }
 

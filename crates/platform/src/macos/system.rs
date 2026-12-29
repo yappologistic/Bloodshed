@@ -293,7 +293,7 @@ fn press(_: Server, key: u16, flags: CGEventFlags) -> Result<()> {
     Ok(())
 }
 
-pub fn paste(server: Server) -> Result<()> {
+pub fn paste(server: Server, back: u32) -> Result<()> {
     need_trust()?;
     let me = std::process::id() as i32;
     let began = Instant::now();
@@ -304,7 +304,11 @@ pub fn paste(server: Server) -> Result<()> {
         std::thread::sleep(Duration::from_millis(15));
     }
     const V: u16 = 9;
-    press(server, key_for('v').unwrap_or(V), CGEventFlags::MaskCommand)
+    press(server, key_for('v').unwrap_or(V), CGEventFlags::MaskCommand)?;
+    // What a real arrow key carries.
+    let arrow = CGEventFlags::MaskNumericPad | CGEventFlags::MaskSecondaryFn;
+    const LEFT: u16 = 123;
+    (0..back).try_for_each(|_| press(server, LEFT, arrow))
 }
 
 #[cfg(test)]

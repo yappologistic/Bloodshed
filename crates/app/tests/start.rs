@@ -1,6 +1,7 @@
 //! Starts the program itself, as a person would, and talks to it as `ctl` does.
 #![cfg(unix)]
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -111,6 +112,70 @@ fn the_program_starts_answers_and_quits() {
         }
         ctl(&["show"]).status.success()
     });
+    // On a busy computer the running copy may not get to answer for a while. Everything sent to it
+    // still arrives, once, and it can be reached afterwards.
+    let pid = app.0.id().to_string();
+    let signal = |name: &str| assert!(Command::new("kill").args([name, &pid]).status().unwrap().success());
+    // SAFETY: it only gives a number.
+    let folder = if mac { format!("/tmp/rune-{}", unsafe { libc::getuid() }).into() } else { home.clone() };
+    let socket = folder.join("rune-instance-io.github.yappologistic.Bloodshed.sock");
+    let place = || std::fs::metadata(&socket).map(|m| m.ino()).ok();
+    let kept = place();
+    assert!(kept.is_some());
+    // `ctl` takes the answer to its order away. One carried out twice, or after `ctl` gave up, would
+    // leave an answer that nobody takes. (`waiting0` asks whether anyone is there, and never does.)
+    let cache = if mac { "Library/Caches/Bloodshed" } else { ".cache/bloodshed" };
+    let left = || -> Vec<_> {
+        let answers = std::fs::read_dir(home.join(cache).join("replies")).unwrap();
+        answers.map(|a| a.unwrap().file_name()).filter(|name| name != "waiting0").collect()
+    };
+    // Sent while it stands still for `pause`, all at once. Gives what each of them ended with.
+    let meanwhile = |pause: Duration, all: &[&[&str]]| -> Vec<Output> {
+        signal("-STOP");
+        let sent: Vec<_> = all
+            .iter()
+            .map(|args| {
+                let mut one = command(args);
+                Running(one.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap())
+            })
+            .collect();
+        std::thread::sleep(pause);
+        signal("-CONT");
+        sent.into_iter()
+            .map(|mut one| {
+                let end = Instant::now() + Duration::from_secs(30);
+                while one.0.try_wait().unwrap().is_none() {
+                    assert!(Instant::now() < end, "a second copy runs beside the first; {kept:?} then {:?}", place());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let mut stderr = vec![];
+                std::io::Read::read_to_end(&mut one.0.stderr.take().unwrap(), &mut stderr).unwrap();
+                Output { status: one.0.wait().unwrap(), stdout: vec![], stderr }
+            })
+            .collect()
+    };
+    let second = Duration::from_secs(1);
+    let arrive = |what: &str, all: &[&[&str]]| {
+        for end in meanwhile(second, all) {
+            let words = String::from_utf8_lossy(&end.stderr);
+            assert_eq!(place(), kept, "{what} took the socket away: {words}");
+            assert!(end.status.success(), "{what} got lost: {words}");
+        }
+    };
+    arrive("ctl show", &[&["ctl", "show"]]);
+    arrive("a start", &[&["--background"]]);
+    for _ in 0..10 {
+        arrive("ctl toggle", &[&["ctl", "toggle"]]);
+    }
+    arrive("ten at once", &[&["ctl", "hide"][..]; 10]);
+    // Whoever gives up says so, takes nothing, and is not obeyed later.
+    let ends = meanwhile(Duration::from_secs(12), &[&["ctl", "hide"]]);
+    let words = String::from_utf8_lossy(&ends[0].stderr);
+    assert!(!ends[0].status.success() && words.contains("does not answer"), "{words}");
+    assert_eq!(place(), kept);
+    assert!(ctl(&["show"]).status.success());
+    std::thread::sleep(second);
+    assert!(left().is_empty(), "carried out twice, or too late: {:?}", left());
     // Apps, windows and displays are listed by now, all from threads of their own.
     within(20, "the sum", &mut || String::from_utf8_lossy(&ctl(&["query", "2+2"]).stdout).contains('4'));
     assert!(ctl(&["quit"]).status.success());

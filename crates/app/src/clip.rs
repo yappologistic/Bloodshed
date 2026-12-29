@@ -127,7 +127,7 @@ pub fn picture(s: &mut State, png: Vec<u8>, paste: bool, tx: &mut Tx) {
 
 fn done(s: &mut State, paste: bool, tx: &mut Tx) {
     if paste {
-        crate::effects::paste(s);
+        crate::effects::paste(s, 0);
     } else {
         s.tell("Copied", "", tx);
     }

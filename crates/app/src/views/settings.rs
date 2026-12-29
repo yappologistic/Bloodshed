@@ -388,8 +388,8 @@ fn general(s: &State, p: &SettingsPage) -> El {
             }),
         ))
         .child(trouble(p));
-    if let Some(why) = &s.hotkey_trouble {
-        out = out.child(by_hand(why));
+    if let Some(help) = desktop_key(s) {
+        out = out.child(help);
     }
     out = out.child(look::rule()).child(ui::setting(
         "Start at login",
@@ -414,8 +414,42 @@ fn problems(all: &[String]) -> El {
     out
 }
 
-/// What to do on a desktop that keeps global hotkeys to itself.
-pub fn by_hand(why: &str) -> El {
+/// The hotkey on a desktop that keeps global hotkeys to itself. GNOME takes ours if it is asked to.
+pub fn desktop_key(s: &State) -> Option<El> {
+    let Some(gnome) = &s.gnome else { return s.hotkey_trouble.as_deref().map(by_hand) };
+    let caps = crate::keys::hotkey_caps(&s.settings.hotkey).join(" + ");
+    let set = gnome.key.is_some() && s.hotkey_trouble.is_none();
+    let (what, how, press) = if set {
+        let how = "GNOME starts this key itself. It works while Bloodshed is running.";
+        (format!("{caps} is set in GNOME."), how, "Take it out of GNOME".into())
+    } else {
+        let what = "The hotkey is not set. This desktop does not let apps set global hotkeys.";
+        let how = "GNOME can do it instead, as one of your own shortcuts in its keyboard settings. \
+                   It works while Bloodshed is running.";
+        (what.into(), how, format!("Set {caps} in GNOME"))
+    };
+    let mut out = look::sunk(col().w_full().padding(14.0).gap(8.0))
+        .key("in-gnome")
+        .role("note")
+        .mt(4.0)
+        .mb(12.0)
+        .child(text(what).font(look::BODY).color(ink().bone).wrap())
+        .child(text(how).font(look::NOTE).color(ink().ash).wrap());
+    if let Some(why) = &gnome.refused {
+        out = out.child(text(why.clone()).key("refused").font(look::NOTE).color(ink().ember).wrap().role("alert"));
+    }
+    Some(out.child(row().key("gnome-row").w_full().child(ui::button(
+        "gnome-key",
+        &press,
+        Press::Normal,
+        move |s, _| {
+            s.host.ask(crate::host::Ask::InGnome(!set));
+        },
+    ))))
+}
+
+/// What to do on a desktop that has to be told by hand.
+fn by_hand(why: &str) -> El {
     look::sunk(col().w_full().padding(14.0).gap(8.0))
         .key("by-hand")
         .role("note")
@@ -423,7 +457,7 @@ pub fn by_hand(why: &str) -> El {
         .mb(12.0)
         .child(text(format!("The hotkey is not set. {why}")).font(look::BODY).color(ink().bone).wrap())
         .child(
-            text("Your desktop can still do it: in its keyboard settings, add a shortcut that runs this command.")
+            text("Your desktop can still do it: in its keyboard settings, add a shortcut that runs this command. It works while Bloodshed is running.")
                 .font(look::NOTE)
                 .color(ink().ash)
                 .wrap(),

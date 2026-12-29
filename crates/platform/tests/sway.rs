@@ -73,7 +73,7 @@ fn sway_windows_screen_and_keys() {
             ],
         )
     };
-    let _one = foot("One", &format!("stty raw -echo; head -c 6 > {}; sleep 60", log.display()));
+    let _one = foot("One", &format!("stty raw -echo; head -c 12 > {}; sleep 60", log.display()));
     let find = |title: &str| os.windows().unwrap().into_iter().find(|w| w.title == title);
     let one = wait("the first window", || find("One"));
     let _two = foot("Two", "sleep 60");
@@ -90,8 +90,8 @@ fn sway_windows_screen_and_keys() {
     assert!(matches!(os.set_always_on_top(&one.key, true), Err(Failure::Unsupported(_))));
     assert!(matches!(os.pointer(), Err(Failure::Unsupported(_))));
 
-    os.paste().unwrap();
-    wait("the paste", || std::fs::read_to_string(&log).ok().filter(|t| t == "pasted"));
+    os.paste(2).unwrap();
+    wait("the paste", || std::fs::read_to_string(&log).ok().filter(|t| t == "pasted\x1b[D\x1b[D"));
 
     // The far corner of the second output shows its background.
     let red = os.capture(Some(Rect { x: 1400, y: 560, w: 10, h: 10 })).unwrap();

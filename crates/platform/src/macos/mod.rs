@@ -93,8 +93,8 @@ impl Platform for Mac {
     fn system(&self, what: System) -> Result<()> {
         autoreleasepool(|_| system::perform(Server::reach()?, what))
     }
-    fn paste(&self) -> Result<()> {
-        autoreleasepool(|_| system::paste(Server::reach()?))
+    fn paste(&self, back: u32) -> Result<()> {
+        autoreleasepool(|_| system::paste(Server::reach()?, back))
     }
     fn keep_awake(&self, on: bool) -> Result<()> {
         let mut awake = self.awake.lock().unwrap();

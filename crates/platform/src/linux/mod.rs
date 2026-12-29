@@ -5,6 +5,7 @@ mod dbus;
 mod desktop;
 pub mod env;
 mod gnome;
+pub mod gnome_key;
 mod hyprland;
 mod kwin;
 mod launch;
@@ -44,10 +45,6 @@ pub fn welcome(top: Option<f64>) {
     if Env::read().x11_window {
         _ = x11::welcome(top);
     }
-}
-
-pub fn frames_are_physical() -> bool {
-    Env::read().session.counts_pixels()
 }
 
 pub fn show_nothing_undrawn() -> Result<()> {
@@ -304,13 +301,15 @@ impl Platform for Linux {
         }
     }
 
-    fn paste(&self) -> Result<()> {
+    fn paste(&self, back: u32) -> Result<()> {
         match self.env.session {
-            Session::X11 => x11::paste(),
-            Session::Sway | Session::Hyprland | Session::Wayland => wayland::paste(self.focus_returned()?.as_deref()),
+            Session::X11 => x11::paste(back),
+            Session::Sway | Session::Hyprland | Session::Wayland => {
+                wayland::paste(self.focus_returned()?.as_deref(), back)
+            }
             Session::KWin | Session::Gnome => {
                 let class = self.focus_returned()?;
-                portal::keys(&self.env, Some(class.is_some_and(|c| x11::is_terminal(&c))))
+                portal::keys(&self.env, Some((class.is_some_and(|c| x11::is_terminal(&c)), back)))
             }
             Session::Headless => headless(),
         }
@@ -368,7 +367,7 @@ mod tests {
         let linux = Linux::new(Env::from(|name| (name == "HOME").then(|| "/nonexistent".into())));
         for result in [
             linux.windows().err(),
-            linux.paste().err(),
+            linux.paste(0).err(),
             linux.pointer().err(),
             linux.capture(None).err(),
             linux.displays().err(),

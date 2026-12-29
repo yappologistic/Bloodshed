@@ -66,6 +66,15 @@ impl Page {
     }
 }
 
+/// Our entry among GNOME's own shortcuts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gnome {
+    /// The hotkey it has there, once the user has asked for it.
+    pub key: Option<String>,
+    /// Why it was refused.
+    pub refused: Option<String>,
+}
+
 /// The list of what a row can do.
 #[derive(Default)]
 pub struct Actions {
@@ -137,12 +146,12 @@ pub struct State {
     pub seq: u64,
     pub stage: Option<Box<crate::stage::Stage>>,
     pub displays: Vec<bloodshed_platform::Display>,
-    /// Their frames count physical pixels, not the units our window is measured in.
-    pub physical: bool,
     /// The saved settings have been read.
     pub read: bool,
     pub keep_awake: bool,
     pub hotkey_trouble: Option<String>,
+    /// Set where GNOME can take the hotkey for us.
+    pub gnome: Option<Gnome>,
     pub frame: bloodshed_forge::Frame,
     /// Beats while the engine works.
     pub heart: bloodshed_forge::Heart,
@@ -226,10 +235,10 @@ impl State {
             seq: 0,
             stage: None,
             displays: vec![],
-            physical: bloodshed_platform::frames_are_physical(),
             read: false,
             keep_awake: false,
             hotkey_trouble: None,
+            gnome: None,
             frame: bloodshed_forge::Frame::new(),
             heart: bloodshed_forge::Heart::new(),
             vein: bloodshed_forge::Vein::new(),

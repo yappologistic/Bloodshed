@@ -85,8 +85,9 @@ fn windows_monitors_pixels_and_keys_on_a_real_server() {
     // Pasting: a terminal gets Shift as well, other apps do not, and held keys do not interfere.
     os.focus_window(&terminal.key).unwrap();
     wait("focus", || active().filter(|w| w.key == terminal.key));
-    os.paste().unwrap();
+    os.paste(0).unwrap();
     wait("the paste", || std::fs::read_to_string(&log).ok().filter(|t| t == "pasted\n"));
+    cursor(&conn, home.path());
     editor(&conn, screen);
     keyboard(&conn, screen);
     undrawn(&conn, screen);
@@ -523,6 +524,29 @@ fn pixels(conn: &impl Connection, screen: usize) {
     conn.flush().unwrap();
 }
 
+/// Pastes into a real line editor, then types where the cursor was left.
+fn cursor(conn: &impl Connection, home: &std::path::Path) {
+    let os = current();
+    let line = home.join("line");
+    let keys = "*VT100.translations: #override Ctrl Shift <Key>V: string(\"Dear ,bye\")";
+    let script = format!("read -e line; echo \"$line\" > {}; sleep 60", line.display());
+    let _terminal = run("xterm", &["-T", "Line", "-xrm", keys, "-e", "bash", "-c", &script]);
+    let window = wait("the line editor", || os.windows().unwrap().into_iter().find(|w| w.title == "Line"));
+    os.focus_window(&window.key).unwrap();
+    wait("focus", || os.active_window().unwrap().filter(|w| w.key == window.key));
+    // Bash needs a moment to take over the line.
+    std::thread::sleep(Duration::from_millis(500));
+    os.paste(4).unwrap();
+    // "x", then Return.
+    for code in [53, 36] {
+        for kind in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+            x11rb::protocol::xtest::fake_input(conn, kind, code, 0, x11rb::NONE, 0, 0, 0).unwrap().check().unwrap();
+        }
+    }
+    let typed = wait("the line", || std::fs::read_to_string(&line).ok().filter(|t| t.ends_with('\n')));
+    assert_eq!(typed, "Dear x,bye\n");
+}
+
 /// A window of our own that writes down the keys it gets. It has no process id, like many old apps.
 fn editor(conn: &impl Connection, screen: usize) {
     let os = current();
@@ -538,7 +562,7 @@ fn editor(conn: &impl Connection, screen: usize) {
     // The user still holds Super from the hotkey that opened the launcher.
     let held = 133;
     x11rb::protocol::xtest::fake_input(conn, KEY_PRESS_EVENT, held, 0, x11rb::NONE, 0, 0, 0).unwrap().check().unwrap();
-    os.paste().unwrap();
+    os.paste(3).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     let mut seen = Vec::new();
     while let Some(event) = conn.poll_for_event().unwrap() {
@@ -550,8 +574,10 @@ fn editor(conn: &impl Connection, screen: usize) {
     }
     let v = seen.iter().find(|(down, code, _)| *down && *code == 55).unwrap_or_else(|| panic!("no V in {seen:?}"));
     assert_eq!(v.2, 4, "Control alone is held while V is pressed: {seen:?}");
-    let last: Vec<_> = seen.iter().rev().take(2).map(|e| (e.0, e.1)).collect();
-    assert_eq!(last, [(false, 37), (false, 55)], "everything is let go: {seen:?}");
+    let last: Vec<_> = seen.iter().rev().take(8).rev().copied().collect();
+    let left = [(true, 113, 0), (false, 113, 0)];
+    let let_go = [(false, 55, 4), (false, 37, 4)];
+    assert_eq!(last, [let_go, left, left, left].concat(), "everything is let go before the cursor moves: {seen:?}");
     conn.destroy_window(editor).unwrap();
     conn.flush().unwrap();
 }

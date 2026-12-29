@@ -1,7 +1,7 @@
 //! The window side: showing, hiding, hotkeys and login, asked for by the state and done here.
 //! Without a running app (tests, scenes) requests are only written down.
 
-use crate::state::State;
+use crate::state::{Gnome, State};
 use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, ScreenEdge, Shortcut, ShortcutId};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +14,8 @@ pub enum Ask {
     Hide,
     Quit,
     Hotkeys,
+    /// Put the hotkey among GNOME's own shortcuts, or take it out. Only ever on the user's word.
+    InGnome(bool),
     LoginItem(bool),
 }
 
@@ -63,6 +65,10 @@ pub fn settle(s: &mut State) {
         match ask {
             Ask::Show(token) => {
                 let top = crate::ui::fit(s).top;
+                // Outside macOS the margin counts from the edge of the screen, and `top` from below
+                // whatever the desktop keeps there.
+                let panel = s.displays.first().filter(|_| !cfg!(target_os = "macos"));
+                let panel = panel.map_or(0.0, |d| (d.work_area.y - d.frame.y) as f32 / d.unit as f32);
                 // Some X11 window managers put a window anywhere and give it no keyboard until it asks,
                 // and what is typed until then must not go elsewhere. The first frame may keep this
                 // thread busy, so another one sees to it.
@@ -70,7 +76,12 @@ pub fn settle(s: &mut State) {
                 aside("keyboard", move || bloodshed_platform::welcome(top.into()));
                 me.place(
                     DisplayTarget::UnderPointer,
-                    OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: top, align: Align::Center, inset: 0.0 },
+                    OverlayPlacement::Edge {
+                        edge: ScreenEdge::Top,
+                        margin: top + panel,
+                        align: Align::Center,
+                        inset: 0.0,
+                    },
                 );
                 crate::trace::mark("our.show");
                 match token {
@@ -88,7 +99,8 @@ pub fn settle(s: &mut State) {
                 rest();
             }
             Ask::Quit => me.quit(),
-            Ask::Hotkeys => hotkeys(s, me.clone()),
+            Ask::Hotkeys => hotkeys(s, me.clone(), None),
+            Ask::InGnome(on) => hotkeys(s, me.clone(), Some(on)),
             Ask::LoginItem(on) => login(on, me.clone()),
         }
     }
@@ -123,7 +135,8 @@ pub const TYPED: [&str; 12] = [
 ];
 
 /// Registers every global hotkey afresh, off the UI thread: some desktops ask the user first.
-fn hotkeys(s: &State, me: AppHandle<State>) {
+fn hotkeys(s: &State, me: AppHandle<State>, wish: Option<bool>) {
+    let known = s.gnome.clone();
     let held = s.host.held.clone();
     let main = s.settings.hotkey.clone();
     let caps = crate::keys::hotkey_caps(&main).join(" + ");
@@ -148,6 +161,11 @@ fn hotkeys(s: &State, me: AppHandle<State>) {
             Ok(id) => held.push(id),
             Err(why) => trouble = Some(format!("{caps}: {why}")),
         }
+        let gnome = trouble.is_some().then(|| in_gnome(&main, known.as_ref(), wish)).flatten();
+        // GNOME opens the window for us.
+        if gnome.as_ref().is_some_and(|g| g.key.is_some() && g.key == plain(&main)) {
+            trouble = None;
+        }
         for (key, chord, title) in rest {
             let run = key.clone();
             match register(&me, &chord, &key, &title, TYPED.contains(&key.as_str()), move |s, tx| {
@@ -158,8 +176,45 @@ fn hotkeys(s: &State, me: AppHandle<State>) {
                 Err(_) => {}
             }
         }
-        me.update(move |s, _| s.hotkey_trouble = trouble);
+        me.update(move |s, _| (s.hotkey_trouble, s.gnome) = (trouble, gnome));
     });
+}
+
+/// A hotkey as the system part of the program writes it.
+#[cfg(target_os = "linux")]
+fn plain(chord: &str) -> Option<String> {
+    chord.parse::<Shortcut>().ok().map(|s| s.to_string())
+}
+#[cfg(not(target_os = "linux"))]
+fn plain(_: &str) -> Option<String> {
+    None
+}
+
+/// What to do about the entry GNOME has for us: what the user asked for, and once there is one it
+/// follows the hotkey they choose later. Never anything at the start, when nothing is known yet.
+#[cfg(target_os = "linux")]
+fn errand(main: &str, known: Option<&Gnome>, wish: Option<bool>) -> Option<bool> {
+    wish.or_else(|| known?.key.as_ref().is_some_and(|key| Some(key) != plain(main).as_ref()).then_some(true))
+}
+
+#[cfg(target_os = "linux")]
+fn in_gnome(main: &str, known: Option<&Gnome>, wish: Option<bool>) -> Option<Gnome> {
+    use bloodshed_platform::gnome_key as entry;
+    if bloodshed_platform::hears_hotkeys().is_ok() {
+        return None;
+    }
+    // Not GNOME, or no way to ask it.
+    entry::current().ok()?;
+    let done = match errand(main, known, wish) {
+        Some(true) => entry::set(&plain(main)?),
+        Some(false) => entry::unset(),
+        None => Ok(()),
+    };
+    Some(Gnome { key: entry::current().ok()?, refused: done.err().map(|why| why.to_string()) })
+}
+#[cfg(not(target_os = "linux"))]
+fn in_gnome(_: &str, _: Option<&Gnome>, _: Option<bool>) -> Option<Gnome> {
+    None
 }
 
 fn title_of(s: &State, key: &str) -> String {
@@ -206,6 +261,7 @@ fn register(
         E::Conflict => "another app already uses it".into(),
         E::Unsupported => "this desktop does not let apps set global hotkeys".into(),
         E::PermissionDenied => "the desktop did not allow it".into(),
+        E::Backend(why) if why.starts_with("portal") => "the desktop did not take it".into(),
         other => other.to_string(),
     })
 }
@@ -246,6 +302,19 @@ fn login(on: bool, me: AppHandle<State>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn gnome_is_only_written_to_on_the_users_word() {
+        use super::{Gnome, errand};
+        let has = |key: Option<&str>| Gnome { key: key.map(str::to_owned), refused: None };
+        assert_eq!(errand("ctrl+space", None, None), None, "at the start");
+        assert_eq!(errand("ctrl+space", Some(&has(None)), None), None, "never asked for");
+        assert_eq!(errand("ctrl+space", Some(&has(Some("ctrl+space"))), None), None, "there already");
+        assert_eq!(errand("alt+space", Some(&has(Some("ctrl+space"))), None), Some(true), "it follows");
+        assert_eq!(errand("alt+space", Some(&has(None)), Some(true)), Some(true), "the button");
+        assert_eq!(errand("alt+space", Some(&has(Some("ctrl+space"))), Some(false)), Some(false), "taken out");
+    }
+
     #[test]
     fn a_start_at_login_stays_out_of_sight() {
         assert_eq!(crate::cli::read(super::at_login().launch_args()), Ok(crate::cli::Order::Background));

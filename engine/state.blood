@@ -89,6 +89,7 @@ priv fn command_table(zones: Vec<str>) -> bloodshed.table.Table {
 
 /// Everything the calls need, read from `dir`. What is missing or damaged there starts empty.
 pub fn open(dir: str, drill: bool) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let _made = try bloodshed.store.prepare(dir)
     let refused = try std.sys.Fs.make_dir_all(dir)
     let raw: Vec<u8> = std.sys.Fs.read(std.path.join(dir, FILES)) catch { std.sys.IoError { .. } => [] }
     let files = bloodshed.files.restore(raw) ?? bloodshed.files.empty()
@@ -269,7 +270,7 @@ pub fn refresh_files(h: u64, roots: Vec<str>, now_ms: u64) -> Option<Refreshed> 
         std.sync.Shared.release(move files)
         // Not synced, on purpose: after a power cut a torn list fails its check, reads as nothing,
         // and is walked again. Unsaved is the same, slower and no worse, but the shell may say so.
-        fresh.stored = (try std.sys.Fs.write_atomic(std.path.join(dir, FILES), bloodshed.files.save(fresh))) is .Ok(_)
+        fresh.stored = (try bloodshed.store.put(std.path.join(dir, FILES), bloodshed.files.save(fresh), false)) is .Ok(_)
         let done = Refreshed { files: fresh.len(), bytes: fresh.bytes(), saved: fresh.stored }
         if put_files(h, serial, move fresh) { return .Some(done) }
     }

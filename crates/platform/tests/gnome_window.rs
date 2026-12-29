@@ -64,7 +64,7 @@ fn only_our_window_goes_through_x11() {
     };
     assert_eq!(sentence(hears_hotkeys()), "this desktop does not let apps set global hotkeys");
     sentence(hotkey("ctrl+space", || ()).map(drop));
-    let why = sentence(current().paste());
+    let why = sentence(current().paste(0));
     assert!(why.contains("portal"), "{why}");
     let why = sentence(current().windows().map(drop));
     assert!(why.contains("GNOME"), "{why}");

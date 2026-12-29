@@ -54,7 +54,7 @@ pub fn clean(command: &mut std::process::Command) -> &mut std::process::Command 
 /// typed after it waits until our window has the focus, for two seconds at most. `run` is called
 /// on a thread of its own and must return at once. Only X11 has this; elsewhere it is unsupported.
 #[cfg(target_os = "linux")]
-pub use linux::{Hotkey, hotkey};
+pub use linux::{Hotkey, gnome_key, hotkey};
 
 /// Decides how our own window reaches the screen, before anything is there to show it. On GNOME with
 /// Wayland it goes through X11, unless `BLOODSHED_BACKEND` is `wayland`. The session stays what it is
@@ -125,17 +125,12 @@ pub struct Display {
     pub id: String,
     pub frame: Rect,
     pub work_area: Rect,
+    /// Physical pixels to a unit of our own windows.
     pub scale: f64,
+    /// How much of `frame` such a unit covers: `scale` where frames count physical pixels, and 1 where
+    /// the system has divided them by it already.
+    pub unit: f64,
     pub primary: bool,
-}
-
-/// Whether the frames above count physical pixels, as X11 and Windows do. Macs and Wayland desktops
-/// have divided them by the scale already.
-pub fn frames_are_physical() -> bool {
-    #[cfg(target_os = "linux")]
-    return linux::frames_are_physical();
-    #[cfg(not(target_os = "linux"))]
-    cfg!(windows)
 }
 
 /// RGBA8, straight alpha, rows top to bottom.
@@ -210,8 +205,9 @@ pub trait Platform: Send + Sync {
     fn kill(&self, pid: i64, force: bool) -> Result<()>;
     /// Most systems act without a question, so asking before a restart, shutdown or log out is up to the caller.
     fn system(&self, what: System) -> Result<()>;
-    /// Sends the paste shortcut to the app that had focus before Bloodshed opened.
-    fn paste(&self) -> Result<()>;
+    /// Sends the paste shortcut to the app that had focus before Bloodshed opened, then Left `back`
+    /// times, for text that wants the cursor somewhere before its end.
+    fn paste(&self, back: u32) -> Result<()>;
     fn keep_awake(&self, on: bool) -> Result<()>;
     /// `None` captures every display.
     fn capture(&self, area: Option<Rect>) -> Result<Bitmap>;

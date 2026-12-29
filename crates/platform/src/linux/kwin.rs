@@ -146,6 +146,7 @@ pub fn displays(env: &Env) -> Result<Vec<Display>> {
                 frame,
                 work_area: rect(&d["work"]).unwrap_or(frame),
                 scale: d["scale"].as_f64().unwrap_or(1.0),
+                unit: 1.0,
                 primary: i == 0,
             })
         })

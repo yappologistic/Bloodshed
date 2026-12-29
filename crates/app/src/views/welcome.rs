@@ -75,7 +75,9 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // A button with the keyboard's focus presses itself.
         Key::Enter
             if !tx.key_repeat()
-                && !tx.focused().is_some_and(|k| k.contains("welcome-hotkey") || k.contains("copy-command")) =>
+                && !tx.focused().is_some_and(|k| {
+                    ["welcome-hotkey", "copy-command", "gnome-key"].iter().any(|own| k.contains(own))
+                }) =>
         {
             next(s, tx)
         }
@@ -105,7 +107,7 @@ pub fn draw(s: &State, p: &WelcomePage) -> El {
                 .child(super::settings::recorder("welcome-hotkey".into(), "Hotkey", &s.settings.hotkey, p.recording, |s, _| if let Some(p) = page(s) { (p.recording, p.trouble) = (true, None); }))
                 .child(say(if p.recording { "Press the keys you want, all at once." } else { "Click it to choose other keys. You can change it later in Settings." }));
             if let Some(why) = &p.trouble { out = out.child(text(why.clone()).font(look::NOTE).color(ink().ember).role("alert")); }
-            if let Some(why) = &s.hotkey_trouble { out = out.child(el().w(480.0).child(super::settings::by_hand(why))); }
+            if let Some(help) = super::settings::desktop_key(s) { out = out.child(el().w(480.0).child(help)); }
             out
         }
         _ => {

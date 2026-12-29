@@ -48,16 +48,19 @@ pub fn load(dir: str, name: str) -> Loaded needs { std.sys.Fs } {
 }
 
 pub fn save(dir: str, name: str, text: str) needs { std.sys.Fs } fails { Failed } {
-    try {
-        let file = std.sys.AtomicFile.create(std.path.join(dir, name), 0o600)?
-        try { file.write_all(std.bytes.of_str(text))? } catch {
-            std.sys.IoError { kind, path } => {
-                file.abort()
-                fail std.sys.IoError { kind, path }
-            },
-        }
-        file.commit_durable(.Stable)?
-    } catch { std.sys.IoError { kind, .. } => fail Failed { message: "$name could not be saved: ${kind.message()}" } }
+    try { put(std.path.join(dir, name), std.bytes.of_str(text), true)? } catch { std.sys.IoError { kind, .. } => fail Failed { message: "$name could not be saved: ${kind.message()}" } }
+}
+
+/// Writes a whole file for its owner alone. Without `synced` a power cut may leave it torn.
+pub fn put(path: str, bytes: [u8], synced: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    try { file.write_all(bytes)? } catch {
+        std.sys.IoError { kind, path: at } => {
+            file.abort()
+            fail std.sys.IoError { kind, path: at }
+        },
+    }
+    if synced { file.commit_durable(.Stable)? } else { file.commit()? }
 }
 
 /// What a file holds, and what the user should know about it.

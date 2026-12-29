@@ -279,10 +279,17 @@ priv fn exported(s: State) -> Export {
     out
 }
 
+/// What to call an entry that was left out. A note goes by its first line.
+priv fn called(v: std.json.Value) -> str {
+    let name = bloodshed.store.text_or(v, "name", "")
+    if name.is_empty() { name = bloodshed.snippets.first_line(bloodshed.store.text_or(v, "text", ""), 60) }
+    if name.is_empty() { "An entry" } else { name }
+}
+
 priv fn content(i: bloodshed.snippets.Item) -> str { "${i.name}\0${i.keyword}\0${i.body}" }
 
-/// Adds what a file holds to what is here. The same key replaces, the same content is not repeated,
-/// and an entry that is not allowed is skipped and named.
+/// Adds what a file holds to what is here. The same key replaces unless the one here is newer, the
+/// same content is not repeated, and an entry that is left out is named.
 priv fn imported(mut s: State, json: str, now_ms: u64) -> Imported needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
     let doc = asked<Export>(asked<Held>(json)?.json ?? json.clone())?
     if doc.bloodshed is .None { fail invalid("This is not a Bloodshed export") }
@@ -305,9 +312,10 @@ priv fn imported(mut s: State, json: str, now_ms: u64) -> Imported needs { std.s
             try {
                 let e = asked<Entry>(v.encode())?
                 let item = made_item(k, e, if e.stamp == 0 { now_ms } else { e.stamp }, taken)?
-                if !here.insert(content(item)) { continue }
+                if here.contains(content(item)) { continue }
                 let word = std.text.lower(item.keyword)
                 if at.lookup(item.key) is .Some(old) {
+                    if next[old].stamp > item.stamp { fail invalid("The one here is newer") }
                     let _word = taken.remove(std.text.lower(next[old].keyword))
                     let _was = here.remove(content(next[old]))
                     next[old] = item.clone()
@@ -315,9 +323,10 @@ priv fn imported(mut s: State, json: str, now_ms: u64) -> Imported needs { std.s
                     at.insert(item.key.clone(), next.len())
                     next.push(item.clone())
                 }
+                let _new = here.insert(content(item))
                 if !word.is_empty() { taken.insert(word, ("${k.one()} ${item.key}", item.name.clone())) }
                 n += 1
-            } catch { Refusal { message, .. } | bloodshed.settings.Invalid { message } => out.skipped.push("${bloodshed.store.text_or(v, "name", "An entry")}: $message") }
+            } catch { Refusal { message, .. } | bloodshed.settings.Invalid { message } => out.skipped.push("${called(v)}: $message") }
         }
         lists.push(next)
         counts.push(n)

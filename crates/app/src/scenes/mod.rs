@@ -145,6 +145,9 @@ scenes! {
     "settings" => |s, tx| open(s, "settings", tx),
     "settings-recording" => |s, tx| { open(s, "settings", tx); if let Page::Settings(p) = s.page_mut() { p.recording = Some(String::new()); p.trouble = Some("Other apps need that one. Try another.".into()); } },
     "settings-trouble" => |s, tx| { s.hotkey_trouble = Some("This desktop does not let apps set global hotkeys.".into()); open(s, "settings", tx); },
+    "settings-gnome" => |s, tx| { gnome(s, None, None); open(s, "settings", tx); },
+    "settings-gnome-set" => |s, tx| { gnome(s, Some("ctrl+space"), None); open(s, "settings", tx); },
+    "settings-gnome-taken" => |s, tx| { gnome(s, None, Some("GNOME already uses this key for “Switch to next input source”.")); open(s, "settings", tx); },
     "settings-problems" => |s, tx| {
         s.problems = vec!["The picture of a deleted clipping could not be removed: permission denied.".into()];
         open(s, "settings", tx);
@@ -164,6 +167,8 @@ scenes! {
     "welcome" => |s, tx| open(s, "welcome", tx),
     "welcome-hotkey" => |s, tx| welcome(s, 1, tx),
     "welcome-by-hand" => |s, tx| { s.hotkey_trouble = Some("This desktop does not let apps set global hotkeys.".into()); welcome(s, 1, tx); },
+    "welcome-gnome" => |s, tx| { gnome(s, None, None); welcome(s, 1, tx); },
+    "welcome-gnome-set" => |s, tx| { gnome(s, Some("ctrl+space"), None); welcome(s, 1, tx); },
     "welcome-ready" => |s, tx| welcome(s, 2, tx),
     "about" => |s, tx| open(s, "about", tx),
     "stage-loupe" => |s, _| overlay(s, stage::Tool::Loupe),
@@ -171,6 +176,13 @@ scenes! {
     "stage-capture" => |s, _| overlay(s, stage::Tool::Capture),
 }
 
+/// GNOME on Wayland: with our key, without it, or with the reason why it was refused.
+pub fn gnome(s: &mut State, key: Option<&str>, refused: Option<&str>) {
+    if key.is_none() {
+        s.hotkey_trouble = Some("Ctrl + Space: this desktop does not let apps set global hotkeys".into());
+    }
+    s.gnome = Some(crate::state::Gnome { key: key.map(str::to_owned), refused: refused.map(str::to_owned) });
+}
 fn welcome(s: &mut State, step: usize, tx: &mut Tx) {
     open(s, "welcome", tx);
     if let Page::Welcome(p) = s.page_mut() {

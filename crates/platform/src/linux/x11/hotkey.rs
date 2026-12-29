@@ -30,6 +30,11 @@ const NUM_LOCK: u32 = 0xff7f;
 /// stop the mouse and let the keys run.
 const KEYBOARD: u16 = 3;
 
+#[cfg(test)]
+pub fn keys() -> Vec<&'static str> {
+    PLACES.into_iter().flat_map(|(_, row)| row.split(' ')).collect()
+}
+
 /// The modifiers and the key of a chord such as `ctrl+shift+space`, as X counts them.
 fn read(chord: &str) -> Option<(u32, u32)> {
     let mut mods = 0;

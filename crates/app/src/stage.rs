@@ -444,8 +444,8 @@ fn find_pointer(s: &mut State, tx: &mut Tx) {
 /// Rings that close in on the pointer, in a small window nothing can click.
 pub fn rings(s: &mut State, x: i64, y: i64, tx: &mut Tx) {
     let holds = |r: &Rect| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y);
-    let scale = s.displays.iter().find(|d| holds(&d.frame)).map_or(1.0, |d| d.scale);
-    let half = (f64::from(RINGS_SIZE) * scale / 2.0) as i64;
+    let unit = s.displays.iter().find(|d| holds(&d.frame)).map_or(1.0, |d| d.unit);
+    let half = (f64::from(RINGS_SIZE) * unit / 2.0) as i64;
     s.rings_until = Some(tx.clock() + 1.3);
     let options = WindowOptions::default()
         .borderless(true)

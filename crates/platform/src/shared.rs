@@ -10,8 +10,10 @@ pub fn arrange(mut all: Vec<Display>) -> Result<Vec<Display>> {
     all.retain(|d| d.frame.w > 0 && d.frame.h > 0);
     for d in &mut all {
         d.work_area = meet(d.work_area, d.frame).unwrap_or(d.frame);
-        if !(d.scale.is_finite() && d.scale > 0.0) {
-            d.scale = 1.0;
+        for x in [&mut d.scale, &mut d.unit] {
+            if !(x.is_finite() && *x > 0.0) {
+                *x = 1.0;
+            }
         }
     }
     // Where nobody names a primary display, the one at the origin comes closest.
@@ -225,6 +227,7 @@ mod tests {
     fn any_displays_hold_together_whatever_the_system_says() {
         let mut dice = Dice(1);
         for _ in 0..20_000 {
+            const ODD: [f64; 6] = [0.0, -1.0, f64::NAN, f64::INFINITY, 1.0, 1.5];
             let said: Vec<Display> = dice
                 .monitors()
                 .into_iter()
@@ -239,7 +242,8 @@ mod tests {
                         bottom: dice.roll(-50, 3000),
                     }
                     .within(frame),
-                    scale: [0.0, -1.0, f64::NAN, f64::INFINITY, 1.0, 1.5][dice.roll(0, 5) as usize],
+                    scale: ODD[dice.roll(0, 5) as usize],
+                    unit: ODD[dice.roll(0, 5) as usize],
                     primary: dice.roll(0, 2) == 0,
                 })
                 .collect();
@@ -253,7 +257,10 @@ mod tests {
             let before = |d: &Display| *real.iter().find(|r| r.id == d.id).unwrap();
             assert!(before(&all[0]).primary || real.iter().all(|d| !d.primary), "the system's own choice counts");
             for d in &all {
-                assert!(d.scale.is_finite() && d.scale > 0.0 && holds(d.frame, d.work_area), "{d:?}");
+                assert!(
+                    [d.scale, d.unit].iter().all(|x| x.is_finite() && *x > 0.0) && holds(d.frame, d.work_area),
+                    "{d:?}"
+                );
                 let kept = meet(before(d).work_area, d.frame);
                 assert!(kept.is_none_or(|k| k == d.work_area), "{d:?} lost room that was free");
             }

@@ -356,14 +356,14 @@ fn paste_arrives_even_while_the_hotkey_is_held() {
     let os = current();
     let app = App::open("app:Paper");
     os.focus_window(&app.key).unwrap();
-    set_clipboard("caf\u{e9} \u{1fa78}");
-    os.paste().unwrap();
-    until("the first paste", || app.edit_text() == "caf\u{e9} \u{1fa78}");
+    set_clipboard("caf\u{e9} \u{1fa78} end");
+    os.paste(3).unwrap();
+    until("the first paste", || app.edit_text() == "caf\u{e9} \u{1fa78} end");
     set_clipboard("+two");
     press(VK_LSHIFT, false);
     press(VK_LMENU, false);
-    os.paste().unwrap();
-    until("the second paste", || app.edit_text() == "caf\u{e9} \u{1fa78}+two");
+    os.paste(0).unwrap();
+    until("the second paste", || app.edit_text() == "caf\u{e9} \u{1fa78} +twoend");
     let held = [VK_LSHIFT, VK_LMENU, VK_LCONTROL].map(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0);
     assert_eq!(held, [false; 3], "nothing stays pressed");
 }
