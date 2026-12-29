@@ -1,19 +1,22 @@
 /// `bs_call`: everything that is not a keystroke, as JSON both ways.
 namespace bloodshed.calls
 
-priv fn err(code: u64, message: str) -> str {
-    let out = std.bytes.Bytes.new()
-    out.push_str("{\"err\":{\"code\":${code},\"message\":")
-    std.json.push_str(mut out, message)
-    out.push_str("}}")
-    std.text.from_utf8_lossy(out)
-}
+@derive(std.Json)
+priv struct Refusal { code: u64, message: str }
+
+@derive(std.Json)
+priv struct Refused { err: Refusal }
+
+priv fn err(code: u64, message: str) -> str { std.json.encode(Refused { err: Refusal { code, message: message.clone() } }) }
+
+@derive(std.Json)
+priv struct Roots { roots: Vec<str> }
 
 /// `files.refresh {roots:[]}`: look at the disk again. `.None` when there is no engine behind `h`.
 pub fn refresh(h: u64, json: str, now_ms: u64) -> Option<str> needs { std.sys.Fs } {
-    let asked = try roots_of(json)
-    let .Ok(roots) = asked else { return .Some(err(400, "files.refresh wants {\"roots\":[\"/path\"]}.")) }
-    let r = bloodshed.state.refresh_files(h, roots, now_ms)?
+    let asked = try std.json.decode<Roots>(json)
+    let .Ok(a) = asked else { return .Some(err(400, "files.refresh wants {\"roots\":[\"/path\"]}.")) }
+    let r = bloodshed.state.refresh_files(h, a.roots, now_ms)?
     .Some("{\"ok\":{\"files\":${r.files},\"bytes\":${r.bytes},\"saved\":${r.saved}}}")
 }
 
@@ -27,32 +30,17 @@ pub fn call(h: u64, mut held: bloodshed.state.Held, name: str, json: str, now_ms
     reply
 }
 
-priv fn roots_of(json: str) -> Vec<str> fails { std.json.Bad } {
-    let out: Vec<str> = []
-    let list = std.json.Cursor.new(json).field("roots")?
-    while list.next_elem()? is .Some(r) { out.push(r.as_str()?) }
-    out
-}
-
 /// Ids are decimal text: a JSON reader may keep numbers as floats, which cannot hold them.
+@derive(std.Json)
+priv struct Command { key: str, id: str, flags: u32, title: str, subtitle: str, icon: str }
+
+@derive(std.Json)
+priv struct Commands { ok: Vec<Command> }
+
 priv fn command_list(held: bloodshed.state.Held) -> str {
     std.sync.Shared.with(held.lists) { l =>
-        let out = std.bytes.Bytes.new()
-        out.push_str("{\"ok\":[")
-        for i in 0..l.commands.len() {
-            let c = l.commands.items[i]
-            if i > 0 { out.push_str(",") }
-            out.push_str("{\"key\":")
-            std.json.push_str(mut out, c.rec.key)
-            out.push_str(",\"id\":\"${c.id}\",\"flags\":${c.rec.flags},\"title\":")
-            std.json.push_str(mut out, c.rec.title)
-            out.push_str(",\"subtitle\":")
-            std.json.push_str(mut out, c.rec.subtitle)
-            out.push_str(",\"icon\":")
-            std.json.push_str(mut out, c.rec.icon)
-            out.push_str("}")
-        }
-        out.push_str("]}")
-        std.text.from_utf8_lossy(out)
+        let out: Vec<Command> = []
+        for c in l.of[bloodshed.wire.KIND_COMMAND.to_u64()].items { out.push(Command { key: c.rec.key.clone(), id: "${c.id}", flags: c.rec.flags, title: c.rec.title.clone(), subtitle: c.rec.subtitle.clone(), icon: c.rec.icon.clone() }) }
+        std.json.encode(Commands { ok: out })
     }
 }

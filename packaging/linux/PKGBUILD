@@ -12,7 +12,8 @@ license=(GPL-3.0-only)
 depends=('glibc>=2.34' libgcc libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig hicolor-icon-theme)
 optdepends=('vulkan-driver: draw with the graphics card'
             'vulkan-swrast: draw without one'
-            'xdg-desktop-portal: global keys and screen capture on Wayland'
+            'xdg-desktop-portal: windows for choosing files, and on Wayland global keys and screen capture'
+            'xdg-desktop-portal-impl: draws those windows; every large desktop brings its own'
             'noto-fonts-emoji: coloured emoji')
 backup=(etc/xdg/autostart/io.github.yappologistic.Bloodshed.desktop)
 options=(!strip !debug)

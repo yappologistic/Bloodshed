@@ -49,9 +49,12 @@ fn windows_monitors_pixels_and_keys_on_a_real_server() {
         wait("focus", || active().filter(|w| w.key == window.key));
         wait("the front", || (front().key == window.key && front().flags & flag::ACTIVE != 0).then_some(()));
     }
-    // A clock takes no typing, so it only comes forward.
+    // A clock takes no typing, so it only comes forward, to right behind the active window.
     os.focus_window(&clock.key).unwrap();
-    wait("the front", || (front().key == clock.key).then_some(()));
+    wait("the front", || {
+        let all = os.windows().unwrap();
+        (all[0].key == terminal.key && all[1].key == clock.key).then_some(())
+    });
 
     // A move means the visible frame, title bar included, also from a maximised start.
     let to = Rect { x: 100, y: 120, w: 500, h: 400 };
@@ -87,6 +90,7 @@ fn windows_monitors_pixels_and_keys_on_a_real_server() {
     editor(&conn, screen);
     keyboard(&conn, screen);
     undrawn(&conn, screen);
+    hotkeys(&conn, screen);
 
     drop(_clock);
     wait("the clock to close", || find("Clock").is_none().then_some(()));
@@ -226,6 +230,17 @@ fn keyboard(conn: &impl Connection, screen: usize) {
     assert!(took < Duration::from_millis(700), "the keyboard stood still for {took:?}");
     thread.join().unwrap();
 
+    // Open already, it gets the keyboard back where it stands.
+    let ours = open();
+    let name = format!("x11:{ours:x}");
+    current().move_window(&name, Rect { x: 40, y: 60, w: 200, h: 150 }).unwrap();
+    let place = current().window_frame(&name).unwrap();
+    turn();
+    bloodshed_platform::claim_keyboard();
+    assert!(has(ours), "the keyboard comes back");
+    assert_eq!(current().window_frame(&name).unwrap(), place);
+    close(ours);
+
     // It is hidden again at once.
     turn();
     let thread = welcome();
@@ -296,6 +311,161 @@ fn undrawn(conn: &impl Connection, screen: usize) {
         conn.sync().unwrap();
         wait("the old picture", || (seen() == before).then_some(()));
     }
+}
+
+/// A hotkey of ours loses no key pressed after it, however it is pressed, and is really given back.
+fn hotkeys(conn: &impl Connection, screen: usize) {
+    use bloodshed_platform::hotkey;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const CONTROL: u8 = 37;
+    const SPACE: u8 = 65;
+    const NUM_LOCK: u8 = 77;
+    let root = conn.setup().roots[screen].root;
+    let name = |n: &str| conn.intern_atom(false, n.as_bytes()).unwrap().reply().unwrap().atom;
+    let has = |window: Window| conn.get_input_focus().unwrap().reply().unwrap().focus == window;
+    let send = |keys: &[(u8, u8)]| {
+        for (kind, code) in keys {
+            x11rb::protocol::xtest::fake_input(conn, *kind, *code, 0, x11rb::NONE, 0, 0, 0).unwrap();
+        }
+        conn.sync().unwrap();
+    };
+    let (down, up) = (|code| (KEY_PRESS_EVENT, code), |code| (KEY_RELEASE_EVENT, code));
+    let got = || {
+        let mut got = vec![];
+        while let Some(event) = conn.poll_for_event().unwrap() {
+            if let Event::KeyPress(key) = event {
+                got.push((key.event, key.detail));
+            }
+        }
+        got
+    };
+    let free = || {
+        let took = conn.grab_key(false, root, ModMask::CONTROL, SPACE, GrabMode::ASYNC, GrabMode::ASYNC);
+        let free = took.unwrap().check().is_ok();
+        conn.ungrab_key(SPACE, root, ModMask::CONTROL).unwrap().check().unwrap();
+        free
+    };
+    let make = |title: &str, pid: u32| {
+        let window = window(conn, screen, title, (300, 300, 100, 100));
+        conn.change_property32(PropMode::REPLACE, window, name("_NET_WM_PID"), AtomEnum::CARDINAL, &[pid]).unwrap();
+        window
+    };
+    let (other, ours) = (make("Other", 1), make("Ours", std::process::id()));
+    conn.map_window(other).unwrap();
+    conn.sync().unwrap();
+    let record = wait("the other", || current().windows().unwrap().into_iter().find(|w| w.title == "Other"));
+    let turn = || {
+        conn.unmap_window(ours).unwrap();
+        conn.sync().unwrap();
+        _ = current().focus_window(&record.key);
+        wait("the other's turn", || has(other).then_some(()));
+        std::thread::sleep(Duration::from_millis(50));
+        got();
+    };
+
+    assert!(free());
+    let (tell, called) = std::sync::mpsc::channel();
+    let count = std::sync::Arc::new(AtomicU32::new(0));
+    let counted = count.clone();
+    let held = hotkey("ctrl+space", move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        tell.send(()).unwrap();
+    })
+    .unwrap();
+    assert!(!free(), "it is ours");
+    let twice = hotkey("ctrl+space", || ()).err().expect("taken");
+    assert!(twice.to_string().contains("already"), "{twice}");
+    for nonsense in ["ctrl+foo", "hyper+a", ""] {
+        assert!(matches!(hotkey(nonsense, || ()), Err(bloodshed_platform::Failure::Unsupported(_))), "{nonsense}");
+    }
+
+    let chord = [down(CONTROL), down(SPACE), up(SPACE), up(CONTROL)];
+    let letters = [down(24), up(24), down(25), up(25), down(26), up(26)];
+    let rollover =
+        [down(CONTROL), down(SPACE), up(CONTROL), down(24), up(SPACE), up(24), down(25), up(25), down(26), up(26)];
+    let locked = [&[down(NUM_LOCK), up(NUM_LOCK)][..], &chord, &letters].concat();
+    let unlocked = [&[down(NUM_LOCK), up(NUM_LOCK)][..], &chord, &letters].concat();
+    for (what, keys) in [
+        ("typed at once", [&chord[..], &letters].concat()),
+        ("rolled over", rollover.to_vec()),
+        ("with Num Lock", locked),
+        ("without it again", unlocked),
+    ] {
+        // However slow we are to open, up to the limit.
+        for delay in [0, 30, 200, 1200] {
+            turn();
+            let before = count.load(Ordering::Relaxed);
+            send(&keys);
+            called.recv_timeout(Duration::from_secs(5)).expect(what);
+            std::thread::sleep(Duration::from_millis(delay));
+            let welcome = std::thread::spawn(|| bloodshed_platform::welcome(50.0));
+            conn.map_window(ours).unwrap();
+            conn.sync().unwrap();
+            welcome.join().unwrap();
+            let (began, mut all) = (Instant::now(), vec![]);
+            while !all.iter().any(|(_, code)| *code == 26) && began.elapsed() < Duration::from_secs(3) {
+                all.extend(got());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            all.retain(|(_, code)| (24..=26).contains(code));
+            assert_eq!(all, [(ours, 24), (ours, 25), (ours, 26)], "{what}, after {delay} ms");
+            assert_eq!(count.load(Ordering::Relaxed), before + 1, "{what}: once");
+        }
+    }
+
+    // Our window has the focus: the same key closes it, and nothing stands still.
+    let began = Instant::now();
+    send(&chord);
+    called.recv_timeout(Duration::from_secs(5)).unwrap();
+    send(&letters);
+    wait("the letters", || got().contains(&(ours, 26)).then_some(()));
+    assert!(began.elapsed() < Duration::from_millis(300), "{:?}", began.elapsed());
+
+    // Nothing opens: it is all handed to the window that has the focus.
+    turn();
+    let began = Instant::now();
+    send(&[&chord[..], &letters].concat());
+    wait("the letters", || got().contains(&(other, 26)).then_some(()));
+    assert!(began.elapsed() < Duration::from_millis(2400), "{:?}", began.elapsed());
+    called.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // It is there without the focus, and the key hides it: nobody waits for it to come.
+    conn.map_window(ours).unwrap();
+    conn.sync().unwrap();
+    let seen = || conn.get_window_attributes(ours).unwrap().reply().unwrap().map_state == MapState::VIEWABLE;
+    wait("ours", || seen().then_some(()));
+    _ = current().focus_window(&record.key);
+    wait("the other", || has(other).then_some(()));
+    got();
+    let began = Instant::now();
+    send(&[&chord[..], &letters].concat());
+    called.recv_timeout(Duration::from_secs(5)).unwrap();
+    conn.unmap_window(ours).unwrap();
+    conn.sync().unwrap();
+    wait("the letters", || got().contains(&(other, 26)).then_some(()));
+    assert!(began.elapsed() < Duration::from_millis(700), "{:?}", began.elapsed());
+
+    // Held down it is still one press, though the server repeats it.
+    turn();
+    let before = count.load(Ordering::Relaxed);
+    send(&[down(CONTROL), down(SPACE)]);
+    std::thread::sleep(Duration::from_millis(1500));
+    send(&[up(SPACE), up(CONTROL)]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(count.load(Ordering::Relaxed), before + 1, "held down");
+    assert!(got().iter().all(|(_, code)| *code != SPACE), "no spaces are typed");
+    called.recv_timeout(Duration::from_secs(5)).unwrap();
+    // And the next one counts again.
+    send(&chord);
+    called.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    drop(held);
+    assert!(free(), "given back at once");
+    assert_eq!(conn.query_keymap().unwrap().reply().unwrap().keys, [0; 32], "no key is stuck");
+    for window in [ours, other] {
+        conn.destroy_window(window).unwrap();
+    }
+    conn.sync().unwrap();
 }
 
 fn window(conn: &impl Connection, screen: usize, title: &str, (x, y, w, h): (i16, i16, u16, u16)) -> Window {

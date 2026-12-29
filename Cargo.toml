@@ -9,7 +9,8 @@ license = "GPL-3.0-only"
 repository = "https://github.com/yappologistic/Bloodshed"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91" }
+# Without `native-file-dialog` no file window of the system opens. tests/switches.rs keeps it here.
+rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", features = ["native-file-dialog"] }
 bloodshed-engine = { path = "crates/engine" }
 bloodshed-platform = { path = "crates/platform" }
 bloodshed-forge = { path = "crates/forge" }

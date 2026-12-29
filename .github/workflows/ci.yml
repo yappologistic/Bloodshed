@@ -81,6 +81,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: bash packaging/test.sh
+      - name: Test on Wayland
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p bloodshed --test wayland --locked -- --nocapture 2>&1 | tee wayland.log
+          ! grep SKIPPED wayland.log
 
   build:
     name: Release build, ${{ matrix.name }}

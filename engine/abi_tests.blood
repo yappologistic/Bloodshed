@@ -30,7 +30,7 @@ priv fn rows_of(bytes: [u8]) -> Vec<Row> fails { std.NotFound } {
 }
 
 /// Through the export, with a buffer that starts too small.
-priv fn ask(h: u64, scope: u32, q: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.NotFound } {
+priv fn ask(h: u64, scope: u32, q: str) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } fails { std.NotFound } {
     let small: Vec<u8> = [0, 0, 0]
     let need = answer(h, scope, NOW, 30, std.bytes.of_str(q), mut small)
     assert need > 3 && small == [0, 0, 0]
@@ -63,7 +63,7 @@ priv fn rec(key: str, title: str, keywords: str, flags: u32) -> bloodshed.wire.R
     bloodshed.wire.Record { key: key.clone(), title: title.clone(), keywords: keywords.clone(), flags }
 }
 
-priv fn give_records(h: u64, kind: u32, records: Vec<bloodshed.wire.Record>) needs { std.sys.Fs, std.sys.Random } {
+priv fn give_records(h: u64, kind: u32, records: Vec<bloodshed.wire.Record>) needs { std.sys.Fs } {
     assert learn(h, kind, 0, bloodshed.wire.encode_records(records)) == records.len().to_i64()
 }
 
@@ -73,7 +73,7 @@ priv fn scratch(what: str) -> str needs { std.sys.Fs, std.sys.Env } {
     dir
 }
 
-priv fn furnished(dir: str) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Env } {
+priv fn furnished(dir: str) -> u64 needs { std.sys.Fs, std.sys.Env } {
     let h = start(std.bytes.of_str(dir), 1)
     assert h != 0
     give_records(h, 1, [rec("firefox.desktop", "Firefox", "web browser", 0), rec("files.desktop", "Files", "file manager", 0),
@@ -85,11 +85,17 @@ priv fn furnished(dir: str) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.E
     h
 }
 
+/// An engine that knows a few things, in a folder that goes away again.
+priv fn with_engine(what: str, body: |u64, str| -> () fails E) needs { std.sys.Fs, std.sys.Env } fails E {
+    let dir = scratch(what)
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let h = furnished(dir)
+    body(h, dir)?
+    bloodshed.state.close(h)
+}
+
 test "one search finds apps, windows, files and commands, in sections" {
-    provide { std.sys.Host } {
-        let dir = scratch("root")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("root") { h, _dir =>
         let rows = ask(h, 0, "fire")?
         assert rows[0].title == "Firefox" && rows[0].section == 1 && rows[0].kind == 1 && rows[0].marks == 1
         let kinds: Vec<u8> = []
@@ -118,28 +124,20 @@ test "one search finds apps, windows, files and commands, in sections" {
         let remark = ask(h, 0, "1/0")?
         assert remark[0].kind == 4 && remark[0].actions.is_empty()
         assert run(h, remark[0].id, 1, "")?.is_empty()
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "nothing found offers the web" {
-    provide { std.sys.Host } {
-        let dir = scratch("none")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("none") { h, _dir =>
         let rows = ask(h, 0, "zqxj wvk&")?
         assert rows.len() == 2 && rows[0].section == 14 && rows[0].kind == 12
         assert run(h, rows[0].id, 1, "")? == [(2u16, "https://duckduckgo.com/?q=zqxj%20wvk%26", "")]
         assert run(h, rows[1].id, 1, "")? == [(12u16, "qr", "zqxj wvk&")]
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "what is picked for a letter comes first for it, also after a restart" {
-    provide { std.sys.Host } {
-        let dir = scratch("learn")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("learn") { h, dir =>
         let before = ask(h, 0, "f")?
         let other: u64 = 0
         for r in before { if r.kind == 6 || r.title == "Fix the printer" { other = r.id } }
@@ -157,14 +155,11 @@ test "what is picked for a letter comes first for it, also after a restart" {
         let third = furnished(dir)
         assert ask(third, 0, "f")?[0].id != other
         bloodshed.state.close(third)
-    }
+    }? }
 }
 
 test "files keep what was picked, and are found by any of their words" {
-    provide { std.sys.Host } {
-        let dir = scratch("filepick")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("filepick") { h, _dir =>
         let taxes = ask(h, 1, "tax")?[0]
         assert taxes.title == "taxes.ods" && taxes.kind == 2
         assert run(h, taxes.id, 1, "")? == [(1u16, "/home/me/taxes.ods", "")]
@@ -173,15 +168,11 @@ test "files keep what was picked, and are found by any of their words" {
         assert run(h, taxes.id, 2, "")? == [(14u16, "/home/me/taxes.ods", "")]
         assert run(h, taxes.id, 3, "")? == [(4u16, "/home/me/taxes.ods", "")]
         assert run(h, taxes.id, 4, "")? == [(4u16, "taxes.ods", "")]
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "what cannot be undone asks first" {
-    provide { std.sys.Host } {
-        let dir = scratch("ask")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("ask") { h, _dir =>
         let p = ask(h, 7, "firefox")?[0]
         assert p.title == "firefox-bin"
         for (id, action) in [(p.id, 1u32), (p.id, 5), (bloodshed.wire.row_id(3, "shutdown"), 1), (bloodshed.wire.row_id(3, "restart"), 1),
@@ -193,35 +184,32 @@ test "what cannot be undone asks first" {
         }
         // The one that is not ours to stop has no such button.
         for r in ask(h, 7, "")? { if r.title == "init" { assert r.actions == [4u16] } }
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "commands run by id without a search, and snapping needs a screen" {
-    provide { std.sys.Host } {
-        let dir = scratch("cmd")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("cmd") { h, _dir =>
         let list = say(h, "command.list", "{}")
         let clip = bloodshed.wire.row_id(3, "clipboard")
         assert std.bytes.find(list, 0, list.len(), std.bytes.of_str("{\"key\":\"clipboard\",\"id\":\"${clip}\",\"flags\":0,")) < list.len()
         assert run(h, clip, 1, "")? == [(12u16, "clipboard", "")]
         assert run(h, bloodshed.wire.row_id(3, "lock"), 1, "")? == [(10u16, "lock", "")]
         let left = bloodshed.wire.row_id(3, "snap-left-half")
-        assert run(h, left, 1, "{\"x\":0,\"y\":10,\"w\":1000,\"h\":990}")?[0].0 == 8
+        let screen = "{\"x\":0,\"y\":10,\"w\":1000,\"h\":990}"
+        assert run(h, left, 1, screen)?[0].0 == 8
+        let out: Vec<u8> = std.Vec.filled(200, 0)
+        let n = perform(h, left, 1, NOW, std.bytes.of_str(screen), mut out).to_u64()
+        let r = std.bytes.Reader.new(out.view_of()[n - 32..n])
+        for edge in [0u64, 10, 500, 990] { assert r.u64_le() == .Some(edge) }
         assert run(h, left, 1, "")?[0].0 == 13
         assert run(h, left, 1, "[1,2")?[0].0 == 13
         assert run(h, 12345, 1, "")?[0].0 == 13
         for r in ask(h, 8, "snap window left")? { if r.id == left { assert r.flags == 1 } }
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "an alias finds its command at once and shows on the row" {
-    provide { std.sys.Host } {
-        let dir = scratch("alias")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("alias") { h, _dir =>
         assert say(h, "settings.set", "{\"aliases\":{\"ruler\":\"fi\"},\"hotkeys\":{\"ruler\":\"alt+r\"},\"zones\":[{\"name\":\"Editor\",\"x\":0,\"y\":0,\"w\":500,\"h\":1000}]}").starts_with("{\"ok\"")
         let row = ask(h, 0, "fi")?
         let at: u64 = 0
@@ -229,16 +217,15 @@ test "an alias finds its command at once and shows on the row" {
         assert row[at].accessory == "fi · alt+r"
         assert at == 0 || row[at].section == row[1].section
         assert ask(h, 8, "editor")?[0].title == "Snap window to Editor"
-        bloodshed.state.close(h)
-    }
+        // With nothing typed the page has every command, and each of them once.
+        let ids: std.Set<u64> = Set.new()
+        for r in ask(h, 8, "")? { assert ids.insert(r.id) }
+    }? }
 }
 
 test "hostile input is refused with a code and harms nothing" (seed: u64, mut t: std.Tape) {
     let _ = seed
-    provide { std.sys.Host } {
-        let dir = scratch("hostile")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("hostile") { h, _dir =>
         let out: Vec<u8> = std.Vec.filled(200_000, 0)
         let bad: Vec<u8> = []
         for _i in 0..t.pick(200) { bad.push(t.pick(256).to_u8()) }
@@ -261,14 +248,11 @@ test "hostile input is refused with a code and harms nothing" (seed: u64, mut t:
         bloodshed.state.close(h)
         bloodshed.state.close(h)
         assert answer(h, 0, NOW, 20, "f", mut out) == NO_ENGINE
-    }
+    }? }
 }
 
 test "a call that never gives back its things costs nothing that matters" {
-    provide { std.sys.Host } {
-        let dir = scratch("lost")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("lost") { h, _dir =>
         let fix = bloodshed.wire.row_id(11, "/s/print.sh")
         let _ = ask(h, 0, "f")?
         let _ = run(h, fix, 1, "")?
@@ -278,8 +262,7 @@ test "a call that never gives back its things costs nothing that matters" {
         bloodshed.state.lose(move held)
         assert ask(h, 0, "f")?[0].id == fix
         assert ask(h, 0, "tax")?[0].title == "taxes.ods"
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "the walked files are there at once the next time" {
@@ -313,10 +296,7 @@ test "the walked files are there at once the next time" {
 }
 
 test "a reply that did not fit is fetched, not worked for again" {
-    provide { std.sys.Host } {
-        let dir = scratch("owed")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("owed") { h, dir =>
         let id = bloodshed.wire.row_id(11, "/s/print.sh")
         let small: Vec<u8> = [0]
         assert perform(h, id, 1, NOW, "", mut small) > 4
@@ -325,8 +305,7 @@ test "a reply that did not fit is fetched, not worked for again" {
         // Fetched once, it is work again.
         let _ = run(h, id, 1, "")?
         assert bloodshed.usage.load("${dir}/picks.log").written == 2
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "a disk that refuses is reported once, and everything still works" {
@@ -349,10 +328,7 @@ test "a disk that refuses is reported once, and everything still works" {
 }
 
 test "every clip can be copied, pictures too, and edit opens the form" {
-    provide { std.sys.Host } {
-        let dir = scratch("clips")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("clips") { h, dir =>
         std.sys.Fs.make_dir_all("${dir}/clips")?
         std.sys.Fs.write_atomic("${dir}/clips/p.png", b"x")?
         let picture = bloodshed.wire.Record { key: "p", title: "Picture", keywords: "image", icon: "${dir}/clips/p.png", stamp: NOW, flags: 64 << 16 | 48 }
@@ -369,8 +345,7 @@ test "every clip can be copied, pictures too, and edit opens the form" {
         let snippet = ask(h, 4, "greet")?[0]
         let edit = run(h, snippet.id, 3, "")?
         assert edit.len() == 1 && edit[0].0 == 12 && edit[0].1 == "snippet" && !edit[0].2.is_empty()
-        bloodshed.state.close(h)
-    }
+    }? }
 }
 
 test "trouble with the disk is told once, by whichever way comes first" {
@@ -394,10 +369,7 @@ test "trouble with the disk is told once, by whichever way comes first" {
 }
 
 test "the skin tone and the renaming steps work from outside" {
-    provide { std.sys.Host } {
-        let dir = scratch("tone")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("tone") { h, dir =>
         let plain = ask(h, 3, "waving hand")?[0]
         let before = run(h, plain.id, 2, "")?[0].1.clone()
         assert say(h, "settings.set", "{\"skin_tone\":3}").contains("\"skin_tone\":3")
@@ -412,14 +384,11 @@ test "the skin tone and the renaming steps work from outside" {
         let steps = say(again, "rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}")
         assert steps.starts_with("{\"ok\":") && steps.contains("\"to\":\"b.txt\"")
         bloodshed.state.close(again)
-    }
+    }? }
 }
 
 test "a skin command changes the skin, tells the app, and lasts" {
-    provide { std.sys.Host } {
-        let dir = scratch("skin")
-        defer { let _ = try std.sys.Fs.remove_tree(dir) }
-        let h = furnished(dir)
+    provide { std.sys.Host } { with_engine("skin") { h, dir =>
         assert say(h, "settings.get", "{}").contains("\"skin\":\"garnet\"")
         for name in bloodshed.settings.SKINS {
             let done = run(h, bloodshed.wire.row_id(3, "skin-${name}"), 1, "")?
@@ -440,5 +409,5 @@ test "a skin command changes the skin, tells the app, and lasts" {
         assert run(again, bloodshed.wire.row_id(3, "skin-plague"), 1, "")?[0].0 == 13
         assert say(again, "settings.get", "{}").contains("\"skin\":\"garnet\"")
         bloodshed.state.close(again)
-    }
+    }? }
 }

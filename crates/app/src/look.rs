@@ -20,7 +20,7 @@ pub const BODY: TextStyle = script::BODY;
 pub const NOTE: TextStyle = script::NOTE;
 pub const MONO: TextStyle = script::MONO;
 pub const ANSWER: TextStyle = script::ANSWER;
-pub const HEAD: TextStyle = script::HEAD;
+const HEAD: TextStyle = script::HEAD;
 pub const PAGE: TextStyle = script::TITLE;
 pub const WORDMARK: TextStyle = script::WORDMARK;
 pub const EMOJI: TextStyle = TextStyle { size: 30.0, line_height: 38.0, ..script::ROW };
@@ -43,6 +43,18 @@ pub fn now() -> Look {
 /// Lets go of what only a visible window needs.
 pub fn rest() {
     SWITCHES.with_borrow_mut(HashMap::clear);
+}
+
+/// A small heading, in the plain capitals of the face: its round A is read as an R at this size.
+pub fn head(words: impl Into<String>) -> El {
+    text(words.into()).font(HEAD).font_features([(*b"ss01", 1)])
+}
+
+/// How wide a list fades at an edge with more behind it. The fade comes and goes with the length of
+/// the list, and each time the whole window is painted again: too dear for a letter typed without a
+/// card.
+pub fn fade(width: f32) -> f32 {
+    if now().quality == bloodshed_forge::Quality::Full { width } else { 0.0 }
 }
 
 /// The quieter text on a row.

@@ -20,6 +20,8 @@ use ::windows::Win32::UI::Shell::{
 };
 use util::folder;
 
+pub use window::welcome;
+
 pub fn platform() -> Box<dyn Platform> {
     Box::new(Windows::default())
 }

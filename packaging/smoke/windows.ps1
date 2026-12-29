@@ -64,6 +64,23 @@ function Again([string]$Name) {
   $null = Ctl 'ctl', 'quit'
   if (-not $script:process.WaitForExit(5000)) { throw 'the app did not quit' }
 }
+function Press([string]$Keys) { (New-Object -ComObject WScript.Shell).SendKeys($Keys) }
+# Presses one of the two buttons on the page for exports, and answers the system's file window with a file.
+function Choose([int]$Button, [string]$File, [string]$Picture) {
+  $page = Ctl 'ctl', 'run', 'export-settings'
+  if ($page.Code -ne 0) { throw "ctl run export-settings failed. $($page.Problem)" }
+  Start-Sleep 1
+  Press ('{TAB}' * $Button)
+  Start-Sleep -Milliseconds 300
+  Press '{ENTER}'
+  WaitFor -Seconds 15 -What 'the file window opens' -Done { [Desk]::Asking($process.Id) }
+  Start-Sleep 1
+  Press ('^a' + ($File -replace '[+^%~(){}\[\]]', '{$0}'))
+  Start-Sleep -Milliseconds 500
+  [Desk]::Shot("$Out\$Picture.png")
+  Press '{ENTER}'
+  WaitFor -Seconds 15 -What 'the file window closes' -Done { -not [Desk]::Asking($process.Id) }
+}
 function Window { [Desk]::Window($script:process.Id) }
 
 $process = $null; $video = $null
@@ -120,6 +137,12 @@ try {
   $process.Refresh(); $used = [math]::Round(($process.TotalProcessorTime - $before).TotalMilliseconds)
   Write-Host "hidden: $memory MB in memory, $([math]::Round($process.PrivateMemorySize64 / 1MB)) MB of its own, $used ms of CPU in 4 s"
   Steps "$Out\app.log"
+  # What the app does first must not wait for anything once the window is made.
+  $made, $begun = 'window.created', 'our.ready' | ForEach-Object { if ((Get-Content "$Out\app.log" -Raw) -match "trace +(\d+) ms +\+\d+ $_\r?\n") { [int]$Matches[1] } else { throw "the trace has no $_" } }
+  Write-Host "its first work began $($begun - $made) ms after the window was made"
+  if ($begun - $made -gt 200) { throw "the first work began $($begun - $made) ms after the window was made; 200 is the most" }
+  # This machine has no card, and Windows' stand-in for one takes ten times as long as we do.
+  if (Select-String -Path "$Out\app.log" -Pattern 'Microsoft Basic Render Driver' -Quiet) { throw 'the window is drawn by the stand-in for a card' }
   Back
   Start-Sleep 1
   [Desk]::Shot("$Out\again.png")
@@ -133,6 +156,21 @@ try {
   Back
   Start-Sleep 1
   if ((Window).IsEmpty) { throw 'show was asked last, and the window is gone' }
+
+  Say 'export and import'
+  $file = "$Out\exported.json"
+  Remove-Item $file -ErrorAction SilentlyContinue
+  Choose -Button 1 -File $file -Picture 'export'
+  WaitFor -Seconds 10 -What 'the exported file' -Done { (Test-Path $file) -and (Get-Item $file).Length -gt 0 }
+  Write-Host "exported $((Get-Item $file).Length) bytes"
+  # What comes back has to be what the file says, so it gets something the app does not have yet.
+  $held = Get-Content $file -Raw | ConvertFrom-Json -AsHashtable
+  if ($held.bloodshed -ne 1) { throw 'the exported file is not an export' }
+  $held.snippets = @(@{ name = 'Brought back'; keyword = 'back'; text = 'From the file' })
+  $held | ConvertTo-Json -Depth 20 | Set-Content $file
+  Choose -Button 2 -File $file -Picture 'import'
+  WaitFor -Seconds 10 -What 'the imported snippet' -Done { (Ctl 'ctl', 'query', 'Brought back').Text -match 'Brought back' }
+  [Desk]::Shot("$Out\imported.png")
 
   Say 'quit'
   $clock.Restart()

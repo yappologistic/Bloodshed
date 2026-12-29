@@ -31,6 +31,8 @@ priv struct Folder {
     from: u32
     to: u32
     depth: u8
+    /// Added to the score of a file in it.
+    bias: u8
 }
 
 pub struct Files {
@@ -41,6 +43,8 @@ pub struct Files {
     priv owner: Vec<u32> = []
     priv flags: Vec<u8> = []
     priv ix: bloodshed.index.Index
+    /// The data folder holds this very list.
+    pub stored: bool = false
 }
 
 pub fn empty() -> Files {
@@ -167,11 +171,10 @@ priv fn is_bundle(name: str) -> bool {
 
 const FAVOURED: [str; 7] = ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "Movies"]
 
-/// Near the top counts for more than buried; a folder for a little more than a file.
-priv fn bias_of(folder: Folder, flag: u8) -> u8 {
-    let n: u8 = if folder.depth < 7 { 28 - folder.depth * 4 } else { 0 }
-    if flag & IS_DIR != 0 { n += 4 }
-    let (_, name) = split(folder.path)
+/// Near the top counts for more than buried.
+priv fn bias_in(path: str, depth: u8) -> u8 {
+    let n: u8 = if depth < 7 { 28 - depth * 4 } else { 0 }
+    let (_, name) = split(path)
     for g in FAVOURED { if name == g { return n + 8 } }
     n
 }
@@ -180,7 +183,7 @@ priv fn bias_of(folder: Folder, flag: u8) -> u8 {
 
 priv fn begin(mut f: Files, path: str, parent: u32, spot: u32, changed: i64, depth: u8) -> u64 {
     let here = f.owner.len().to_u32()
-    f.folders.push(Folder { path: path.clone(), parent, spot, changed, from: here, to: here, depth })
+    f.folders.push(Folder { path: path.clone(), parent, spot, changed, from: here, to: here, depth, bias: bias_in(path, depth) })
     f.folders.len() - 1
 }
 
@@ -191,9 +194,61 @@ priv fn add(mut f: Files, name: str, flag: u8) {
     f.at.push(f.names.len().to_u32())
     f.owner.push(d.to_u32())
     f.flags.push(flag)
-    let bias = bias_of(f.folders[d], flag)
-    f.ix.push(name, bias)
+    // A folder counts for a little more than a file.
+    f.ix.push(name, f.folders[d].bias + if flag & IS_DIR != 0 { 4 } else { 0 })
     f.folders[d].to = f.owner.len().to_u32()
+}
+
+/// The roots to walk, each once, and where each really is, for telling whether a link leads out of
+/// all of them.
+priv fn starts_of(roots: Vec<str>, windows: bool, mut seen: std.Set<str>) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let starts: Vec<str> = []
+    let real: Vec<str> = []
+    for given in roots {
+        if given.is_empty() { continue }
+        let r = tidy(given, windows)
+        if !seen.insert(sameness(r, windows)) { continue }
+        real.push(sameness(std.sys.Fs.resolve(r) catch { std.sys.IoError { .. } => r.clone() }, windows))
+        starts.push(r)
+    }
+    (starts, real)
+}
+
+/// When a folder last changed, or 0 if that cannot be relied on. `.None` when there is no folder;
+/// a link counts as one only where it `may_lead`.
+priv fn look(path: str, may_lead: bool, windows: bool, now_ms: u64) -> Option<i64> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if stat.kind != .Dir { return if stat.kind == .Symlink && may_lead { .Some(0) } else { .None } }
+    let stamp = stat.modified.ns
+    // A folder touched within the last seconds may change again without its clock moving.
+    .Some(if keeps_time(stamp, windows) && stamp / 1_000_000 + 3_000 < now_ms.to_i64() { stamp } else { 0 })
+}
+
+/// Whether [[refresh]] would surely give `f` again. It asks when each folder changed and does no
+/// more, so most refreshes end here. False may also mean that it is not worth finding out.
+pub fn still(f: Files, roots: Vec<str>, now_ms: u64) -> bool needs { std.sys.Fs } {
+    let windows = std.os.windows()
+    let (starts, real) = starts_of(roots, windows, mut Set.new())
+    let n: u64 = 0
+    for r in starts {
+        // A root that is not there has no folder in the list either.
+        if look(r, true, windows, now_ms) is .None { continue }
+        if n >= f.folders.len() || f.folders[n].parent != NONE || f.folders[n].path != r { return false }
+        n += 1
+    }
+    // Every folder that is to be walked into was. Not so when two spell the same, or at the limits.
+    let inside: u64 = 0
+    for i in 0..f.len() { if f.flags[i] & OPEN != 0 && f.folders[f.owner[i].to_u64()].depth < MAX_DEPTH { inside += 1 } }
+    if n + inside != f.folders.len() { return false }
+    for d in 0..f.folders.len() {
+        let folder = f.folders[d]
+        if d >= n && folder.parent == NONE || folder.changed == 0 || look(folder.path, false, windows, now_ms) != .Some(folder.changed) { return false }
+        if d >= n { continue }
+        for i in folder.from.to_u64()..folder.to.to_u64() {
+            if f.flags[i] & LINK != 0 && leads_out(f.path(i), windows, mut real) { return false }
+        }
+    }
+    true
 }
 
 /// Walk `roots`, taking unchanged folders from `old`. Folders that cannot be read are left out.
@@ -205,15 +260,8 @@ pub fn refresh(old: Files, roots: Vec<str>, now_ms: u64) -> Files needs { std.sy
     // Breadth first, so that a cap cuts the deepest and least likely.
     let queue: Vec<(str, u32, u32, u8)> = []
     let windows = std.os.windows()
-    // Where each root really is, for telling whether a link leads out of all of them.
-    let real: Vec<str> = []
-    for given in roots {
-        if given.is_empty() { continue }
-        let r = tidy(given, windows)
-        if !seen.insert(sameness(r, windows)) { continue }
-        real.push(sameness(std.sys.Fs.resolve(r) catch { std.sys.IoError { .. } => r.clone() }, windows))
-        queue.push((r, NONE, NONE, 0))
-    }
+    let (starts, real) = starts_of(roots, windows, mut seen)
+    for r in starts { queue.push((r.clone(), NONE, NONE, 0)) }
     let next: u64 = 0
     while next < queue.len() && f.len() < MAX_ITEMS {
         let path = queue[next].0.clone()
@@ -221,22 +269,16 @@ pub fn refresh(old: Files, roots: Vec<str>, now_ms: u64) -> Files needs { std.sy
         let spot = queue[next].2
         let depth = queue[next].3
         next += 1
-        let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
-        let linked = stat.kind == .Symlink && (parent == NONE || f.flags[spot.to_u64()] & LINK != 0)
-        if stat.kind != .Dir && !linked { continue }
-        let stamp = stat.modified.ns
-        // A folder touched within the last seconds may change again without its clock moving.
-        let settled = stat.kind == .Dir && keeps_time(stamp, windows) && stamp / 1_000_000 + 3_000 < now_ms.to_i64()
-        let d = if known.get_cloned(path) is .Some(was) {
-            let o = was.to_u64()
-            if settled && old.folders[o].changed == stamp {
-                let d = begin(mut f, path, parent, spot, stamp, depth)
-                for i in old.folders[o].from.to_u64()..old.folders[o].to.to_u64() { add(mut f, old.name(i), old.flags[i]) }
-                d
-            } else { read_folder(mut f, path, parent, spot, if settled { stamp } else { 0 }, depth) }
-        } else { read_folder(mut f, path, parent, spot, if settled { stamp } else { 0 }, depth) }
+        let .Some(changed) = look(path, parent == NONE || f.flags[spot.to_u64()] & LINK != 0, windows, now_ms) else { continue }
+        let was = known.get_cloned(path).map({ move i => i.to_u64() })
+        let d = if was is .Some(o) && changed != 0 && old.folders[o].changed == changed {
+            let d = begin(mut f, path, parent, spot, changed, depth)
+            for i in old.folders[o].from.to_u64()..old.folders[o].to.to_u64() { add(mut f, old.name(i), old.flags[i]) }
+            d
+        } else { read_folder(mut f, path, parent, spot, changed, depth) }
         if depth >= MAX_DEPTH { continue }
         for i in f.folders[d].from.to_u64()..f.folders[d].to.to_u64() {
+            if f.flags[i] & (LINK | OPEN) == 0 { continue }
             let child = join(path, f.name(i))
             if f.flags[i] & LINK != 0 {
                 f.flags[i] = LINK
@@ -375,6 +417,7 @@ pub fn restore(bytes: [u8]) -> Option<Files> {
     }
     if r.remaining() != 0 || f.len() != total.to_u64() { return .None }
     f.ix.seal()
+    f.stored = true
     .Some(f)
 }
 
@@ -391,20 +434,20 @@ pub fn ask(q: str) -> bloodshed.rank.Query {
 }
 
 /// The best files for `q`.
-pub fn search(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut sheet: bloodshed.index.Sheet) {
-    bloodshed.index.search(f.ix, q, boosts, mut top, mut sheet)
-    if q.terms.len() > 1 { by_place(f, q, boosts, mut top, mut sheet) }
+pub fn search(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
+    bloodshed.index.search(f.ix, q, boosts, mut top)
+    if q.terms.len() > 1 { by_place(f, q, boosts, mut top) }
 }
 
 /// Nothing contained it, so try what was meant.
-pub fn search_typo(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut sheet: bloodshed.index.Sheet) {
-    bloodshed.index.search_typo(f.ix, q, boosts, mut top, mut sheet, 40_000)
+pub fn search_typo(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
+    bloodshed.index.search_typo(f.ix, q, boosts, mut top, 40_000)
 }
 
 /// "invoices 2024": some of the words name the folder, the rest the file.
-priv fn by_place(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut sheet: bloodshed.index.Sheet) {
+priv fn by_place(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top) {
     let have: Vec<u64> = Vec.with_capacity(f.folders.len())
-    let traces = bloodshed.index.traces(f.ix, q, mut sheet)
+    let traces = bloodshed.index.traces(f.ix, q)
     for d in f.folders {
         let mine: u64 = if d.parent == NONE { 0 } else { have[d.parent.to_u64()] }
         if d.spot != NONE { mine |= bloodshed.index.answered(f.ix, q, traces, d.spot.to_u64()) }

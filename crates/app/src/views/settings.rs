@@ -48,7 +48,17 @@ pub struct SettingsPage {
 pub fn open(s: &mut State, arg: &str) -> Page {
     let tab = TABS.iter().find(|t| t.1 == arg).map_or(Tab::General, |t| t.0);
     s.call(Slot::Commands, api::name::COMMAND_LIST, json!({}));
-    Page::Settings(Box::new(SettingsPage { tab, ..SettingsPage::default() }))
+    let mut page = SettingsPage::default();
+    turn(&mut page, tab, &s.frame);
+    Page::Settings(Box::new(page))
+}
+
+fn turn(p: &mut SettingsPage, tab: Tab, frame: &bloodshed_forge::Frame) {
+    (p.tab, p.trouble, p.recording, p.alias) = (tab, None, None, None);
+    if tab == Tab::Appearance {
+        // Somebody is about to try the other skins.
+        frame.browse();
+    }
 }
 
 fn page(s: &mut State) -> Option<&mut SettingsPage> {
@@ -81,8 +91,8 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
                 file_name: Some("bloodshed-settings.json".into()),
                 ..Default::default()
             };
-            tx.save_file(options, move |s: &mut State, picked, _| {
-                if let Ok(Some(path)) = picked {
+            tx.save_file(options, move |s: &mut State, picked, tx| {
+                if let Some(path) = s.picked(picked, tx) {
                     s.desk.deed(move |_| {
                         Some(match std::fs::write(&path, text) {
                             Ok(()) => News::Told { title: "Exported".into(), body: path.display().to_string() },
@@ -232,9 +242,9 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus(format!("skin-{}", next.key()), true);
         }
         Key::PageDown | Key::PageUp if ev.mods.cmd => {
-            let Some(p) = page(s) else { return false };
+            let Some(Page::Settings(p)) = s.stack.last_mut() else { return false };
             let (at, n) = (TABS.iter().position(|t| t.0 == p.tab).unwrap_or(0), TABS.len());
-            p.tab = TABS[(at + if ev.key == Key::PageDown { 1 } else { n - 1 }) % n].0;
+            turn(p, TABS[(at + if ev.key == Key::PageDown { 1 } else { n - 1 }) % n].0, &s.frame);
         }
         _ => return false,
     }
@@ -340,8 +350,8 @@ pub fn draw(s: &State, p: &SettingsPage) -> El {
             .label(name)
             .focusable(true)
             .on_press(move |s: &mut State, _: &mut Tx| {
-                if let Some(p) = page(s) {
-                    (p.tab, p.trouble, p.recording, p.alias) = (tab, None, None, None);
+                if let Some(Page::Settings(p)) = s.stack.last_mut() {
+                    turn(p, tab, &s.frame);
                 }
             }),
         );
@@ -791,7 +801,7 @@ fn folders(s: &State) -> El {
                 tx.open_folder(
                     FileDialogOptions { title: "Choose a folder".into(), ..Default::default() },
                     |s: &mut State, picked, tx| {
-                        if let Ok(Some(path)) = picked {
+                        if let Some(path) = s.picked(picked, tx) {
                             let path = path.display().to_string();
                             s.change(tx, |set| {
                                 if !set.file_roots.contains(&path) {
@@ -843,8 +853,8 @@ fn backup() -> El {
                     filters: vec![("Settings".into(), vec!["json".into()])],
                     ..Default::default()
                 };
-                tx.open_file(options, |s: &mut State, picked, _| {
-                    if let Ok(Some(path)) = picked {
+                tx.open_file(options, |s: &mut State, picked, tx| {
+                    if let Some(path) = s.picked(picked, tx) {
                         s.desk.deed(move |_| {
                             Some(match std::fs::read_to_string(&path) {
                                 Ok(text) => News::Import(text),

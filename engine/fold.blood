@@ -68,14 +68,19 @@ priv fn ascii_into(raw: [u8], mut out: Vec<u8>, mut starts: u64) {
     let n = raw.len()
     let base = out.len()
     let v = std.simd.u8x64.load_tail(raw, 0, 0)
-    let up = in_range(v, 'A', 'Z')
+    let capital = (v - std.simd.u8x64.splat('A')) <= std.simd.u8x64.splat('Z' - 'A')
+    let up = capital.bitmask()
     let lo = in_range(v, 'a', 'z')
     let dg = in_range(v, '0', '9')
     // The last byte described has a neighbour outside the vector.
     let beyond: u64 = if n > 64 && raw[64] >= 'a' && raw[64] <= 'z' { 1 } else { 0 }
     starts = begins(up, lo, dg, lo >> 1 | beyond << 63)
-    out.push_bytes(raw)
-    let i: u64 = 0
+    // Capitals become small letters by one bit.
+    let low = (v | capital.select_u8(32, 0)).to_array()
+    out.push_bytes(low[0..std.num.min(n, 64)])
+    if n <= 64 { return }
+    out.push_bytes(raw[64..])
+    let i: u64 = 64
     while i < n {
         let c = out[base + i]
         if c - 65 < 26 { out[base + i] = c | 32 }
@@ -188,13 +193,6 @@ priv fn push_tail(t: u32, mut out: Vec<u8>) {
 
 priv fn base_of(c: u32) -> u32 {
     if c > 0xFFFF { return c }
-    let lo: u64 = 0
-    let hi: u64 = BASES.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        let e = BASES[mid]
-        if e >> 16 == c { return e & 0xFFFF }
-        if e >> 16 < c { lo = mid + 1 } else { hi = mid }
-    }
-    c
+    let at = try BASES.binary_search_by({ e => (e >> 16).cmp(c) })
+    if at is .Ok(i) { BASES[i] & 0xFFFF } else { c }
 }

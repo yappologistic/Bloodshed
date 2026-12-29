@@ -1,7 +1,6 @@
 //! The keyboard, end to end: real key events into the real window, drawn headlessly over a
 //! made-up machine whose diary says what it was asked to do.
 
-use crate::desk::EngineJob;
 use crate::host::Ask;
 use crate::scenes::{
     self,
@@ -10,6 +9,8 @@ use crate::scenes::{
 use crate::state::{HOLD_SECONDS, Page, State};
 use bloodshed_engine::{Effect, Scope};
 use rune::{App, Env, Ime, Key, KeyEvent, Mods, Runtime};
+
+mod late;
 
 /// The skin worn is one for the whole program: tests that change it take turns.
 fn dressing_room() -> std::sync::MutexGuard<'static, ()> {
@@ -27,7 +28,7 @@ impl Play {
         let diary = Diary::default();
         let desk = with(diary.clone());
         let app = crate::window(App::new(crate::spec()).init(move || scenes::over(desk)));
-        let mut play = Self { rt: app.headless_runtime(crate::ui::window(1.0), Env::new(true, 1.0)), diary };
+        let mut play = Self { rt: app.headless_runtime(crate::ui::Fit::WHOLE.window(), Env::new(true, 1.0)), diary };
         play.run(0.1);
         play.diary.take();
         play
@@ -100,13 +101,10 @@ fn enter_pressed_before_the_answer_waits_for_the_right_row() {
     let mut p = Play::new();
     p.rt.update(|s, tx| {
         // The question is out, the answer is not back.
-        let l = s.list_mut().unwrap();
-        l.asked += 1;
-        let seq = l.asked;
-        s.seq = s.seq.max(seq);
+        s.list_mut().unwrap().query = crate::state::field("clip");
+        s.requery();
         crate::views::list::run(s, 0, tx);
-        assert_eq!(s.list().unwrap().eager, Some(0));
-        s.desk.ask(EngineJob::Query { seq, scope: Scope::Root, text: "clip".into(), limit: 10 });
+        assert!(s.list().unwrap().eager.is_some());
     });
     p.run(0.1);
     assert_eq!(p.scope(), Some(Scope::Clipboard), "the row that came, not the one that was there");
@@ -382,6 +380,34 @@ fn a_destructive_action_needs_the_key_held() {
     assert_eq!(p.said(), ["act 1 2 sure", "kill 42 true"]);
 }
 
+#[test]
+fn blood_rises_while_the_key_is_held_and_falls_when_it_is_let_go() {
+    use crate::api::QualityChoice::{Full, Low};
+    let _turn = dressing_room();
+    for quality in [Low, Full] {
+        let mut p = Play::new();
+        p.rt.update(move |s, _| s.settings.quality = quality);
+        p.open("processes").press("ctrl+shift+f").run(0.5);
+        let row = p.see(|s| crate::views::list::row_key(s.list().unwrap().row().unwrap()));
+        // How much of the row is redder than it is anything else.
+        let red = |p: &mut Play| {
+            let drawn = p.rt.capture_subtree_pixels(&row).unwrap();
+            let dots = drawn.rgba();
+            dots.as_chunks::<4>().0.iter().map(|c| u64::from(c[0].saturating_sub(c[1].max(c[2])))).sum::<u64>()
+        };
+        let asked = red(&mut p);
+        p.rt.key(event("enter"));
+        p.run(HOLD_SECONDS * 0.25);
+        let early = red(&mut p);
+        p.run(HOLD_SECONDS * 0.5);
+        let late = red(&mut p);
+        p.rt.key_up(event("enter"));
+        p.run(1.5);
+        let gone = red(&mut p);
+        assert!(asked < early && early < late && gone < early, "{quality:?}: {asked} {early} {late} {gone}");
+    }
+}
+
 /// Runs a command by its key while the window is hidden, as its hotkey does.
 fn by_hotkey(key: &'static str) -> Play {
     let mut p = Play::new();
@@ -460,6 +486,47 @@ fn a_failure_is_said_and_escape_puts_it_away() {
     p.press("down").press("down").press("enter");
     let toast = p.see(|s| s.toast.clone()).unwrap();
     assert!(toast.bad && toast.title.contains("start that app") && toast.body.contains("not found"));
+}
+
+#[test]
+fn a_failure_nobody_saw_is_still_there_when_the_window_is() {
+    let mut p = Play::new();
+    p.press("down").press("down").press("enter");
+    assert!(!p.see(|s| s.visible));
+    p.run(20.0);
+    p.rt.update(|s, tx| s.show(None, tx));
+    p.run(0.1);
+    assert!(p.see(|s| s.toast.as_ref().is_some_and(|t| t.bad)), "it waited to be read");
+    p.run(10.0);
+    assert!(p.see(|s| s.toast.is_none()), "and goes away once it had its time");
+}
+
+#[test]
+fn a_file_window_that_does_not_open_says_so() {
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        s.host.log.clear();
+        assert_eq!(s.picked(Ok(Some(1)), tx), Some(1));
+        assert_eq!(s.picked::<u8>(Ok(None), tx), None);
+        assert_eq!(s.host.log, [Ask::Focus, Ask::Focus], "its keyboard comes back, chosen or not");
+        assert!(s.toast.is_none(), "closing it is not a failure");
+        assert_eq!(s.picked::<u8>(Err(rune::FileDialogError("no desktop portal".into())), tx), None);
+        assert!(s.toast.as_ref().is_some_and(|t| t.bad && t.body == "no desktop portal"));
+    });
+}
+
+#[test]
+fn files_that_come_in_can_be_worked_on_at_once() {
+    let mut p = Play::new();
+    p.open("rename").rt.update(|s, tx| crate::views::rename::add(s, &scenes::machine::photos(), tx));
+    p.run(0.1);
+    p.type_in("IMG");
+    assert!(matches!(p.rt.state.page(), Page::Rename(r) if r.find.text == "IMG"));
+    let mut p = Play::new();
+    p.open("resize").rt.update(|s, tx| crate::views::resize::images(s, scenes::machine::pictures(), 0, tx));
+    p.run(0.1);
+    p.type_in("800");
+    assert!(matches!(p.rt.state.page(), Page::Resize(r) if r.width.text == "800"));
 }
 
 #[test]
@@ -642,7 +709,10 @@ fn a_long_text_scrolls_in_its_field_and_stays_off_the_footer() {
         p.run(1.0);
         let room = p.rt.find(&format!("{field}-room")).unwrap();
         let text = p.rt.find(field).unwrap();
-        assert!(room.1 < crate::ui::window(1.0).1 * 0.7, "{view}: the field ends inside the page, not at {room:?}");
+        assert!(
+            room.1 < crate::ui::Fit::WHOLE.window().1 * 0.7,
+            "{view}: the field ends inside the page, not at {room:?}"
+        );
         assert!(text.1 < room.1 - 100.0, "{view}: the line being typed is in sight: {text:?} in {room:?}");
     }
 }
@@ -651,7 +721,7 @@ fn a_long_text_scrolls_in_its_field_and_stays_off_the_footer() {
 fn every_scene_draws_with_names_for_a_screen_reader() {
     let _turn = dressing_room();
     // One window for all of them: the frame is forged once, not once for every scene.
-    let mut rt = App::new(scenes::spec()).headless_runtime(crate::ui::window(1.0), Env::new(true, 1.0));
+    let mut rt = App::new(scenes::spec()).headless_runtime(crate::ui::Fit::WHOLE.window(), Env::new(true, 1.0));
     for &(name, play) in scenes::SCENES {
         rt.update(move |s, _| {
             bloodshed_forge::wear(bloodshed_forge::Skin::Garnet);
@@ -699,4 +769,86 @@ fn the_first_show_waits_for_its_looks_but_not_for_long() {
     assert_eq!(again(true, true), (true, true));
     assert_eq!(again(false, true), (false, true), "the settings say which skin");
     assert_eq!(again(true, false), (false, true), "the screen says how sharp");
+}
+
+#[test]
+fn the_first_picture_has_its_frame() {
+    let _turn = dressing_room();
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        // A window that never opened, about to, with the last thing it waited for just in.
+        s.unstage(true, true);
+        (s.visible, s.card, s.frame) = (false, false, bloodshed_forge::Frame::new());
+        bloodshed_forge::picture::rest();
+        s.show(None, tx);
+        s.forge_ahead();
+    });
+    let s = &p.rt.state;
+    let scale = s.displays[0].scale as f32;
+    let bare = s.frame.wrap(crate::look::of(s), crate::ui::PANEL, scale, &s.heart, rune::el());
+    let drawn = p.rt.capture_el_pixels(bare, crate::ui::Fit::WHOLE.window(), 1.0).unwrap();
+    // Above the panel there is nothing but metal.
+    let (wide, dots) = (drawn.size().0 as usize, drawn.rgba());
+    let above = dots.as_chunks::<4>().0.iter().take(wide * 40);
+    assert!(above.filter(|p| p[3] > 0).count() > 1000, "a panel without its frame");
+}
+
+#[test]
+fn the_window_fits_every_screen_at_every_text_size() {
+    use bloodshed_engine::Rect;
+    use bloodshed_platform::Display;
+    let mut s = scenes::state();
+    for (w, h) in [(800, 480), (1024, 600), (1280, 720), (1366, 768), (1440, 900), (1920, 1080), (3840, 2160)] {
+        // On a Mac or a Wayland desktop the scale is in the numbers already.
+        for (scale, physical) in [(1.0, true), (1.25, true), (1.5, true), (2.0, true), (2.0, false)] {
+            s.physical = physical;
+            let area = |x| Rect { x, y: 30, w, h: h - 70 };
+            let one = |id: &str, x, scale| Display {
+                id: id.into(),
+                frame: area(x),
+                work_area: area(x),
+                scale,
+                primary: x == 0,
+            };
+            // A second, larger screen changes nothing for the small one.
+            s.displays = vec![one("a", 0, scale), one("b", w, 1.0)];
+            for text in [0.8, 1.0, 1.15, 1.3, 1.6] {
+                s.settings.text_scale = text;
+                let fit = crate::ui::fit(&s);
+                let (wide, high) = fit.window();
+                let scale = if physical { scale } else { 1.0 };
+                let (room, tall) = (w as f32 / scale as f32, (h - 70) as f32 / scale as f32);
+                let what = format!("{w}x{h} at {scale}, text {text}: {fit:?}");
+                assert!(fit.scale <= text, "{what}");
+                if room >= 440.0 && tall >= 270.0 {
+                    assert!(wide <= room + 1.0 && high + fit.top <= tall + 1.0, "{what}");
+                }
+                let whole = crate::ui::Fit { scale: text, ..crate::ui::Fit::WHOLE };
+                if room >= whole.window().0 && tall >= whole.window().1 + whole.top {
+                    assert_eq!((fit.scale, fit.panel), (whole.scale, whole.panel), "nothing gives way: {what}");
+                }
+                // The list gives way first, the text only when the list cannot any more.
+                assert!(fit.scale == text || fit.panel.1 < 345.0 || wide >= room - 2.0, "{what}");
+            }
+        }
+    }
+    s.displays.clear();
+    s.settings.text_scale = 1.0;
+    assert_eq!(crate::ui::fit(&s), crate::ui::Fit::WHOLE, "nothing known about the screen: as designed");
+}
+
+#[test]
+fn the_keyboard_waits_only_for_a_window_to_type_into() {
+    for key in crate::host::TYPED {
+        let mut p = Play::new();
+        p.rt.update(|s, tx| {
+            s.hide();
+            s.open_view(key, "", tx);
+            s.show(None, tx);
+        });
+        p.run(0.2);
+        assert!(p.see(|s| s.visible && s.stack.len() == 2), "{key} opens a page");
+        let typed = p.type_in("ab").rt.accessibility_json().to_string();
+        assert!(typed.contains("ab"), "{key}: what is typed arrives in a field");
+    }
 }

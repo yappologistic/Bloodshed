@@ -35,6 +35,14 @@ Bloodshed, a launcher and desktop toolkit.
   bloodshed ctl quit           Quit
 ";
 const REPLY: &str = "--reply=";
+/// Rune sets this for what a copy that quits starts in its place.
+const HANDED: &str = "RUNE_INSTANCE_HANDED";
+
+/// A copy that quits hands on the orders it got in its last seconds, in case nobody carried them
+/// out. For a `ctl` that is wrong: a second `ctl quit` would end the next copy.
+pub fn handed_on() -> bool {
+    std::env::var_os(HANDED).is_some()
+}
 
 /// What the arguments after the program's name ask for. `Err` is the text to print and the exit code.
 pub fn read(args: &[String]) -> Result<Order, (String, i32)> {
@@ -49,6 +57,8 @@ pub fn read(args: &[String]) -> Result<Order, (String, i32)> {
         ["ctl", "hide"] => Order::Hide,
         ["ctl", "toggle"] => Order::Toggle,
         ["ctl", "quit"] => Order::Quit,
+        // How `ctl quit` asks whether anyone is still there.
+        ["ctl", "wait"] => Order::Background,
         ["ctl", "query", rest @ ..] => Order::Query(rest.join(" ")),
         ["ctl", "run", name] => Order::Run((*name).to_owned()),
         ["ctl", "run"] => return wrong("`ctl run` needs the name of a command."),
@@ -85,12 +95,52 @@ fn post(path: &Path, answer: &str) {
         .ok();
 }
 
+/// Whoever holds this is the only one finding out which copy is running. To find out, a `ctl` has
+/// to be that copy for a moment, and a start that met it then would leave its order with it. So a
+/// `ctl` holds this until it ends; the system lets go of it then, however it ends. Where nothing
+/// can be locked, or somebody holds it for long, starting matters more.
+pub fn turn(cache: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(cache).ok()?;
+    let turn = std::fs::File::create(cache.join("start.lock")).ok()?;
+    let until = Instant::now() + Duration::from_secs(1);
+    while let Err(std::fs::TryLockError::WouldBlock) = turn.try_lock() {
+        if Instant::now() > until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Some(turn)
+}
+
+/// Once this process has claimed the socket where all copies meet, it is there. If it is not, none
+/// can be had here, and this says why. Windows meets elsewhere.
+pub fn unreachable(id: &str) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let (temp, most) = if cfg!(target_os = "macos") { ("/tmp".into(), 103) } else { (std::env::temp_dir(), 107) };
+        let own = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir());
+        // SAFETY: it only gives a number.
+        let folder = own.unwrap_or_else(|| temp.join(format!("rune-{}", unsafe { libc::getuid() })));
+        let socket = folder.join(format!("rune-instance-{id}.sock"));
+        (!socket.exists()).then(|| {
+            let socket = socket.display();
+            format!("there is no socket at {socket}. The folder has to be yours alone, and the path at most {most} bytes long.")
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        _ = id;
+        None
+    }
+}
+
 /// The `ctl` side: hands the arguments to the running copy, prints its answer, gives the exit code.
 pub fn control(args: &[String], cache: &Path) -> i32 {
     let token = format!("{:x}{:x}", std::process::id(), crate::clock::unix_ms());
     let path = mailbox(cache, &token);
-    let sent = std::env::current_exe()
-        .and_then(|me| std::process::Command::new(me).args(args).arg(format!("{REPLY}{token}")).status());
+    let sent = std::env::current_exe().and_then(|me| {
+        std::process::Command::new(me).args(args).arg(format!("{REPLY}{token}")).env_remove(HANDED).status()
+    });
     match sent {
         Ok(done) if done.success() => {}
         Ok(done) => return done.code().unwrap_or(1),
@@ -99,7 +149,8 @@ pub fn control(args: &[String], cache: &Path) -> i32 {
             return 1;
         }
     }
-    let until = Instant::now() + Duration::from_secs(4);
+    // The first picture may take a computer without a graphics card seconds.
+    let until = Instant::now() + Duration::from_secs(10);
     while Instant::now() < until {
         if let Ok(answer) = std::fs::read_to_string(&path) {
             std::fs::remove_file(&path).ok();
@@ -119,7 +170,7 @@ pub fn control(args: &[String], cache: &Path) -> i32 {
         }
         std::thread::sleep(Duration::from_millis(4));
     }
-    eprintln!("bloodshed: the running copy did not answer.");
+    eprintln!("bloodshed: the running copy did not answer within ten seconds.");
     1
 }
 
@@ -128,9 +179,10 @@ fn gone(until: Instant) -> i32 {
     let asks_in_vain = || {
         let me = std::env::current_exe()?;
         let quiet = std::process::Stdio::null;
-        // With a token, so this only asks whether anyone is there.
+        // Nothing but a question: by now it may reach the next copy.
         std::process::Command::new(me)
-            .args(["ctl", "quit", &format!("{REPLY}waiting0")])
+            .args(["ctl", "wait", &format!("{REPLY}waiting0")])
+            .env_remove(HANDED)
             .stdout(quiet())
             .stderr(quiet())
             .status()
@@ -147,6 +199,7 @@ fn gone(until: Instant) -> i32 {
 
 pub fn obey(s: &mut State, order: Order, activation: Option<String>, token: Option<String>, tx: &mut Tx) {
     let mut answer = (0, String::new());
+    let showing = matches!(order, Order::Show | Order::Toggle);
     match order {
         Order::Background => {}
         Order::Show => s.show(activation, tx),
@@ -178,6 +231,12 @@ pub fn obey(s: &mut State, order: Order, activation: Option<String>, token: Opti
         if s.host.quitting() {
             // Quitting does not wait for the other threads, so its answer is written right here.
             post(&mailbox(&s.cache, &token), "0\n");
+        } else if showing && s.visible {
+            // Answered when it is on the screen.
+            tx.after_presented(move |s: &mut State, there, _| {
+                let (code, words) = if there.is_presented() { (0, "") } else { (1, "The window did not come up.") };
+                reply(s, token, code, words.into());
+            });
         } else {
             reply(s, token, answer.0, answer.1);
         }

@@ -30,28 +30,11 @@ pub struct Opened {
 
 /// Reads one of the item files. `what` names it to the person, as in "Your snippets".
 pub fn open(dir: str, name: str, what: str) -> Opened needs { std.sys.Fs } {
-    let out = Opened { items: [], problems: [], writable: true }
-    let text = match bloodshed.store.load(dir, name) {
-        .Missing => return out,
-        .Blocked { why } => {
-            out.problems.push("$why, so new $what will not be kept until that is put right")
-            out.writable = false
-            return out
-        },
-        .Text { text } => text,
-    }
-    if (try std.json.decode<File>(text)) is .Ok(file) {
-        let seen: Set<str> = Set.new()
-        // Hand editing can repeat a key; the later one would otherwise be unreachable.
-        for item in file.items { if !item.key.is_empty() && seen.insert(item.key.clone()) { out.items.push(item.clone()) } }
-        return out
-    }
-    if bloodshed.store.set_aside(dir, name) is .Some(aside) {
-        out.problems.push("Your $what could not be read. The old file is kept as $aside")
-    } else {
-        out.problems.push("Your $what could not be read or moved aside, so new ones will not be kept")
-        out.writable = false
-    }
+    let file = bloodshed.store.open<File>(dir, name, what)
+    let out = Opened { items: [], problems: file.problems.clone(), writable: file.writable }
+    let seen: Set<str> = Set.new()
+    // Hand editing can repeat a key; the later one would otherwise be unreachable.
+    if file.found is .Some(f) { for item in f.items { if !item.key.is_empty() && seen.insert(item.key.clone()) { out.items.push(item.clone()) } } }
     out
 }
 

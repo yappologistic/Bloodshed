@@ -4,8 +4,7 @@ Release: 1
 Summary: A launcher and desktop toolkit
 License: GPL-3.0-only
 URL: %{homepage}
-# Opened at run time, so rpm cannot find them in the binary. These sonames are the same on Fedora
-# and openSUSE, where the package names differ.
+# Opened at run time, so rpm cannot find them in the binary.
 Requires: libxcb.so.1()(64bit)
 Requires: libxkbcommon.so.0()(64bit)
 Requires: libxkbcommon-x11.so.0()(64bit)
@@ -15,6 +14,8 @@ Requires: libfontconfig.so.1()(64bit)
 Requires: hicolor-icon-theme
 Recommends: mesa-vulkan-drivers
 Recommends: xdg-desktop-portal
+# The file windows. The portal does not bring one itself.
+Recommends: (xdg-desktop-portal-gtk or xdg-desktop-portal-gnome or xdg-desktop-portal-kde)
 
 %description
 Press a key and type. Bloodshed finds apps, files, commands and open windows, and answers sums,

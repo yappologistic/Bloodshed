@@ -29,5 +29,5 @@ Check 'start at login is on when asked' ((Login).Value -eq "`"$folder\bloodshed.
 # The uninstaller copies itself elsewhere and returns at once, unless told where it lives.
 Check 'uninstall finishes' ((Run "$folder\Uninstall.exe" "/S /PURGE _?=$folder") -eq 0)
 Remove-Item "$folder\Uninstall.exe", $folder -ErrorAction SilentlyContinue
-foreach ($path in $folder, $menu, $entry, "$env:LOCALAPPDATA\Bloodshed", "$env:APPDATA\Bloodshed") { Check "$path is gone" (-not (Test-Path $path)) }
+foreach ($path in $folder, $menu, $entry, "HKCU:\Software\Classes\AppUserModelId\$id", "$env:LOCALAPPDATA\Bloodshed", "$env:APPDATA\Bloodshed") { Check "$path is gone" (-not (Test-Path $path)) }
 Check 'start at login is gone' ($null -eq (Login))

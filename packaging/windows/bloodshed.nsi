@@ -152,6 +152,8 @@ Section "un.Bloodshed" UnMain
   DeleteRegValue HKCU "${RUN_KEY}" "${APP_ID}"
   DeleteRegValue HKCU "${APPROVED_KEY}" "${APP_ID}"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ; The name its notifications go by, which the app registers itself.
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\${APP_ID}"
 SectionEnd
 
 Section /o "un.Settings, clipboard history and notes" UnData

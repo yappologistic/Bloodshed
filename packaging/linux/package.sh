@@ -45,7 +45,7 @@ Section: utils
 Priority: optional
 Homepage: $HOMEPAGE
 Depends: libc6 (>= 2.34), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1
-Recommends: mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, fonts-noto-core | fonts-dejavu-core
+Recommends: mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-backend, fonts-noto-core | fonts-dejavu-core
 Suggests: fonts-noto-color-emoji, fonts-noto-cjk
 Description: launcher and desktop toolkit
  Press a key and type. Bloodshed finds apps, files, commands and open windows,

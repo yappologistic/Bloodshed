@@ -159,11 +159,7 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
 fn ring(s: &mut State, t: &Timer, tx: &mut Tx) {
     let title = if t.label.is_empty() { "Time is up".to_owned() } else { format!("Time is up: {}", t.label) };
     let body = format!("{} have passed.", clock::span(t.total, false));
-    #[cfg(not(test))]
-    {
-        let n = rune_notify::Notification::new("bloodshed.timer", title.clone()).body(body.clone()).sound(true);
-        std::thread::spawn(move || rune_notify::post(&n));
-    }
+    crate::host::notify("bloodshed.timer", &title, &body, true);
     s.tell(title, body, tx);
 }
 
@@ -259,7 +255,7 @@ pub fn draw(s: &State, q: &TextEdit) -> El {
         .padding(20.0)
         .gap(10.0)
         .items_center()
-        .child(text("Stopwatch").font(look::HEAD).color(ink().ash))
+        .child(look::head("Stopwatch").color(ink().ash))
         .child(text(span(ms, true)).font(look::ANSWER).color(ink().bone).role("timer").label("Stopwatch"));
     if !t.laps.is_empty() {
         let mut laps = col().key("laps").w_full().grow(1.0).min_h(0.0).gap(6.0).pt(8.0).scroll(ScrollSpec::default());

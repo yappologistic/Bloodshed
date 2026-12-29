@@ -9,6 +9,10 @@ pub fn down(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.door.listens() {
         return true;
     }
+    // A second Enter right after the one that closed the window is meant for nothing here.
+    if !s.visible {
+        return true;
+    }
     s.touch(tx);
     let taken = route(s, ev, tx);
     crate::host::settle(s);
@@ -105,10 +109,11 @@ fn escape(s: &mut State, tx: &mut Tx) {
 }
 
 pub fn open_actions(s: &mut State, tx: &mut Tx) {
-    if s.list().and_then(|l| l.row()).is_none_or(|r| r.actions.is_empty()) {
+    if list::later(s, list::Eager::Panel) {
         return;
     }
-    s.actions = Some(Actions::default());
+    let Some(row) = s.list().and_then(|l| l.row()).filter(|r| !r.actions.is_empty()).map(|r| r.id) else { return };
+    s.actions = Some(Actions { row, ..Actions::default() });
     tx.focus_when_shown("actions-query", false);
 }
 

@@ -65,21 +65,16 @@ priv fn resolve(held: bloodshed.state.Held, id: u64) -> Option<Target> {
     }
     // A hotkey runs a command nobody searched for.
     std.sync.Shared.with(held.lists) { l =>
-        if in_table(l.commands, id) is .Some(t) { .Some(t) }
-        else if in_table(l.apps, id) is .Some(t) { .Some(t) }
-        else if in_table(l.windows, id) is .Some(t) { .Some(t) }
-        else if in_table(l.processes, id) is .Some(t) { .Some(t) }
-        else { in_table(l.scripts, id) }
+        for t in l.of { if t.find(id) is .Some(i) { return .Some(Target { kind: t.kind, key: t.items[i].rec.key.clone() }) } }
+        .None
     }
 }
 
-priv fn in_table(t: bloodshed.table.Table, id: u64) -> Option<Target> {
-    let i = t.find(id)?
-    .Some(Target { kind: t.kind, key: t.items[i].rec.key.clone() })
-}
-
 priv fn title_of(held: bloodshed.state.Held, id: u64) -> str {
-    std.sync.Shared.with(held.lists) { l => if l.processes.find(id) is .Some(i) { l.processes.items[i].rec.title.clone() } else { "it" } }
+    std.sync.Shared.with(held.lists) { l =>
+        let t = l.of[bloodshed.wire.KIND_PROCESS.to_u64()]
+        if t.find(id) is .Some(i) { t.items[i].rec.title.clone() } else { "it" }
+    }
 }
 
 priv fn plain(held: bloodshed.state.Held, id: u64, kind: u8, key: str, action: u16, arg: str) -> Vec<bloodshed.wire.Effect> {
@@ -111,31 +106,17 @@ priv fn plain(held: bloodshed.state.Held, id: u64, kind: u8, key: str, action: u
 /// The rows shown when nothing matched. Their key is `what:text`.
 priv fn elsewhere(key: str) -> Vec<bloodshed.wire.Effect> {
     if key.starts_with("url:") { return [bloodshed.wire.Effect.open_url(stem_after(key))] }
-    if key.starts_with("web:") { return [bloodshed.wire.Effect.open_url("https://duckduckgo.com/?q=${escaped(stem_after(key))}")] }
+    if key.starts_with("web:") {
+        let url = "https://duckduckgo.com/?q="
+        std.enc.push_percent(mut url, stem_after(key), .Component)
+        return [bloodshed.wire.Effect.open_url(url)]
+    }
     [bloodshed.wire.Effect.push_view("qr", stem_after(key))]
 }
 
 priv fn stem_after(key: str) -> str {
     for i in 0..key.len() { if key.byte(i) == ':' { return key[i + 1..].clone() } }
     key.clone()
-}
-
-/// Percent-encoding for a query string: letters and digits stay, everything else is spelt out.
-pub fn escaped(s: str) -> str {
-    let hex = "0123456789ABCDEF"
-    let out = ""
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' { out.push(std.text.from_utf8_lossy([b])) }
-        else {
-            let hi = (b >> 4).to_u64()
-            let lo = (b & 15).to_u64()
-            out.push("%")
-            out.push(hex[hi..hi + 1])
-            out.push(hex[lo..lo + 1])
-        }
-    }
-    out
 }
 
 priv fn command(mut held: bloodshed.state.Held, key: str, arg: str, now_ms: u64) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs, std.sys.Random } {
@@ -146,7 +127,7 @@ priv fn command(mut held: bloodshed.state.Held, key: str, arg: str, now_ms: u64)
             .System => [bloodshed.wire.Effect.system(c.what)],
             .Ask => if arg == YES { [bloodshed.wire.Effect.system(c.what)] } else { [bloodshed.wire.Effect.confirm(bloodshed.commands.question(key), YES)] },
             .Skin => wear(mut held, c.what),
-            .Snap => snap(mut held, c.what, arg, now_ms),
+            .Snap => [snap(held, c.what, arg)],
             .ClearClips => if arg != YES { [bloodshed.wire.Effect.confirm(bloodshed.commands.question(key), YES)] } else {
                 let reply = bloodshed.tools.call(mut held.desk.tools, "clip.clear", "{}", now_ms) ?? ""
                 if reply.starts_with("{\"ok\"") { [bloodshed.wire.Effect.toast("Clipboard history cleared", "")] }
@@ -164,25 +145,12 @@ priv fn wear(mut held: bloodshed.state.Held, skin: str) -> Vec<bloodshed.wire.Ef
     [bloodshed.wire.Effect.settings_changed()]
 }
 
-@derive(Copy)
-priv struct Area { x: i64, y: i64, w: i64, h: i64 }
-
-priv fn area(c: std.json.Cursor) -> Area fails { std.json.Bad } {
-    Area { x: c.field("x")?.as_i64()?, y: c.field("y")?.as_i64()?, w: c.field("w")?.as_i64()?, h: c.field("h")?.as_i64()? }
-}
-
 /// `arg` is the work area of the active window's screen.
-priv fn snap(mut held: bloodshed.state.Held, place: str, arg: str, now_ms: u64) -> Vec<bloodshed.wire.Effect> needs { std.sys.Fs, std.sys.Random } {
-    let work = try area(std.json.Cursor.new(arg))
-    let .Ok(a) = work else { return [bloodshed.wire.Effect.toast("No window to move", "Focus a window first, then run this again.")] }
-    let ask: std.bytes.Bytes = std.bytes.Bytes.new()
-    ask.push_str("{\"name\":")
-    std.json.push_str(mut ask, place)
-    ask.push_str(",\"work\":{\"x\":${a.x},\"y\":${a.y},\"w\":${a.w},\"h\":${a.h}}}")
-    let reply = bloodshed.tools.call(mut held.desk.tools, "layout.rect", std.text.from_utf8_lossy(ask), now_ms) ?? ""
-    let to = try { area(std.json.Cursor.new(reply).field("ok")?)? }
-    match to {
-        .Ok(r) => [bloodshed.wire.Effect.move_window("", r.x, r.y, r.w, r.h)],
-        .Err(_) => [bloodshed.wire.Effect.toast("That place for windows does not exist", "")],
+priv fn snap(held: bloodshed.state.Held, place: str, arg: str) -> bloodshed.wire.Effect {
+    let work = try std.json.decode<bloodshed.layout.Rect>(arg)
+    let .Ok(area) = work else { return bloodshed.wire.Effect.toast("No window to move", "Focus a window first, then run this again.") }
+    let .Some(r) = bloodshed.layout.rect(place, area, 0, .None, held.desk.tools.settings.zones) else {
+        return bloodshed.wire.Effect.toast("That place for windows does not exist", "")
     }
+    bloodshed.wire.Effect.move_window("", r.x, r.y, r.w, r.h)
 }

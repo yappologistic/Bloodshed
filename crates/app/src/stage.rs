@@ -244,7 +244,7 @@ fn save(s: &mut State, tx: &mut Tx) {
         ..Default::default()
     };
     tx.save_file(options, move |s: &mut State, picked, tx| {
-        if let Ok(Some(path)) = picked {
+        if let Some(path) = s.picked(picked, tx) {
             close(s, tx);
             s.desk.deed(move |_| {
                 std::fs::write(&path, png)
@@ -426,7 +426,12 @@ fn cross(x: f32, y: f32) -> El {
         .child(el().absolute(12.0, 8.5).size(6.0, 1.0).fill(ink().bone))
 }
 
-fn find_pointer(s: &mut State, _: &mut Tx) {
+fn find_pointer(s: &mut State, tx: &mut Tx) {
+    // Without a card, a window that shows what is behind it takes Windows seconds: too late to help.
+    if cfg!(windows) && !crate::thrift::has_card() {
+        s.show(None, tx);
+        return s.tell("Not on this computer", "The rings round the pointer need a graphics card.", tx);
+    }
     s.hide();
     s.desk.deed(|os| {
         Some(match os.pointer() {

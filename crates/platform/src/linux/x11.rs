@@ -3,6 +3,8 @@
 //! Each call opens its own connection, which takes well under a millisecond on a local socket and
 //! leaves nothing behind that could wake the hidden app.
 
+pub mod hotkey;
+
 use super::limit::{Alarm, hang_up, reach};
 use crate::shared::{Edges, beside_panels, hang, meet, outside};
 use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
@@ -33,11 +35,17 @@ fn gone() -> Failure {
     Failure::Failed("That window has been closed.".into())
 }
 
+/// Whether there is an X server that lets us in.
+pub fn answers() -> bool {
+    X::open().is_ok()
+}
+
 struct X {
     conn: RustConnection,
     root: Window,
     atoms: Atoms,
-    _alarm: Alarm,
+    /// Off for a connection that is there to wait.
+    _alarm: Option<Alarm>,
 }
 
 /// As `x11rb::connect` does it, but no server can keep us waiting.
@@ -74,7 +82,7 @@ impl X {
     fn open() -> Result<Self> {
         let (conn, root, alarm) = dial().map_err(|e| Failure::Failed(format!("Could not reach the X server: {e}")))?;
         let atoms = Atoms::new(&conn).map_err(broken)?.reply().map_err(broken)?;
-        Ok(Self { conn, root, atoms, _alarm: alarm })
+        Ok(Self { conn, root, atoms, _alarm: Some(alarm) })
     }
 
     fn numbers(&self, window: Window, property: Atom) -> Vec<u32> {
@@ -312,7 +320,7 @@ pub fn focus(key: &str) -> Result<()> {
 /// once the window is mapped.
 ///
 /// Until then the server keeps what is typed, and hands it to whoever has the focus at the end.
-pub fn welcome(top: f64) -> Result<()> {
+pub fn welcome(top: Option<f64>) -> Result<()> {
     let (x, me) = (X::open()?, std::process::id());
     let ours = || x.describe(&x.stack()).into_iter().rev().find(|seen| seen.pid == Some(me)).map(|seen| seen.window);
     let focused = |window| x.active() == Some(window) && x.focus().is_ok_and(|focus| focus == window);
@@ -339,6 +347,7 @@ pub fn welcome(top: f64) -> Result<()> {
             return false;
         };
         if window.replace(found).is_none()
+            && let Some(top) = top
             && let (Some(display), Ok(size)) = (place.take().or_else(|| at_pointer().ok()), x.frame(found))
         {
             _ = x.put(found, hang(display.work_area, size, (top * display.scale).round() as i64));
@@ -627,9 +636,9 @@ pub fn paste() -> Result<()> {
     x.focus().map(drop)
 }
 
-/// Keeps a bare X server from blanking. It lasts as long as this connection, which has no alarm.
+/// Keeps a bare X server from blanking. It lasts as long as this connection.
 pub struct NoBlanking {
-    _conn: RustConnection,
+    _x: X,
 }
 impl NoBlanking {
     pub fn start() -> Result<Self> {
@@ -639,7 +648,7 @@ impl NoBlanking {
             .map_err(broken)?
             .ok_or_else(|| Failure::Unsupported("This X server has no screen saver control.".into()))?;
         screensaver::suspend(&x.conn, 1).map_err(broken)?.check().map_err(broken)?;
-        Ok(Self { _conn: x.conn })
+        Ok(Self { _x: X { _alarm: None, ..x } })
     }
 }
 

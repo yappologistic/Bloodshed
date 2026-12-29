@@ -13,13 +13,38 @@ pub const PANEL: (f32, f32) = (800.0, 520.0);
 pub const HEADER: f32 = 58.0;
 pub const FOOTER: f32 = 40.0;
 
-/// The window that holds the panel and its frame at a text scale.
-pub fn window(scale: f32) -> (f32, f32) {
-    let (w, h) = bloodshed_forge::Frame::window(PANEL);
-    ((w * scale).round(), (h * scale).round())
+/// How large everything is, so that the whole window stays on every screen, clear of docks and bars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// Between the top of the free area of the screen and the window.
+    pub top: f32,
+    pub panel: (f32, f32),
+    pub scale: f32,
 }
-pub fn scale(s: &State) -> f32 {
-    s.settings.text_scale.clamp(0.8, 1.6)
+impl Fit {
+    pub const WHOLE: Self = Self { top: 120.0, panel: PANEL, scale: 1.0 };
+    pub fn window(self) -> (f32, f32) {
+        let (w, h) = bloodshed_forge::Frame::window(self.panel);
+        ((w * self.scale).round(), (h * self.scale).round())
+    }
+}
+
+/// On a small screen the window hangs a little higher, then the list gets shorter, and only then is
+/// the text smaller than was asked for.
+pub fn fit(s: &State) -> Fit {
+    const SHORTEST: f32 = 340.0;
+    let whole = bloodshed_forge::Frame::window(PANEL);
+    let edges = whole.1 - PANEL.1;
+    let areas = s.displays.iter().map(|d| {
+        let scale = if s.physical { d.scale as f32 } else { 1.0 };
+        (d.work_area.w as f32 / scale, d.work_area.h as f32 / scale)
+    });
+    let (wide, high) = areas.fold((f32::MAX, f32::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
+    let top = Fit::WHOLE.top.min(high / 10.0).round();
+    let room = high - top;
+    let wanted = s.settings.text_scale.clamp(0.8, 1.6);
+    let scale = wanted.min(wide / whole.0).min(room / (SHORTEST + edges)).max(0.5);
+    Fit { top, panel: (PANEL.0, PANEL.1.min((room / scale - edges).floor())), scale }
 }
 
 pub fn section(n: u8) -> &'static str {
@@ -44,7 +69,8 @@ pub fn section(n: u8) -> &'static str {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.reduced_motion());
-    cx.zoom(scale(s));
+    let fit = fit(s);
+    cx.zoom(fit.scale);
     cx.foreground(ink().bone);
     cx.focus_ring(1.5, 2.0, ink().matched);
     look::begin(s);
@@ -70,8 +96,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let env = cx.env().scale;
     let look = look::of(s);
-    let framed = s.omens.around(look, PANEL, env, s.frame.wrap(look, PANEL, env, &s.heart, content));
-    s.door.hang(window(1.0), framed)
+    let framed = s.omens.around(look, fit.panel, env, s.frame.wrap(look, fit.panel, env, &s.heart, content));
+    s.door.hang(bloodshed_forge::Frame::window(fit.panel), framed)
 }
 
 /// The top of the window: where you are and, on lists, what you typed.
@@ -144,7 +170,7 @@ fn header(s: &State) -> El {
             }),
     );
     if s.stack.len() > 1 {
-        bar = bar.child(text(crate::views::title(s)).font(look::HEAD).color(ink().ash).nowrap());
+        bar = bar.child(look::head(crate::views::title(s)).color(ink().ash).nowrap());
     }
     bar
 }
@@ -334,7 +360,7 @@ pub fn section_head(name: &str) -> El {
         .px(14.0)
         .pb(5.0)
         .items_end()
-        .child(text(name.to_owned()).font(look::HEAD).color(ink().ash).role("heading").level(2))
+        .child(look::head(name).color(ink().ash).role("heading").level(2))
 }
 
 pub const ICON: f32 = 26.0;
@@ -466,7 +492,7 @@ pub fn area(
             .min_h(0.0)
             .padding(12.0)
             .scroll(ScrollSpec::default())
-            .scroll_edge_fade(16.0)
+            .scroll_edge_fade(look::fade(16.0))
             .child(
                 text_input(edit, look::MONO)
                     .key(key)

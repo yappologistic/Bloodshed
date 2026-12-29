@@ -43,7 +43,6 @@ const ASKED: [str; 16] = ["report", "co st", "über", "invoice", "mapl", "图", 
 
 test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: u64, mut t: std.Tape) {
     let _ = seed
-    // The sheet holds 256 titles, so the long list takes more than one.
     let long = t.pick(4) == 0
     let titles = made(mut t, if long { 300 } else { 70 + t.pick(60) })
     // Past 64 bytes and past 255, where less is known about a title.
@@ -62,7 +61,6 @@ test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: 
     }
     let lengths: Vec<u64> = []
     for x in titles { lengths.push(bloodshed.fold.text(x).text.len()) }
-    let sheet = Sheet.new(4)
     let top = Top {}
     let wrong = ""
     for _k in 0..if long { 1u64 } else { 3 } {
@@ -76,7 +74,7 @@ test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: 
             for cap in [400u64, 30, 2] {
                 best.truncate(cap)
                 top.reset(cap)
-                search(ix, bloodshed.rank.compile(q), boosts, mut top, mut sheet)
+                search(ix, bloodshed.rank.compile(q), boosts, mut top)
                 if top.drain() != best { wrong = "the best $cap for '$q'" }
             }
         }
@@ -89,25 +87,34 @@ test "a long list hides nothing: the weakest matches are all found, and so is wh
     for i in 0u64..5000 { titles.push("r${i}ut") }
     titles.push("read-the-quiet-letters")
     let ix = build(titles)
-    let sheet = Sheet.new(4)
     let top = Top.new()
     for (q, n) in [("rt", 5001u64), ("rtq", 1)] {
         top.reset(6000)
-        search(ix, bloodshed.rank.compile(q), [], mut top, mut sheet)
+        search(ix, bloodshed.rank.compile(q), [], mut top)
         assert top.drain().len() == n
     }
+}
+
+test "a word far into a very long title still beats the insides of short ones" {
+    let titles: Vec<str> = []
+    for i in 0u64..64 { titles.push("xreport${i}") }
+    for i in 0u64..3 { titles.push("something of middling length ${i}") }
+    titles.push("photos-from-the-last-time-we-went-to-the-lake-house-in-the-summer-report")
+    let top = Top.new()
+    top.reset(5)
+    search(build(titles), bloodshed.rank.compile("report"), [], mut top)
+    assert key_item(top.drain()[0]) == 67
 }
 
 test "a changed index is searched afresh" {
     let one = build(["alpha"])
     let two = build(["beta", "alpine"])
-    let sheet = Sheet.new(STRETCH)
     let top = Top {}
     top.reset(5)
-    search(one, bloodshed.rank.compile("al"), [], mut top, mut sheet)
+    search(one, bloodshed.rank.compile("al"), [], mut top)
     assert top.drain().len() == 1
     top.reset(5)
-    search(two, bloodshed.rank.compile("alp"), [], mut top, mut sheet)
+    search(two, bloodshed.rank.compile("alp"), [], mut top)
     let got = top.drain()
     assert got.len() == 1 && key_item(got[0]) == 1
 }
@@ -116,7 +123,7 @@ test "typos are found when nothing else is" {
     let ix = build(["Firefox", "Files", "Google Chrome"])
     let top = Top {}
     top.reset(5)
-    search_typo(ix, bloodshed.rank.compile("chorme"), [], mut top, mut Sheet.new(STRETCH), 1000)
+    search_typo(ix, bloodshed.rank.compile("chorme"), [], mut top, 1000)
     let got = top.drain()
     assert got.len() == 1 && key_item(got[0]) == 2
 }
@@ -124,10 +131,9 @@ test "typos are found when nothing else is" {
 test "an empty index and an empty query are quiet" {
     let ix = build([])
     let top = Top {}
-    let sheet = Sheet.new(STRETCH)
     top.reset(5)
-    search(ix, bloodshed.rank.compile("a"), [], mut top, mut sheet)
-    search(ix, bloodshed.rank.compile(""), [], mut top, mut sheet)
+    search(ix, bloodshed.rank.compile("a"), [], mut top)
+    search(ix, bloodshed.rank.compile(""), [], mut top)
     assert top.drain().is_empty()
 }
 
@@ -152,7 +158,7 @@ test "the typing-mistake pass misses nothing the scorer would accept" (seed: u64
     let top = Top.new()
     top.reset(60)
     let none: Vec<Boost> = []
-    search_typo(ix, q, none, mut top, mut Sheet.new(STRETCH), 1000)
+    search_typo(ix, q, none, mut top, 1000)
     let found: std.Set<u64> = Set.new()
     for k in top.drain() { found.insert(key_item(k)) }
     for i in 0..titles.len() {

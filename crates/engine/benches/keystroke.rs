@@ -7,57 +7,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const NOW: u64 = 1_800_000_000_000;
-const WORDS: &[&str] = &[
-    "report",
-    "invoice",
-    "holiday",
-    "budget",
-    "project",
-    "meeting",
-    "notes",
-    "draft",
-    "final",
-    "photo",
-    "scan",
-    "letter",
-    "contract",
-    "readme",
-    "config",
-    "main",
-    "index",
-    "test",
-    "server",
-    "client",
-    "music",
-    "album",
-    "video",
-    "backup",
-    "archive",
-    "summer",
-    "winter",
-    "garden",
-    "kitchen",
-    "tax",
-    "school",
-    "recipe",
-    "travel",
-    "ticket",
-    "poster",
-    "logo",
-    "font",
-    "screenshot",
-    "wallpaper",
-    "manual",
-    "guide",
-    "plan",
-    "design",
-    "sketch",
-    "journal",
-    "library",
-    "module",
-    "parser",
-    "engine",
-];
+const WORDS: &str = "report invoice holiday budget project meeting notes draft final photo scan letter contract readme config \
+    main index test server client music album video backup archive summer winter garden kitchen tax school \
+    recipe travel ticket poster logo font screenshot wallpaper manual guide plan design sketch journal library \
+    module parser engine";
 const ENDS: &[&str] =
     &["pdf", "txt", "jpg", "png", "md", "rs", "js", "py", "docx", "xlsx", "html", "css", "mp3", "mp4", "zip", "json"];
 /// Typed one letter at a time: apps, files, two words, initials, a slip, nonsense, and scattered
@@ -88,6 +41,10 @@ const TYPED: &[&str] = &[
 /// The same numbers every run.
 struct Dice(u64);
 impl Dice {
+    fn word(&mut self) -> &'static str {
+        let n = self.roll(WORDS.split(' ').count());
+        WORDS.split(' ').nth(n).unwrap()
+    }
     fn roll(&mut self, n: usize) -> usize {
         self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         ((self.0 >> 33) as usize) % n
@@ -101,11 +58,11 @@ fn files(n: usize) -> Vec<Record> {
     for i in 0..n {
         // Eleven to a folder is what /usr has.
         if i % 11 == 0 {
-            folder = format!("/home/me/{}/{} {}", WORDS[dice.roll(WORDS.len())], WORDS[dice.roll(WORDS.len())], i / 11);
+            folder = format!("/home/me/{}/{} {}", dice.word(), dice.word(), i / 11);
             all.push(Record { key: folder.clone(), flags: 1, ..Record::default() });
             continue;
         }
-        let (a, b, end) = (WORDS[dice.roll(WORDS.len())], WORDS[dice.roll(WORDS.len())], ENDS[dice.roll(ENDS.len())]);
+        let (a, b, end) = (dice.word(), dice.word(), ENDS[dice.roll(ENDS.len())]);
         let name = match dice.roll(4) {
             0 => format!("{a}_{b}.{end}"),
             1 => format!("{a} {b} {}.{end}", 2000 + dice.roll(27)),
@@ -137,19 +94,10 @@ fn lists(engine: &mut Blood) {
         "Calendar",
     ];
     let apps: Vec<_> = (0..200)
-        .map(|i| {
-            named(
-                i,
-                known.get(i).map_or_else(
-                    || format!("{} {}", WORDS[dice.roll(WORDS.len())], WORDS[dice.roll(WORDS.len())]),
-                    |n| (*n).into(),
-                ),
-            )
-        })
+        .map(|i| named(i, known.get(i).map_or_else(|| format!("{} {}", dice.word(), dice.word()), |n| (*n).into())))
         .collect();
     engine.ingest(IngestKind::Apps, IngestMode::Replace, &apps).unwrap();
-    let windows: Vec<_> =
-        (0..30).map(|i| named(i, format!("{} - {}", WORDS[dice.roll(WORDS.len())], known[i % 8]))).collect();
+    let windows: Vec<_> = (0..30).map(|i| named(i, format!("{} - {}", dice.word(), known[i % 8]))).collect();
     engine.ingest(IngestKind::Windows, IngestMode::Replace, &windows).unwrap();
 }
 

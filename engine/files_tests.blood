@@ -5,9 +5,8 @@ const NOW: u64 = 4_000_000_000_000
 priv fn found(f: Files, q: str) -> Vec<str> {
     let top = bloodshed.index.Top.new()
     top.reset(10)
-    let sheet = bloodshed.index.Sheet.new(bloodshed.index.STRETCH)
     let none: Vec<bloodshed.index.Boost> = []
-    search(f, ask(q), none, mut top, mut sheet)
+    search(f, ask(q), none, mut top)
     let out: Vec<str> = []
     for k in top.drain() { out.push(f.path(bloodshed.index.key_item(k))) }
     out
@@ -124,7 +123,9 @@ test "a refresh reads only what changed and forgets what went" {
         same("first", paths(first), all_at(root, ["a", "a/one.txt", "b", "b/two.txt"]))
         plant(root, ["a/three.txt"])?
         std.sys.Fs.remove_tree(at(root, "b"))?
+        assert !still(first, [root.clone()], NOW)
         let second = refresh(first, [root.clone()], NOW)
+        assert still(second, [root.clone()], NOW) && !still(second, [], NOW) && !still(second, [root.clone(), at(root, "a")], NOW)
         same("second", paths(second), all_at(root, ["a", "a/one.txt", "a/three.txt"]))
         // An unchanged folder is believed, not read: a name only the old index had stays.
         let i = folder_at(second, at(root, "a"), "one.txt") ?? { std.test.fail_msg("folder a is not in the index")
@@ -203,8 +204,10 @@ test "a refresh always finds what a fresh walk finds" (seed: u64, mut t: std.Tap
             if t.pick(3) == 0 { continue }
             // Sometimes the app was closed in between, and the index comes from the disk.
             if t.pick(4) == 0 { kept = restore(save(kept)) ?? empty() }
+            let fresh = refresh(empty(), [root.clone()], now)
+            if still(kept, [root.clone()], now) { same("${story}\n  taken for unchanged", whole(kept), whole(fresh)) }
             kept = refresh(kept, [root.clone()], now)
-            same(story, whole(kept), whole(refresh(empty(), [root.clone()], now)))
+            same(story, whole(kept), whole(fresh))
         }
     }
 }
@@ -235,6 +238,26 @@ test "a link that loops, a root inside a root and a missing root are all fine" {
         lead(at(root, "nowhere"), at(root, "gone"))?
         let f = refresh(empty(), [root.clone(), at(root, "a"), at(root, "nope"), ""], NOW)
         same("links", paths(f), all_at(root, ["a", "a/loop", "a/one.txt", "nowhere", "self"]))
+    }
+}
+
+test "a link that led nowhere is followed once there is a folder behind it" {
+    provide { std.sys.Host } {
+        let root = scratch("early")
+        let disk = scratch("late")
+        defer {
+            let _ = try std.sys.Fs.remove_tree(root)
+            let _ = try std.sys.Fs.remove_tree(disk)
+        }
+        plant(root, ["here.txt"])?
+        plant(disk, ["other/two.txt"])?
+        lead(at(root, "Documents"), at(disk, "Documents"))?
+        let f = refresh(empty(), [root.clone()], NOW)
+        assert still(f, [root.clone()], NOW)
+        // The disk is plugged in: nothing in the folder itself changed.
+        plant(disk, ["Documents/letter.txt"])?
+        assert !still(f, [root.clone()], NOW)
+        same("late", paths(refresh(f, [root.clone()], NOW)), all_at(root, ["Documents", "Documents/letter.txt", "here.txt"]))
     }
 }
 

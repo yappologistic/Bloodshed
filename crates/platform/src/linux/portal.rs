@@ -1,7 +1,7 @@
 //! The desktop portals: the way to take a screenshot or press keys where the compositor keeps both
 //! to itself. The first use of each shows the desktop's own question.
 
-use super::dbus::{Bus, Method, Options, connect, next_within, on};
+use super::dbus::{Bus, Method, Options, call, connect, next_within, on};
 use super::env::Env;
 use super::x11::{CONTROL, LETTER_V, SHIFT};
 use crate::{Bitmap, Failure, Result};
@@ -34,6 +34,12 @@ async fn open() -> Result<Connection> {
     )
     .await;
     Ok(bus)
+}
+
+/// Whether this desktop's portal has the interface.
+pub fn offers(interface: &str) -> bool {
+    let get = Method(SERVICE, DESKTOP, "org.freedesktop.DBus.Properties", "Get");
+    call(Bus::Session, get, &(interface, "version")).is_ok()
 }
 
 fn token() -> String {

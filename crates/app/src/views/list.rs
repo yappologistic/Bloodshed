@@ -34,12 +34,24 @@ pub struct ListPage {
     pub shown: u64,
     /// The text `rows` answer, to tell a new question from the same one asked again.
     shown_text: String,
-    /// Enter came before its answer did: run this action as soon as the rows are there.
-    pub eager: Option<usize>,
+    /// The questions on their way and their texts, oldest first. The last one stays.
+    asks: Vec<(u64, String)>,
+    /// The user went to this row since they last typed: it is the one they mean.
+    chosen: bool,
+    /// This was pressed before its rows were there, and is done as soon as they are.
+    pub eager: Option<Eager>,
     pub error: Option<String>,
     pub detail: Option<Detail>,
     pub pool: Pool,
     pub fill: Fill,
+}
+
+/// What waits for the best match. Its actions are not known yet, only what was pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Eager {
+    Enter,
+    Shortcut(KeyEvent),
+    Panel,
 }
 
 /// The row a clip belongs to, the question it came with, and the clip once it is here.
@@ -67,6 +79,8 @@ impl ListPage {
             asked: 0,
             shown: 0,
             shown_text: String::new(),
+            asks: vec![],
+            chosen: false,
             eager: None,
             error: None,
             detail: None,
@@ -79,6 +93,19 @@ impl ListPage {
     }
     pub fn waiting(&self) -> bool {
         self.shown < self.asked
+    }
+    /// Whether the row under Enter is the one the user means: the best match for what they typed, or
+    /// one they went to. Otherwise the rows still answer older text.
+    fn sure(&self) -> bool {
+        self.chosen || (self.shown > 0 && self.shown_text == self.query.text)
+    }
+    /// A question about what the field says now is on its way.
+    pub fn ask(&mut self, seq: u64) {
+        if self.asks.last().is_none_or(|(_, text)| *text != self.query.text) {
+            (self.chosen, self.eager) = (false, None);
+        }
+        self.asked = seq;
+        self.asks.push((seq, self.query.text.clone()));
     }
     pub fn grid(&self) -> bool {
         self.scope == Scope::Emoji
@@ -220,11 +247,11 @@ impl ListPage {
 /// An answer to a query came in.
 pub fn land(s: &mut State, seq: u64, rows: Result<Results, String>, tx: &mut Tx) {
     let Some(list) = s.list_mut() else { return };
-    // Older than what is on screen, or meant for a page that is gone.
-    if seq <= list.shown || seq > list.asked {
-        return;
-    }
-    let fresh = list.query.text != list.shown_text || list.shown == 0;
+    // Older than what is on screen, or another page's.
+    let Some(at) = list.asks.iter().position(|a| a.0 == seq).filter(|_| seq > list.shown) else { return };
+    list.asks.drain(..at);
+    let text = list.asks[0].1.clone();
+    let fresh = text != list.shown_text || list.shown == 0;
     let kept = list.row().map(|r| r.id);
     match rows {
         Ok(results) => {
@@ -238,19 +265,28 @@ pub fn land(s: &mut State, seq: u64, rows: Result<Results, String>, tx: &mut Tx)
     }
     list.shown = seq;
     let same = kept.and_then(|id| list.rows.iter().position(|r| r.id == id));
-    // New text puts the best match under Enter. The same question again keeps the user's place.
-    list.sel = if fresh { 0 } else { same.unwrap_or(list.sel) }.min(list.rows.len().saturating_sub(1));
+    list.chosen &= same.is_some();
+    // New text puts the best match under Enter. The same question again keeps the user's place, and
+    // so does a row they went to in the meantime.
+    let place = if fresh && !list.chosen { 0 } else { same.unwrap_or(if fresh { 0 } else { list.sel }) };
+    list.sel = place.min(list.rows.len().saturating_sub(1));
     match list.tops.get(list.sel) {
         Some(top) => list.pool.place(*top, height(&list.rows[list.sel])),
         None => list.pool.clear(),
     }
     if fresh {
-        list.shown_text = list.query.text.clone();
-        tx.scroll_to_instant("list", 0.0, 0.0);
+        list.shown_text = text;
+        if !list.chosen {
+            tx.scroll_to_instant("list", 0.0, 0.0);
+        }
     }
     let waiting = list.waiting();
-    let eager = if waiting { None } else { list.eager.take() };
+    let eager = if list.sure() { list.eager.take() } else { None };
     let on = list.row().map(|r| r.id);
+    // What it lists is another row's.
+    if s.actions.as_ref().is_some_and(|a| Some(a.row) != on) {
+        crate::input::close_actions(s, tx);
+    }
     if s.hold.as_ref().is_some_and(|h| Some(h.row) != on) {
         s.hold = None;
     }
@@ -274,8 +310,13 @@ pub fn land(s: &mut State, seq: u64, rows: Result<Results, String>, tx: &mut Tx)
         crate::cli::reply(s, token, 0, found);
     }
     detail(s);
-    if let Some(action) = eager {
-        run(s, action, tx);
+    match eager {
+        Some(Eager::Enter) => run(s, 0, tx),
+        Some(Eager::Shortcut(ev)) => {
+            shortcut(s, &ev, tx);
+        }
+        Some(Eager::Panel) => crate::input::open_actions(s, tx),
+        None => {}
     }
 }
 
@@ -308,6 +349,7 @@ pub fn select(s: &mut State, to: usize, tx: &mut Tx) {
     let look = look::of(s);
     let Some(list) = s.list_mut() else { return };
     let to = to.min(list.rows.len().saturating_sub(1));
+    (list.chosen, list.eager) = (!list.rows.is_empty(), None);
     if to == list.sel {
         return;
     }
@@ -357,12 +399,10 @@ pub fn row_key(r: &Row) -> String {
 
 /// Runs action number `nth` of the selected row.
 pub fn run(s: &mut State, nth: usize, _tx: &mut Tx) {
-    let Some(list) = s.list_mut() else { return };
-    // The rows answer older text: wait for the right ones rather than open the wrong thing.
-    if list.waiting() {
-        list.eager = Some(nth);
+    if later(s, Eager::Enter) {
         return;
     }
+    let Some(list) = s.list() else { return };
     let Some(row) = list.row() else { return };
     let (id, flags, Some(action)) = (row.id, row.flags, row.actions.get(nth).map(|a| a.id)) else { return };
     s.actions = None;
@@ -370,8 +410,29 @@ pub fn run(s: &mut State, nth: usize, _tx: &mut Tx) {
     crate::effects::act(s, id, action, flags);
 }
 
+/// While the rows answer older text, puts off what was pressed rather than do it to the wrong one.
+pub fn later(s: &mut State, what: Eager) -> bool {
+    let Some(list) = s.list_mut().filter(|l| !l.sure()) else { return false };
+    list.eager = Some(what);
+    true
+}
+
+/// Runs the action of the selected row with this shortcut, such as Ctrl+Shift+C.
+fn shortcut(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let hit = s.list().and_then(ListPage::row).and_then(|r| {
+        r.actions.iter().position(|a| crate::keys::Chord::parse(&a.shortcut).is_some_and(|c| c.matches(ev)))
+    });
+    if let Some(nth) = hit
+        && !tx.key_repeat()
+        && !later(s, Eager::Shortcut(ev.clone()))
+    {
+        run(s, nth, tx);
+    }
+    hit.is_some()
+}
+
 /// A click or a tap on the row with this id.
-fn press(s: &mut State, id: u64, tx: &mut Tx) {
+pub fn press(s: &mut State, id: u64, tx: &mut Tx) {
     if let Some(i) = s.list().and_then(|l| l.rows.iter().position(|r| r.id == id)) {
         select(s, i, tx);
         run(s, 0, tx);
@@ -431,16 +492,7 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         _ => {
-            // A row's own shortcut, such as Ctrl+Shift+C.
-            let hit = s.list().and_then(ListPage::row).and_then(|r| {
-                r.actions.iter().position(|a| crate::keys::Chord::parse(&a.shortcut).is_some_and(|c| c.matches(ev)))
-            });
-            if let Some(nth) = hit
-                && !repeat
-            {
-                run(s, nth, tx);
-            }
-            return hit.is_some();
+            return shortcut(s, ev, tx);
         }
     }
     true
@@ -512,7 +564,7 @@ fn rows(s: &State, list: &ListPage, scale: f32) -> El {
         .w(w)
         .h_full()
         .scroll(ScrollSpec::default())
-        .scroll_edge_fade(FADE)
+        .scroll_edge_fade(look::fade(FADE))
         .child(el().size(w, list.height).child(pool).child(body))
 }
 
@@ -535,7 +587,8 @@ fn line(s: &State, list: &ListPage, i: usize, r: &Row, scale: f32) -> El {
         words = words.child(ui::highlighted(&r.title, &r.matches, on).font(look::TITLE).shrink().truncate());
         if !r.subtitle.is_empty() {
             words = words.child(
-                text(r.subtitle.clone()).font(look::NOTE).color(look::faint(on)).shrink_by(4.0).truncate_middle(),
+                // The title keeps its room until there is nothing left of this.
+                text(r.subtitle.clone()).font(look::NOTE).color(look::faint(on)).shrink_by(1000.0).truncate_middle(),
             );
         }
     }
@@ -544,6 +597,7 @@ fn line(s: &State, list: &ListPage, i: usize, r: &Row, scale: f32) -> El {
         None => text(kind(list, r)).font(look::NOTE).color(look::faint(on)).nowrap(),
     };
     let body = row()
+        .key("line")
         .w_full()
         .h(tall)
         .px(14.0)
@@ -554,8 +608,9 @@ fn line(s: &State, list: &ListPage, i: usize, r: &Row, scale: f32) -> El {
         .child(end);
     let w = list.width() - 2.0 * look::EDGE;
     let mut out = el().w_full().h(tall);
-    if hold.is_some_and(|h| matches!(h.stage, HoldStage::Filling { .. })) {
-        out = out.child(list.fill.el(look::of(s), w, tall, 11.0).absolute(0.0, 0.0));
+    if hold.is_some() {
+        // There while the row still asks: what appears already poured has nothing left to rise.
+        out = out.child(list.fill.el(look::of(s), w, tall, 11.0).key("fill").absolute(0.0, 0.0));
     }
     let id = r.id;
     out.child(body)
@@ -615,7 +670,7 @@ fn grid(list: &ListPage) -> El {
         .px(12.0)
         .py(6.0)
         .scroll(ScrollSpec::default())
-        .scroll_edge_fade(FADE)
+        .scroll_edge_fade(look::fade(FADE))
         .child(cells)
 }
 

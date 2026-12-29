@@ -4,7 +4,7 @@
 /// Tiles that share an edge compute it once, so rounding never leaves a seam or an overlap.
 namespace bloodshed.layout
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Rect {
     pub x: i64
     pub y: i64

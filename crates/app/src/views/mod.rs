@@ -210,7 +210,7 @@ fn read<T: serde::de::DeserializeOwned>(value: Result<Value, String>) -> Result<
 pub fn files(s: &mut State, outcome: crate::files::Outcome, tx: &mut Tx) {
     use crate::files::Outcome::*;
     match outcome {
-        Images(found, skipped) => resize::images(s, found, skipped),
+        Images(found, skipped) => resize::images(s, found, skipped, tx),
         Resized { done, folder, failed } => resize::done(s, done, folder, failed, tx),
         Renamed { pairs, undone, result } => rename::done(s, pairs, undone, result, tx),
         Hosts(text) => hosts::loaded(s, text),

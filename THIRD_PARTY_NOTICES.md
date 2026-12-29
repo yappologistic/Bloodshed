@@ -13,7 +13,7 @@ Subset for Bloodshed (fewer glyphs and features, narrower weight range, outlines
 
 ## Emoji, symbol names and accents
 
-`engine/emoji_table.blood` is generated from Unicode's `emoji-test.txt` 18.0 and the English annotations of the Unicode CLDR 49.1. Names and keywords are shortened and duplicates dropped.
+`engine/emoji_table.blood` is generated from Unicode's `emoji-test.txt` 18.0 and the English annotations of the Unicode CLDR 49.1. Emoji newer than 16.0 are left out, names and keywords are shortened, and duplicates are dropped.
 
 `engine/fold_data.blood`, which lets plain letters find accented ones, is generated from the canonical decompositions of the Unicode Character Database 15.1 under the same licence.
 

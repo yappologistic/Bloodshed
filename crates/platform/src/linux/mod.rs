@@ -20,25 +20,58 @@ mod wayland;
 mod x11;
 mod x11_backdrop;
 
-use crate::shared::{arrange, bounds, crop};
+use crate::shared::{arrange, bounds, crop, front_first};
 use crate::*;
 use env::{Env, Session};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+pub use x11::hotkey::Hotkey;
 
 pub fn platform() -> Box<dyn Platform> {
     Box::new(Linux::new(Env::read()))
 }
 
-pub fn welcome(top: f64) {
-    if Env::read().session == Session::X11 {
+/// # Safety
+/// No other thread may exist yet.
+pub unsafe fn choose_window() {
+    // SAFETY: the caller's word. The one thread this makes watches the clock and has no use for the
+    // environment.
+    unsafe { env::choose_window(x11::answers) }
+}
+
+pub fn welcome(top: Option<f64>) {
+    if Env::read().x11_window {
         _ = x11::welcome(top);
     }
 }
 
+pub fn frames_are_physical() -> bool {
+    Env::read().session.counts_pixels()
+}
+
 pub fn show_nothing_undrawn() -> Result<()> {
-    if Env::read().session == Session::X11 { x11_backdrop::clear() } else { Ok(()) }
+    if Env::read().x11_window { x11_backdrop::clear() } else { Ok(()) }
+}
+
+pub fn hotkey(chord: &str, run: impl Fn() + Send + 'static) -> Result<Hotkey> {
+    if Env::read().session != Session::X11 {
+        return Err(Failure::Unsupported("Only X11 hands out hotkeys this way.".into()));
+    }
+    Hotkey::new(chord, run)
+}
+
+/// An X11 window of ours on somebody else's desktop would be given hotkeys that no other window lets
+/// through.
+pub fn hears_hotkeys() -> Result<()> {
+    let env = Env::read();
+    // It asks the portal first, once it knows from this that the desktop is not X11.
+    let asks = || std::env::var_os("XDG_SESSION_TYPE").is_some_and(|kind| kind == "wayland");
+    let portal = || portal::offers("org.freedesktop.portal.GlobalShortcuts");
+    if !env.x11_window || env.session == Session::X11 || asks() && portal() {
+        return Ok(());
+    }
+    Err(Failure::Unsupported("this desktop does not let apps set global hotkeys".into()))
 }
 
 struct Linux {
@@ -174,7 +207,7 @@ impl Platform for Linux {
             Session::Wayland => wayland::windows(),
             Session::Headless => headless(),
         }?;
-        Ok(self.dress(all, true))
+        Ok(self.dress(front_first(all), true))
     }
     fn active_window(&self) -> Result<Option<Record>> {
         Ok(self.focused()?.map(|(window, _)| self.dress(vec![window], true).remove(0)))

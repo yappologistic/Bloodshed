@@ -20,10 +20,20 @@ pub enum Ask {
 #[derive(Default)]
 pub struct Host {
     pub handle: Option<AppHandle<State>>,
-    held: Arc<Mutex<Vec<ShortcutId>>>,
+    held: Arc<Mutex<Vec<Held>>>,
     queue: Vec<Ask>,
     #[cfg(any(test, debug_assertions))]
     pub log: Vec<Ask>,
+}
+
+/// A hotkey that is ours until this goes.
+enum Held {
+    Rune(ShortcutId),
+    /// Dropping it gives the key back.
+    #[cfg(target_os = "linux")]
+    X11 {
+        _key: bloodshed_platform::Hotkey,
+    },
 }
 
 impl Host {
@@ -52,21 +62,27 @@ pub fn settle(s: &mut State) {
         }
         match ask {
             Ask::Show(token) => {
+                let top = crate::ui::fit(s).top;
+                // Some X11 window managers put a window anywhere and give it no keyboard until it asks,
+                // and what is typed until then must not go elsewhere. The first frame may keep this
+                // thread busy, so another one sees to it.
+                #[cfg(target_os = "linux")]
+                aside("keyboard", move || bloodshed_platform::welcome(top.into()));
                 me.place(
                     DisplayTarget::UnderPointer,
-                    OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 120.0, align: Align::Center, inset: 0.0 },
+                    OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: top, align: Align::Center, inset: 0.0 },
                 );
                 crate::trace::mark("our.show");
                 match token {
                     Some(token) => me.activate(token),
                     None => me.open(),
                 }
-                // Some X11 window managers give a window that appears no keyboard until it asks. The
-                // first frame may keep this thread busy, so another one does.
+            }
+            Ask::Focus => {
+                me.focus();
                 #[cfg(target_os = "linux")]
                 aside("keyboard", bloodshed_platform::claim_keyboard);
             }
-            Ask::Focus => me.focus(),
             Ask::Hide => {
                 me.hide();
                 rest();
@@ -86,9 +102,25 @@ fn rest() {
     });
 }
 
-fn aside(name: &str, run: fn()) {
+fn aside(name: &str, run: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().name(name.into()).stack_size(128 << 10).spawn(run).ok();
 }
+
+/// Commands that open somewhere to type.
+pub const TYPED: [&str; 12] = [
+    "files",
+    "clipboard",
+    "emoji",
+    "snippets",
+    "quicklinks",
+    "windows",
+    "processes",
+    "timers",
+    "notes",
+    "text",
+    "qr",
+    "color",
+];
 
 /// Registers every global hotkey afresh, off the UI thread: some desktops ask the user first.
 fn hotkeys(s: &State, me: AppHandle<State>) {
@@ -104,17 +136,21 @@ fn hotkeys(s: &State, me: AppHandle<State>) {
         .collect();
     std::thread::spawn(move || {
         let mut held = held.lock().unwrap();
-        for id in held.drain(..) {
-            me.unregister_shortcut(id).ok();
+        for one in held.drain(..) {
+            match one {
+                Held::Rune(id) => _ = me.unregister_shortcut(id),
+                #[cfg(target_os = "linux")]
+                Held::X11 { .. } => {}
+            }
         }
         let mut trouble = None;
-        match register(&me, &main, "toggle", "Show or hide Bloodshed", toggle) {
+        match register(&me, &main, "toggle", "Show or hide Bloodshed", true, toggle) {
             Ok(id) => held.push(id),
             Err(why) => trouble = Some(format!("{caps}: {why}")),
         }
         for (key, chord, title) in rest {
             let run = key.clone();
-            match register(&me, &chord, &key, &title, move |s, tx| {
+            match register(&me, &chord, &key, &title, TYPED.contains(&key.as_str()), move |s, tx| {
                 crate::effects::run_command(s, &run, tx);
             }) {
                 Ok(id) => held.push(id),
@@ -135,18 +171,38 @@ fn register(
     chord: &str,
     id: &str,
     what: &str,
+    typed: bool,
     run: impl Fn(&mut State, &mut rune::Tx) + Send + Sync + 'static,
-) -> Result<ShortcutId, String> {
+) -> Result<Held, String> {
     use rune::ShortcutError as E;
+    bloodshed_platform::hears_hotkeys().map_err(|why| why.to_string())?;
     let shortcut: Shortcut = chord.parse().map_err(|_| "that is not a hotkey this system knows".to_owned())?;
     let chord = chord.to_owned();
-    me.register_shortcut_named(shortcut, id, what, move |s, tx| {
+    let run = Arc::new(move |s: &mut State, tx: &mut rune::Tx| {
         if !crate::views::settings::caught(s, &chord, tx) {
             run(s, tx);
         }
         settle(s);
-    })
-    .map_err(|e| match e {
+    });
+    // On X11 what is typed right after the hotkey waits for our window. The whole desktop waits with
+    // it, so only where a window comes that is typed into.
+    #[cfg(not(target_os = "linux"))]
+    let _ = typed;
+    #[cfg(target_os = "linux")]
+    if typed {
+        use bloodshed_platform::Failure;
+        let (me, run) = (me.clone(), run.clone());
+        let pressed = move || {
+            let run = run.clone();
+            me.update(move |s, tx| run(s, tx));
+        };
+        match bloodshed_platform::hotkey(&shortcut.to_string(), pressed) {
+            Ok(key) => return Ok(Held::X11 { _key: key }),
+            Err(Failure::Unsupported(_)) => {}
+            Err(why) => return Err(why.to_string()),
+        }
+    }
+    me.register_shortcut_named(shortcut, id, what, move |s, tx| run(s, tx)).map(Held::Rune).map_err(|e| match e {
         E::Conflict => "another app already uses it".into(),
         E::Unsupported => "this desktop does not let apps set global hotkeys".into(),
         E::PermissionDenied => "the desktop did not allow it".into(),
@@ -160,6 +216,15 @@ pub fn toggle(s: &mut State, tx: &mut rune::Tx) {
         s.close(tx);
     } else {
         s.show(token, tx);
+    }
+}
+
+/// Says something outside of the window, in the way of the system. Linux drops what is posted
+/// before its notification service was found, and asking for permission waits for that.
+pub fn notify(id: &'static str, title: &str, body: &str, sound: bool) {
+    let n = rune_notify::Notification::new(id, title).body(body).sound(sound);
+    if !cfg!(test) {
+        std::thread::spawn(move || rune_notify::permission(move |_| _ = rune_notify::post(&n)));
     }
 }
 

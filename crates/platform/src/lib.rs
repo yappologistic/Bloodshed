@@ -50,19 +50,52 @@ pub fn clean(command: &mut std::process::Command) -> &mut std::process::Command 
     command
 }
 
-/// Hangs our window that is just opening `top` below the upper edge of the display the pointer is
-/// on, and gets it the keyboard with all that is typed meanwhile, where the toolkit cannot: on X11.
-/// It may take two seconds, so give it a thread of its own.
-pub fn welcome(top: f64) {
+/// Takes a global hotkey, spelled as in `ctrl+shift+space`, until the [`Hotkey`] is dropped. What is
+/// typed after it waits until our window has the focus, for two seconds at most. `run` is called
+/// on a thread of its own and must return at once. Only X11 has this; elsewhere it is unsupported.
+#[cfg(target_os = "linux")]
+pub use linux::{Hotkey, hotkey};
+
+/// Decides how our own window reaches the screen, before anything is there to show it. On GNOME with
+/// Wayland it goes through X11, unless `BLOODSHED_BACKEND` is `wayland`. The session stays what it is
+/// for everything else, and so does the environment of what we start.
+///
+/// # Safety
+/// Call it first in `main`: no other thread may exist yet.
+pub unsafe fn choose_window() {
     #[cfg(target_os = "linux")]
-    linux::welcome(top);
-    #[cfg(not(target_os = "linux"))]
-    let _ = top;
+    // SAFETY: the caller's word.
+    unsafe {
+        linux::choose_window();
+    }
 }
 
-/// The same, until the app says where its window hangs.
+/// Whether a hotkey that the toolkit takes would be heard whatever window is in front. Ask before
+/// using it: on X11 inside a Wayland desktop the toolkit says yes and hears nothing.
+pub fn hears_hotkeys() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::hears_hotkeys();
+    #[cfg(not(target_os = "linux"))]
+    Ok(())
+}
+
+/// Gives our window that is just opening the keyboard, with all that is typed from now on, where the
+/// toolkit waits too long: on X11 and Windows. On X11 it also hangs the window `top` below the upper
+/// edge of the display the pointer is on. It may take two seconds, so give it a thread of its own.
+pub fn welcome(top: f64) {
+    #[cfg(target_os = "linux")]
+    linux::welcome(Some(top));
+    #[cfg(not(target_os = "linux"))]
+    let _ = top;
+    #[cfg(windows)]
+    windows::welcome();
+}
+
+/// The same for our window that is already open, which stays where it is. A window of another program
+/// that closes above it gives the keyboard to nobody under some X11 window managers.
 pub fn claim_keyboard() {
-    welcome(120.0);
+    #[cfg(target_os = "linux")]
+    linux::welcome(None);
 }
 
 /// Keeps our window from appearing as a black box before its first picture, which X11 does without a
@@ -94,6 +127,15 @@ pub struct Display {
     pub work_area: Rect,
     pub scale: f64,
     pub primary: bool,
+}
+
+/// Whether the frames above count physical pixels, as X11 and Windows do. Macs and Wayland desktops
+/// have divided them by the scale already.
+pub fn frames_are_physical() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::frames_are_physical();
+    #[cfg(not(target_os = "linux"))]
+    cfg!(windows)
 }
 
 /// RGBA8, straight alpha, rows top to bottom.

@@ -137,14 +137,16 @@ impl Line {
         self.bell.notify_one();
     }
 
+    /// What the user is waiting to see goes before housekeeping.
+    fn pick(jobs: &mut VecDeque<EngineJob>) -> Option<EngineJob> {
+        let at = jobs.iter().position(|j| !matches!(j, EngineJob::Ingest { .. })).unwrap_or(0);
+        jobs.remove(at)
+    }
+
     fn next(&self) -> Option<EngineJob> {
         let mut held = self.jobs.lock().unwrap();
         loop {
-            // What the user is waiting to see goes before housekeeping.
-            if let Some(at) = held.0.iter().position(|j| !matches!(j, EngineJob::Ingest { .. })) {
-                return held.0.remove(at);
-            }
-            if let Some(job) = held.0.pop_front() {
+            if let Some(job) = Self::pick(&mut held.0) {
                 return Some(job);
             }
             if held.1 {
@@ -180,6 +182,23 @@ enum Hands {
         engine: Box<Mutex<Box<dyn Engine>>>,
         platform: Arc<dyn Platform>,
     },
+    /// A test is the engine, and answers when it likes.
+    #[cfg(test)]
+    Slow(Arc<Line>),
+}
+
+/// The test's end of [`Desk::slow`].
+#[cfg(test)]
+pub struct Slow(Arc<Line>, Sender<News>);
+#[cfg(test)]
+impl Slow {
+    /// The next thing the engine's thread would take up.
+    pub fn next(&self) -> Option<EngineJob> {
+        Line::pick(&mut self.0.jobs.lock().unwrap().0)
+    }
+    pub fn say(&self, news: News) {
+        self.1.send(news).unwrap();
+    }
 }
 
 pub struct Desk {
@@ -239,6 +258,14 @@ impl Desk {
         }
     }
 
+    #[cfg(test)]
+    pub fn slow() -> (Self, Slow) {
+        let ((news_in, news), line) = (channel(), Arc::<Line>::default());
+        let slow = Slow(line.clone(), news_in.clone());
+        let hands = Hands::Slow(line);
+        (Self { hands, news_in, news, bell: Bell::default(), indexer: Arc::default() }, slow)
+    }
+
     pub fn wake_with(&self, waker: Waker) {
         *self.bell.lock().unwrap() = Some(waker);
     }
@@ -246,6 +273,8 @@ impl Desk {
     pub fn ask(&self, job: EngineJob) {
         match &self.hands {
             Hands::Threads { line, .. } => line.push(job),
+            #[cfg(test)]
+            Hands::Slow(line) => line.push(job),
             Hands::Inline { engine, .. } => {
                 self.news_in.send(answer(engine.lock().unwrap().as_mut(), job)).ok();
             }
@@ -268,6 +297,8 @@ impl Desk {
                     self.news_in.send(news).ok();
                 }
             }
+            #[cfg(test)]
+            Hands::Slow(_) => {}
         }
     }
 
@@ -280,6 +311,8 @@ impl Desk {
                 spawn("long", move || run(os.as_ref(), &tell));
             }
             Hands::Inline { platform, .. } => run(platform.as_ref(), &tell),
+            #[cfg(test)]
+            Hands::Slow(_) => {}
         }
     }
 

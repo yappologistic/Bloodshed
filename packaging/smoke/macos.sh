@@ -107,6 +107,40 @@ box=$(window) || die "show was asked last, and the window is gone"
 screencapture -x -R "$box" "$work/look.png"
 [ "$("$work/desk" colours "$work/look.png")" -gt 24 ] || die "the window came back blank"
 
+say "export and import"
+"$work/desk" may-type || die "this machine does not let the test press keys"
+panels=0
+asking() { [ "$("$work/desk" panels "$pid")" -gt "$panels" ]; }
+closed() { ! asking; }
+# choose BUTTON FILE SHOT: presses one of the two buttons on the page for exports, and answers the
+# system's file window with a file. Go to Folder takes the folder, or the file to open.
+choose() {
+  ask ctl run export-settings; sleep 1
+  panels=$("$work/desk" panels "$pid")
+  for _ in $(seq "$1"); do "$work/desk" press tab; sleep 0.2; done
+  "$work/desk" press return
+  wait_for 20 "the file window opens" asking
+  sleep 1.5; "$work/desk" press go-to
+  sleep 1.5; "$work/desk" type "$2"
+  sleep 1; "$work/desk" press return
+  sleep 1.5; screencapture -x "$out/$3.png"
+  "$work/desk" press return
+  wait_for 15 "the file window closes" closed
+}
+mkdir "$work/files"
+file=$work/files/bloodshed-settings.json # The name the app proposes.
+choose 1 "$work/files" export
+wait_for 10 "the exported file" test -s "$file"
+echo "exported $(wc -c <"$file") bytes"
+grep -q '"bloodshed": 1' "$file" || die "the exported file is not an export"
+# What comes back has to be what the file says, so it gets something the app does not have yet.
+perl -pi -e 's/"snippets": \[\]/"snippets": [{"name":"Brought back","keyword":"back","text":"From the file"}]/' "$file"
+grep -q "Brought back" "$file" || die "the exported file has no empty list of snippets"
+choose 2 "$file" import
+found() { ask ctl query "Brought back" | grep -q "Brought back"; }
+wait_for 10 "the imported snippet" found
+screencapture -x "$out/imported.png"
+
 say "quit"
 began=$(now) asked=0 code=0
 ask ctl quit || asked=$?

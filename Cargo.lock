@@ -74,6 +74,9 @@ dependencies = [
 [[package]]
 name = "bloodshed-engine"
 version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "bloodshed-forge"

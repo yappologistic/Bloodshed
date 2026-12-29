@@ -10,7 +10,6 @@ const ANSWERS: u8 = 6
 const SNIPPETS: u8 = 7
 const QUICKLINKS: u8 = 8
 const SUGGESTIONS: u8 = 10
-const SCRIPTS_IN: u8 = 3
 const FALLBACK: u8 = 14
 
 /// What `bloodshed_platform::flag` says about a record.
@@ -25,6 +24,17 @@ const FOREIGN: u32 = 16
 const APP_BIAS: i32 = 100
 const NEAR_BIAS: i32 = 60
 const FILE_BIAS: i32 = -150
+/// What the root page takes from a table: how many rows at most, and no match worse than `least`.
+@derive(Copy)
+priv struct Share { kind: u8, bias: i32, section: u8, most: u64, least: i32 }
+
+const ON_ROOT: [Share; 4] = [
+    Share { kind: bloodshed.wire.KIND_APP, bias: APP_BIAS, section: APPS, most: 6, least: 1 },
+    Share { kind: bloodshed.wire.KIND_COMMAND, bias: NEAR_BIAS, section: COMMANDS, most: 5, least: 1 },
+    Share { kind: bloodshed.wire.KIND_SCRIPT, bias: NEAR_BIAS, section: COMMANDS, most: 4, least: 1 },
+    Share { kind: bloodshed.wire.KIND_WINDOW, bias: NEAR_BIAS, section: WINDOWS, most: 4, least: 560 },
+]
+
 /// A match below this only shows when nothing better was found.
 const POOR: i32 = 480
 const GOOD: i32 = 740
@@ -146,10 +156,7 @@ pub fn address(q: str) -> Option<str> {
     .None
 }
 
-priv fn has_space(s: str) -> bool {
-    for i in 0..s.len() { if s.byte(i) <= ' ' { return true } }
-    false
-}
+priv fn has_space(s: str) -> bool { std.text.find_byte_from(s, 0, { b => b <= ' ' }) is .Some(_) }
 
 // ---- Asking ----
 
@@ -173,10 +180,10 @@ priv fn rows_for(all: std.sync.Shared<bloodshed.state.Lists>, disk: std.sync.Sha
                     if q.is_empty() { at_rest(lists, files, mut desk, lifts, serial, home, limit, now_ms) }
                     else { root(lists, files, mut desk, c, q, typed, lifts, serial, home, limit, now_ms) }
                 } else if scope == bloodshed.wire.SCOPE_FILES { files_only(files, mut desk, q, lifts, serial, home, limit) }
-                else if scope == bloodshed.wire.SCOPE_WINDOWS { listed(lists.windows, desk, c, lifts, true, limit) }
-                else if scope == bloodshed.wire.SCOPE_PROCESSES { listed(lists.processes, desk, c, lifts, true, limit) }
-                else if scope == bloodshed.wire.SCOPE_COMMANDS { listed(lists.commands, desk, c, lifts, false, limit) }
-                else { [] }
+                else {
+                    let kind = if scope == bloodshed.wire.SCOPE_WINDOWS { bloodshed.wire.KIND_WINDOW } else if scope == bloodshed.wire.SCOPE_PROCESSES { bloodshed.wire.KIND_PROCESS } else { bloodshed.wire.KIND_COMMAND }
+                    listed(lists.of[kind.to_u64()], desk, c, lifts, limit)
+                }
             }
         }
     }
@@ -229,11 +236,11 @@ priv fn find_files(files: bloodshed.files.Files, mut d: bloodshed.state.Desk, q:
     let boosts = file_boosts(files, mut d, lifts, serial)
     let c = bloodshed.files.ask(q)
     d.top.reset(most)
-    bloodshed.files.search(files, c, boosts, mut d.top, mut d.sheet)
+    bloodshed.files.search(files, c, boosts, mut d.top)
     let keys = d.top.drain()
     if typos && keys.is_empty() {
         d.top.reset(most)
-        bloodshed.files.search_typo(files, c, boosts, mut d.top, mut d.sheet)
+        bloodshed.files.search_typo(files, c, boosts, mut d.top)
         keys = d.top.drain()
     }
     keys
@@ -278,52 +285,43 @@ priv fn fit(t: bloodshed.table.Table, i: u64, c: bloodshed.rank.Query, d: bloods
     s
 }
 
-/// A list on its own page. `by_stamp` orders it by stamp when nothing is typed: the front window
-/// and the hungriest process first.
-priv fn listed(t: bloodshed.table.Table, d: bloodshed.state.Desk, c: bloodshed.rank.Query, lifts: Lifted, by_stamp: bool, limit: u64) -> Vec<bloodshed.wire.Row> {
-    let order: Vec<(i64, u64)> = Vec.with_capacity(t.len())
-    if c.is_empty() {
-        for i in 0..t.len() { order.push((if by_stamp { std.num.min(t.items[i].rec.stamp, 0x3FFF_FFFF_FFFF_FFFF).to_i64() } else { lifts.of(t.items[i].id).to_i64() }, i)) }
-    } else {
-        for typos in [false, true] {
-            if !order.is_empty() { break }
-            for i in 0..t.len() {
-                let s = fit(t, i, c, d, typos)
-                if s > 0 { order.push(((s + lifts.of(t.items[i].id)).to_i64(), i)) }
-            }
-        }
-    }
-    order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
-    let out: Vec<bloodshed.wire.Row> = []
-    for o in order {
-        if out.len() == limit { break }
-        let row = record_row(t.kind, t.items[o.1].rec, d)
-        if !c.is_empty() { row.score = o.0.to_i32() }
-        out.push(row)
-    }
-    out
-}
-
-/// The best few of one table for the root page.
-priv fn gather(t: bloodshed.table.Table, d: bloodshed.state.Desk, c: bloodshed.rank.Query, lifts: Lifted, bias: i32, section: u8, most: u64, least: i32, typos: bool, mut out: Vec<Pick>) {
-    let found: Vec<(i32, i32, u64)> = []
-    let room = most
+/// The items of a table that answer, with their scores, best first; of equals the shortest title.
+priv fn ranked(t: bloodshed.table.Table, d: bloodshed.state.Desk, c: bloodshed.rank.Query, lifts: Lifted, bias: i32, least: i32, typos: bool) -> Vec<(i32, u64, u64)> {
+    let found: Vec<(i32, u64, u64)> = []
     for i in 0..t.len() {
         let s = fit(t, i, c, d, typos)
         if s == 0 { continue }
         let lift = lifts.of(t.items[i].id)
         if s < least && lift < 400 { continue }
         let extra = if t.kind == bloodshed.wire.KIND_APP && t.items[i].rec.flags & APP_ACTION != 0 { NEAR_BIAS - 40 } else { bias }
-        found.push((s + extra + lift, -t.items[i].rec.title.len().to_i32(), i))
+        found.push((s + extra + lift, t.items[i].rec.title.len(), i))
     }
-    found.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else if a.1 != b.1 { b.1.cmp(a.1) } else { a.2.cmp(b.2) } }
-    for f in found {
-        if room == 0 { break }
-        room -= 1
-        let row = record_row(t.kind, t.items[f.2].rec, d)
-        row.score = f.0
-        out.push(Pick { score: f.0, section, row })
+    found.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } }
+    found
+}
+
+/// A list on its own page. When nothing is typed the front window, the hungriest process and the
+/// command used most come first.
+priv fn listed(t: bloodshed.table.Table, d: bloodshed.state.Desk, c: bloodshed.rank.Query, lifts: Lifted, limit: u64) -> Vec<bloodshed.wire.Row> {
+    let order: Vec<(i32, u64, u64)> = []
+    if !c.is_empty() {
+        order = ranked(t, d, c, lifts, 0, 1, false)
+        if order.is_empty() { order = ranked(t, d, c, lifts, 0, 1, true) }
+    } else {
+        for i in 0..t.len() { order.push((lifts.of(t.items[i].id), 0, i)) }
+        order.sort_by { a, b =>
+            let (x, y) = (t.items[a.2].rec.stamp, t.items[b.2].rec.stamp)
+            if a.0 != b.0 { b.0.cmp(a.0) } else if x != y { y.cmp(x) } else { a.2.cmp(b.2) }
+        }
     }
+    order.truncate(limit)
+    let out: Vec<bloodshed.wire.Row> = []
+    for o in order {
+        let row = record_row(t.kind, t.items[o.2].rec, d)
+        if !c.is_empty() { row.score = o.0 }
+        out.push(row)
+    }
+    out
 }
 
 /// The part of a tool's key that names it: what follows is the argument it was given this time.
@@ -336,10 +334,12 @@ priv fn root(lists: bloodshed.state.Lists, files: bloodshed.files.Files, mut d: 
     let picks: Vec<Pick> = []
     for typos in [false, true] {
         if typos && !picks.is_empty() { break }
-        gather(lists.apps, d, c, lifts, APP_BIAS, APPS, 6, 1, typos, mut picks)
-        gather(lists.commands, d, c, lifts, NEAR_BIAS, COMMANDS, 5, 1, typos, mut picks)
-        gather(lists.scripts, d, c, lifts, NEAR_BIAS, SCRIPTS_IN, 4, 1, typos, mut picks)
-        gather(lists.windows, d, c, lifts, NEAR_BIAS, WINDOWS, 4, 560, typos, mut picks)
+        for g in ON_ROOT {
+            let t = lists.of[g.kind.to_u64()]
+            let found = ranked(t, d, c, lifts, g.bias, g.least, typos)
+            found.truncate(g.most)
+            for f in found { picks.push(Pick { score: f.0, section: g.section, row: record_row(t.kind, t.items[f.2].rec, d) }) }
+        }
     }
     for (scope, section) in [(bloodshed.wire.SCOPE_SNIPPETS, SNIPPETS), (bloodshed.wire.SCOPE_QUICKLINKS, QUICKLINKS)] {
         let n: u64 = 0
@@ -429,16 +429,13 @@ priv fn at_rest(lists: bloodshed.state.Lists, files: bloodshed.files.Files, mut 
     let out: Vec<bloodshed.wire.Row> = []
     let had: std.Set<u64> = Set.new()
     let snippets: Vec<bloodshed.wire.Row> = []
-    if !used.is_empty() {
-        for r in bloodshed.tools.rows(d.tools, bloodshed.wire.SCOPE_SNIPPETS, "", now_ms) { snippets.push(r.clone()) }
-        for r in bloodshed.tools.rows(d.tools, bloodshed.wire.SCOPE_QUICKLINKS, "", now_ms) { snippets.push(r.clone()) }
+    for scope in [bloodshed.wire.SCOPE_SNIPPETS, bloodshed.wire.SCOPE_QUICKLINKS] {
+        if !used.is_empty() { for r in bloodshed.tools.rows(d.tools, scope, "", now_ms) { snippets.push(r.clone()) } }
     }
     for l in used {
         if out.len() >= std.num.min(8, limit) { break }
         let row: Option<bloodshed.wire.Row> = .None
-        if lists.apps.find(l.id) is .Some(i) { row = .Some(record_row(lists.apps.kind, lists.apps.items[i].rec, d)) }
-        if lists.commands.find(l.id) is .Some(i) { row = .Some(record_row(lists.commands.kind, lists.commands.items[i].rec, d)) }
-        if lists.scripts.find(l.id) is .Some(i) { row = .Some(record_row(lists.scripts.kind, lists.scripts.items[i].rec, d)) }
+        for t in lists.of { if t.find(l.id) is .Some(i) { row = .Some(record_row(t.kind, t.items[i].rec, d)) } }
         for p in d.placed { if p.id == l.id { row = .Some(file_row(files, p.item.to_u64(), home)) } }
         for r in snippets { if bloodshed.wire.row_id(r.kind, r.key) == l.id { row = .Some(r.clone()) } }
         let .Some(r) = row else { continue }
@@ -448,24 +445,26 @@ priv fn at_rest(lists: bloodshed.state.Lists, files: bloodshed.files.Files, mut 
         out.push(r)
     }
     // Nobody has habits on the first day: show what there is to find.
+    let commands = lists.of[bloodshed.wire.KIND_COMMAND.to_u64()]
     for key in ["clipboard", "files", "emoji", "capture", "windows", "text", "settings"] {
         if out.len() >= std.num.min(6, limit) { break }
         let id = bloodshed.wire.row_id(bloodshed.wire.KIND_COMMAND, key)
-        let .Some(i) = lists.commands.find(id) else { continue }
+        let .Some(i) = commands.find(id) else { continue }
         if !had.insert(id) { continue }
-        let row = record_row(bloodshed.wire.KIND_COMMAND, lists.commands.items[i].rec, d)
+        let row = record_row(bloodshed.wire.KIND_COMMAND, commands.items[i].rec, d)
         row.section = SUGGESTIONS
         out.push(row)
     }
+    let known = lists.of[bloodshed.wire.KIND_APP.to_u64()]
     let apps: Vec<(str, u64)> = []
-    for i in 0..lists.apps.len() {
-        let a = lists.apps.items[i]
+    for i in 0..known.len() {
+        let a = known.items[i]
         if a.rec.flags & APP_ACTION == 0 && !had.contains(a.id) { apps.push((std.text.from_utf8_lossy(bloodshed.fold.text(a.rec.title).text), i)) }
     }
     apps.sort_by { a, b => a.0.cmp(b.0) }
     for a in apps {
         if out.len() >= limit { break }
-        let row = record_row(bloodshed.wire.KIND_APP, lists.apps.items[a.1].rec, d)
+        let row = record_row(bloodshed.wire.KIND_APP, known.items[a.1].rec, d)
         row.section = APPS
         out.push(row)
     }

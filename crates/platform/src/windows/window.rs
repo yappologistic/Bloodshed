@@ -3,7 +3,7 @@
 use super::icons;
 use super::process;
 use super::util::{Com, Pixels, failed, text, wait};
-use crate::shared::{Edges, arrange};
+use crate::shared::{Edges, arrange, front_first};
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use ::windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, RECT};
 use ::windows::Win32::Graphics::Dwm::{
@@ -21,12 +21,13 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInpu
 use ::windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use ::windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
-    GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
-    WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_THICKFRAME,
+    AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+    ShowWindowAsync, WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_THICKFRAME,
 };
 use ::windows::core::{BOOL, GUID, IUnknown};
 use std::path::Path;
@@ -201,6 +202,23 @@ fn find(key: &str) -> Result<HWND> {
     Ok(window)
 }
 
+/// Puts our opening window in front as soon as it is there. The toolkit does it only with the first
+/// picture, and until then what is typed goes to the app behind. From here on it waits for us.
+pub fn welcome() {
+    let me = std::process::id();
+    wait(500, || {
+        // A refused request would keep our window behind the others, so ask first.
+        if pid(unsafe { GetForegroundWindow() }) != me
+            && let Some(ours) =
+                top_level().into_iter().find(|w| pid(*w) == me && unsafe { IsWindowVisible(*w) }.as_bool())
+            && unsafe { AllowSetForegroundWindow(me) }.is_ok()
+        {
+            _ = unsafe { SetForegroundWindow(ours) };
+        }
+        pid(unsafe { GetForegroundWindow() }) == me
+    });
+}
+
 /// Checks everything that would make a change to this window silently do nothing.
 fn changeable(window: HWND) -> Result<()> {
     if process::is_above_us(pid(window)) {
@@ -236,9 +254,7 @@ pub fn active_handle() -> Option<HWND> {
 pub fn list(cache: &Path) -> Result<Vec<Record>> {
     let _com = Com::enter();
     let front = active_handle().unwrap_or_default();
-    let all = others();
-    let count = all.len() as u64;
-    Ok(all.into_iter().zip(0..).map(|(w, i)| record(w, front, count - i, cache)).collect())
+    Ok(front_first(others().into_iter().map(|w| record(w, front, 0, cache)).collect()))
 }
 
 pub fn active(cache: &Path) -> Result<Option<Record>> {

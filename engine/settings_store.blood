@@ -17,8 +17,6 @@ pub enum Loaded {
     Blocked { why: str }
 }
 
-pub fn path_in(dir: str, name: str) -> str { std.path.join(dir, name) }
-
 /// Creates `dir` for its owner only. A folder that already exists keeps its permissions.
 pub fn prepare(dir: str) needs { std.sys.Fs } fails { Failed } {
     try {
@@ -39,7 +37,7 @@ pub fn delete(path: str) -> bool needs { std.sys.Fs } {
 }
 
 pub fn load(dir: str, name: str) -> Loaded needs { std.sys.Fs } {
-    let path = path_in(dir, name)
+    let path = std.path.join(dir, name)
     try {
         if !std.sys.Fs.exists(path)? { return .Missing }
         .Text { text: std.sys.Fs.read_text(path)? }
@@ -51,7 +49,7 @@ pub fn load(dir: str, name: str) -> Loaded needs { std.sys.Fs } {
 
 pub fn save(dir: str, name: str, text: str) needs { std.sys.Fs } fails { Failed } {
     try {
-        let file = std.sys.AtomicFile.create(path_in(dir, name), 0o600)?
+        let file = std.sys.AtomicFile.create(std.path.join(dir, name), 0o600)?
         try { file.write_all(std.bytes.of_str(text))? } catch {
             std.sys.IoError { kind, path } => {
                 file.abort()
@@ -62,13 +60,36 @@ pub fn save(dir: str, name: str, text: str) needs { std.sys.Fs } fails { Failed 
     } catch { std.sys.IoError { kind, .. } => fail Failed { message: "$name could not be saved: ${kind.message()}" } }
 }
 
+/// What a file holds, and what the user should know about it.
+pub struct Opened<T> {
+    /// `.None` when there is nothing to read.
+    pub found: Option<T> = .None
+    pub problems: Vec<str> = []
+    /// False when saving would destroy a file that could not be read.
+    pub writable: bool = true
+}
+
+/// Reads one of the files. One that is not what it should be is set aside whole. `what` names it to
+/// the user, as in "Your snippets".
+pub fn open<T: std.Json>(dir: str, name: str, what: str) -> Opened<T> needs { std.sys.Fs } {
+    match load(dir, name) {
+        .Missing => Opened {},
+        .Blocked { why } => Opened { problems: ["$why, so nothing new will be kept until that is put right"], writable: false },
+        .Text { text } => {
+            if (try std.json.decode<T>(text)) is .Ok(found) { return Opened { found: .Some(move found) } }
+            if set_aside(dir, name) is .Some(aside) { return Opened { problems: ["Your $what could not be read. The old file is kept as $aside"] } }
+            Opened { problems: ["Your $what could not be read or moved aside, so nothing new will be kept"], writable: false }
+        },
+    }
+}
+
 /// Renames a file nobody can read to `NAME.broken`, or `.broken-2` and so on, and answers the new
 /// name. `.None` means it could not be moved, and so must not be written over.
-pub fn set_aside(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+priv fn set_aside(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
     for n in 1..100u64 {
         let aside = if n == 1 { "$name.broken" } else { "$name.broken-$n" }
-        if (try std.sys.Fs.exists(path_in(dir, aside))).ok() ?? true { continue }
-        return if (try std.sys.Fs.rename(path_in(dir, name), path_in(dir, aside))) is .Ok(_) { .Some(aside) } else { .None }
+        if (try std.sys.Fs.exists(std.path.join(dir, aside))).ok() ?? true { continue }
+        return if (try std.sys.Fs.rename(std.path.join(dir, name), std.path.join(dir, aside))) is .Ok(_) { .Some(aside) } else { .None }
     }
     .None
 }
@@ -82,19 +103,12 @@ pub fn put_json(mut w: std.json.Writer, name: str, json: str) {
 
 // Helpers for reading a JSON object that people may have edited by hand.
 
-pub fn text_field(v: std.json.Value, key: str) -> Option<str> {
-    let .Some(x) = v.get_view(key) else { return .None }
-    x.as_str()
+pub fn text_or(v: std.json.Value, key: str, other: str) -> str {
+    let .Some(x) = v.get_view(key) else { return other.clone() }
+    x.as_str() ?? other.clone()
 }
-
-pub fn text_or(v: std.json.Value, key: str, other: str) -> str { text_field(v, key) ?? other.clone() }
 
 pub fn number_or(v: std.json.Value, key: str, other: u64) -> u64 {
     let .Some(x) = v.get_view(key) else { return other }
     x.as_u64() ?? other
-}
-
-pub fn flag_or(v: std.json.Value, key: str, other: bool) -> bool {
-    let .Some(x) = v.get_view(key) else { return other }
-    x.as_bool() ?? other
 }

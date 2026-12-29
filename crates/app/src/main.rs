@@ -29,7 +29,7 @@ mod views;
 
 use bloodshed_platform::Platform;
 use desk::{Desk, Slot};
-use rune::{App, AppSpec, RendererKind, Tx, WindowOptions};
+use rune::{App, AppSpec, CpuFirst, RendererKind, Tx, WindowOptions};
 use serde_json::json;
 use state::State;
 use std::sync::Arc;
@@ -56,6 +56,8 @@ fn main() {
     };
     let control = args.first().is_some_and(|a| a == "ctl");
     if !control {
+        // SAFETY: nothing has started a thread yet.
+        unsafe { bloodshed_platform::choose_window() };
         trace::begin();
         thrift::begin();
     }
@@ -65,16 +67,32 @@ fn main() {
     if control && cli::token(&args).is_none() {
         std::process::exit(cli::control(&args, &platform.paths().cache));
     }
+    if control && cli::handed_on() {
+        return;
+    }
+    let turn = cli::turn(&platform.paths().cache);
     // Another copy is running: it has the arguments now and does the rest.
     // A Mac would leave this to its own ways of opening apps, which never deliver a `ctl`.
     if !rune::single_instance_with(ID, rune::SingleInstanceOptions::new().macos_bundled(true)) {
         return;
     }
+    match cli::unreachable(ID) {
+        Some(why) => eprintln!("No start of Bloodshed can reach another, and neither can `bloodshed ctl`: {why}"),
+        None if control => {
+            eprintln!("Bloodshed is not running. Start it with `bloodshed` or `bloodshed --background`.");
+        }
+        None => {}
+    }
     if control {
-        eprintln!("Bloodshed is not running. Start it with `bloodshed` or `bloodshed --background`.");
+        rune::release_instance();
         std::process::exit(1);
     }
+    drop(turn);
     trace::mark("our.alone");
+    // Windows shows no notification of a program it does not know by name.
+    if let Err(e) = rune_notify::register(&rune_notify::Identity::new(ID, "Bloodshed").icon_name(ID)) {
+        eprintln!("Notifications will not show: {e}");
+    }
     let data = desk::data_dir(platform.as_ref());
     let cache = platform.paths().cache;
     bloodshed_forge::keep_in(cache.join("skins"));
@@ -96,21 +114,21 @@ fn main() {
         s.staged = false;
         s
     });
-    let first = app.handle();
-    let app = window(app).app_id(ID).on_ready(move |_| {
-        let (handle, order) = (first.clone(), order.clone());
-        first.update(move |s, tx| {
-            trace::mark("our.ready");
-            tray::start(handle.clone(), tx);
-            trace::mark("our.tray");
-            _ = bloodshed_platform::show_nothing_undrawn();
-            s.host.handle = Some(handle);
-            start(s, tx);
-            trace::mark("our.started");
-            cli::obey(s, order, std::env::var("XDG_ACTIVATION_TOKEN").ok(), None, tx);
-        });
+    // Queued now, this runs as soon as the event loop does. Rune's `on_ready` would wait for the
+    // window's first frame: Windows draws none for a hidden window, so that takes a second, and on
+    // Wayland a window that nobody has opened yet does not even exist, so it never comes.
+    let handle = app.handle();
+    app.handle().update(move |s, tx| {
+        trace::mark("our.ready");
+        tray::start(handle.clone(), tx);
+        trace::mark("our.tray");
+        _ = bloodshed_platform::show_nothing_undrawn();
+        s.host.handle = Some(handle);
+        start(s, tx);
+        trace::mark("our.started");
+        cli::obey(s, order, std::env::var("XDG_ACTIVATION_TOKEN").ok(), None, tx);
     });
-    app.run();
+    window(app).app_id(ID).run();
 }
 
 /// The engine itself, or something that says why there is none.
@@ -133,7 +151,7 @@ pub fn spec() -> AppSpec<State> {
             s.icons.start(waker);
         }),
         poll: Some(state::poll),
-        ..AppSpec::new("Bloodshed", ui::window(1.0), || unreachable!("the state is given"), root)
+        ..AppSpec::new("Bloodshed", ui::Fit::WHOLE.window(), || unreachable!("the state is given"), root)
     }
 }
 
@@ -147,7 +165,12 @@ fn root(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
     if s.stage_here {
         return stage::view(s, cx);
     }
-    ui::view(s, cx)
+    let view = ui::view(s, cx);
+    if solid() {
+        // What the frame leaves open shows the darkest the skin has.
+        return rune::el().w_full().h_full().fill(bloodshed_forge::ink().void).child(view);
+    }
+    view
 }
 
 fn window(app: App<State>) -> App<State> {
@@ -162,10 +185,19 @@ fn window(app: App<State>) -> App<State> {
     if thrift::starts_full() {
         app = app.prewarm_shaders(bloodshed_forge::shaders());
     }
+    if solid() {
+        app = app.cpu_first(CpuFirst::Only);
+    }
     app.accessory()
         .window_options(
             WindowOptions::launcher_panel()
+                .transparent(!solid())
                 .always_on_top(true)
+                // A window manager keeps a window of fixed size at the size it began with, whatever
+                // text size is chosen later. Equal limits, which move along, hold it as firmly.
+                .resizable(cfg!(target_os = "linux"))
+                .min_size(ui::Fit::WHOLE.window())
+                .max_size(ui::Fit::WHOLE.window())
                 .linux(|l| l.skip_taskbar(true))
                 .windows(|w| w.skip_taskbar(true)),
         )
@@ -196,6 +228,12 @@ fn window(app: App<State>) -> App<State> {
             host::settle(s);
             true
         })
+}
+
+/// Whether the window is a plain rectangle. On Windows the processor draws only such windows; one that
+/// shows what is behind it always takes a card, or the slow stand-in for one.
+fn solid() -> bool {
+    cfg!(windows) && thrift::driverless()
 }
 
 /// Once, when the window and its state are there.

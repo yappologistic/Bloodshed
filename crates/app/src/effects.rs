@@ -113,7 +113,7 @@ fn question(s: &mut State, row: u64, action: u16, prompt: String, token: String,
         s.show(None, tx);
         s.search(&title, tx);
         if let Some(list) = s.list_mut() {
-            list.eager = Some(0);
+            list.eager = Some(crate::views::list::Eager::Enter);
         }
         return;
     }

@@ -1,13 +1,13 @@
 //! Protocols that compositors built on wlroots, and several others, offer to every client: the
 //! window list, screen copies and a virtual keyboard.
 
+use super::env::Env;
 use super::limit::{Alarm, reach};
 use super::x11::is_terminal;
 use crate::shared::{bounds, join, meet, outside};
 use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
 use rustix::fs::MemfdFlags;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
@@ -77,8 +77,8 @@ struct Session {
 
 impl Session {
     fn open() -> Result<Self> {
-        let named = |name| std::env::var_os(name).unwrap_or_default();
-        let (stream, alarm) = reach(&Path::new(&named("XDG_RUNTIME_DIR")).join(named("WAYLAND_DISPLAY")))
+        let env = Env::read();
+        let (stream, alarm) = reach(&env.runtime.unwrap_or_default().join(env.wayland.unwrap_or_default()))
             .map_err(|e| Failure::Failed(format!("Could not reach the Wayland compositor: {e}")))?;
         let connection = Connection::from_socket(stream).map_err(broken)?;
         let (globals, queue) = registry_queue_init::<State>(&connection).map_err(broken)?;

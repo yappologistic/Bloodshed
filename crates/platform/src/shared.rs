@@ -2,7 +2,7 @@
 //! built and tested everywhere, whichever system uses it.
 #![allow(dead_code, reason = "each system uses its own part")]
 
-use crate::{Bitmap, Display, Failure, Rect, Result};
+use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
 
 /// Makes what a system says about its displays hold together: each has a size and a scale, its work
 /// area lies inside it, and exactly one is the primary, which comes first.
@@ -70,6 +70,19 @@ pub fn beside_panels(monitor: Rect, whole: Rect, panels: &[[i64; 12]]) -> Rect {
         }
     }
     free
+}
+
+/// Windows as they lie, front to back, with the active one first and higher stamps nearer the front.
+/// Systems answer for the order and for the active window separately, and while one comes forward
+/// the two disagree.
+pub fn front_first(mut all: Vec<Record>) -> Vec<Record> {
+    if let Some(at) = all.iter().position(|w| w.flags & flag::ACTIVE != 0) {
+        all[..=at].rotate_right(1);
+    }
+    for (stamp, window) in (1..).zip(all.iter_mut().rev()) {
+        window.stamp = stamp;
+    }
+    all
 }
 
 /// Where a window of this size hangs: in the middle, `top` below the upper edge, and inside.
@@ -147,14 +160,6 @@ pub fn crop(picture: Bitmap, all: Rect, area: Rect) -> Result<Bitmap> {
 
 pub fn outside() -> Failure {
     Failure::Failed("That area is outside the screen.".into())
-}
-
-pub fn size(bytes: u64) -> String {
-    match bytes as f64 / 1_048_576.0 {
-        mb if mb >= 1024.0 => format!("{:.1} GB", mb / 1024.0),
-        mb if mb >= 10.0 => format!("{mb:.0} MB"),
-        mb => format!("{mb:.1} MB"),
-    }
 }
 
 pub fn duration(seconds: u64) -> String {
@@ -318,6 +323,28 @@ mod tests {
     }
 
     #[test]
+    fn the_active_window_is_first_and_the_rest_keep_their_order() {
+        // Every place among up to six windows, and none.
+        for count in 0..=6 {
+            for active in 0..=count {
+                let window = |i: usize| Record {
+                    key: i.to_string(),
+                    stamp: [7, 0, 7, 3, 9, 1][i],
+                    flags: if i == active { flag::ACTIVE | flag::MINIMIZED } else { flag::MINIMIZED },
+                    ..Record::default()
+                };
+                let all = front_first((0..count).map(window).collect());
+                let mut want: Vec<_> = (0..count).filter(|i| *i != active).map(|i| i.to_string()).collect();
+                if active < count {
+                    want.insert(0, active.to_string());
+                }
+                assert_eq!(all.iter().map(|w| w.key.clone()).collect::<Vec<_>>(), want);
+                assert!(all.windows(2).all(|w| w[0].stamp > w[1].stamp), "nearer the front is higher");
+            }
+        }
+    }
+
+    #[test]
     fn a_window_of_any_size_hangs_inside_any_display() {
         let mut dice = Dice(5);
         for _ in 0..20_000 {
@@ -349,7 +376,6 @@ mod tests {
 
     #[test]
     fn numbers_read_well() {
-        assert_eq!([size(5_000_000), size(314_572_800), size(3 << 30)], ["4.8 MB", "300 MB", "3.0 GB"]);
         assert_eq!([duration(9), duration(192), duration(7_500)], ["9s", "3m 12s", "2h 05m"]);
     }
 

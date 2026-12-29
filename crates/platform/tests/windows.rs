@@ -60,6 +60,8 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wp: WPARAM, lp: 
             WM_SETFOCUS if !edit.is_invalid() => {
                 _ = SetFocus(Some(edit));
             }
+            // What comes before the field has the focus belongs in it all the same.
+            WM_CHAR => _ = SendMessageW(edit, message, Some(wp), Some(lp)),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, message, wp, lp),
         }
@@ -110,11 +112,22 @@ fn the_small_app() {
             None,
         )
         .unwrap();
-        _ = ShowWindow(window, SW_SHOW);
-        _ = UpdateWindow(window);
+        if kind == "slow" {
+            RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9.0.into()).unwrap();
+        } else {
+            _ = ShowWindow(window, SW_SHOW);
+            _ = UpdateWindow(window);
+        }
         println!("\nready {:x}", window.0 as usize);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.message == WM_HOTKEY {
+                // As the toolkit does it: shown, but in front only once the first picture is drawn.
+                std::thread::spawn(|| bloodshed_platform::welcome(0.0));
+                _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                std::thread::sleep(Duration::from_millis(400));
+                _ = SetForegroundWindow(window);
+            }
             _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
@@ -311,6 +324,30 @@ fn press(code: VIRTUAL_KEY, up: bool) {
     let ki = KEYBDINPUT { wVk: code, dwFlags: flags, ..Default::default() };
     let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } };
     assert_eq!(unsafe { SendInput(&[input], size_of::<INPUT>() as i32) }, 1);
+}
+
+#[test]
+fn letters_typed_while_our_window_still_draws_are_not_lost() {
+    let _desk = desk();
+    let os = current();
+    let behind = App::open("app:Behind");
+    let slow = App::open("slow:Slow");
+    os.focus_window(&behind.key).unwrap();
+    let chord = [VK_LCONTROL, VK_LMENU, VK_F9];
+    chord.iter().for_each(|key| press(*key, false));
+    chord.iter().rev().for_each(|key| press(*key, true));
+    std::thread::sleep(Duration::from_millis(80));
+    for key in [VK_A, VK_B, VK_C] {
+        press(key, false);
+        press(key, true);
+    }
+    if is_wine() {
+        // It drops what is typed before a new front window has read that it is one.
+        std::thread::sleep(Duration::from_millis(600));
+        return assert_eq!(behind.edit_text(), "");
+    }
+    until("the letters", || slow.edit_text().len() + behind.edit_text().len() == 3);
+    assert_eq!((slow.edit_text(), behind.edit_text()), ("abc".into(), String::new()));
 }
 
 #[test]

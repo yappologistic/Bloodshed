@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 // What the Windows desktop test needs to see. packaging/lint.ps1 compiles it on every push.
@@ -12,6 +13,7 @@ public static class Desk {
   [DllImport("user32")] static extern bool EnumWindows(Each each, IntPtr extra);
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int room);
   [DllImport("user32")] static extern bool GetWindowRect(IntPtr window, out RECT box);
   [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
   [DllImport("user32")] static extern int GetSystemMetrics(int what);
@@ -33,6 +35,18 @@ public static class Desk {
       return true;
     }, IntPtr.Zero);
     return best;
+  }
+
+  // Whether a process has a file window of the system open.
+  public static bool Asking(int process) {
+    bool found = false;
+    EnumWindows((window, extra) => {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      var kind = new StringBuilder(32); GetClassNameW(window, kind, kind.Capacity);
+      if (owner == process && IsWindowVisible(window) && kind.ToString() == "#32770") found = true;
+      return true;
+    }, IntPtr.Zero);
+    return found;
   }
 
   static Bitmap Grab(Rectangle area) {

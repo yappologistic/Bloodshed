@@ -26,7 +26,7 @@ pub fn over(desk: crate::desk::Desk) -> State {
     s.settings.first_run_done = true;
     s.colors = ["#C4122B", "#1E6F5C", "#F2C14E", "#2D3142", "#EDE6DA", "#7A4988"].map(str::to_owned).to_vec();
     s.requery();
-    s.call(crate::desk::Slot::Commands, crate::api::name::COMMAND_LIST, crate::state::nothing());
+    s.call(crate::desk::Slot::Commands, crate::api::name::COMMAND_LIST, serde_json::json!({}));
     s.displays = machine::displays();
     s
 }
@@ -95,6 +95,7 @@ scenes! {
     "root-error" => |s, _| typed(s, "!broken"),
     "root-low" => |s, _| s.settings.quality = crate::api::QualityChoice::Low,
     "root-large" => |s, _| s.settings.text_scale = 1.3,
+    "root-small-screen" => |s, _| s.displays[0].work_area.h = 560,
     "actions" => |s, tx| { typed(s, "fi"); settle(s, tx); crate::input::open_actions(s, tx); },
     "actions-nothing" => |s, tx| { crate::input::open_actions(s, tx); if let Some(a) = &mut s.actions { a.query = field("dance"); } },
     "hold" => |s, tx| hold(s, false, tx),
@@ -129,10 +130,10 @@ scenes! {
     "qr-empty" => |s, tx| open(s, "qr", tx),
     "color" => |s, tx| open(s, "color", tx),
     "color-empty" => |s, tx| { s.colors.clear(); open(s, "color", tx); },
-    "rename" => |s, tx| { open(s, "rename", tx); if let Page::Rename(p) = s.page_mut() { p.find = field("IMG_"); p.replace = field("Lisbon "); } views::rename::add(s, &machine::photos()); },
-    "rename-clash" => |s, tx| { open(s, "rename", tx); if let Page::Rename(p) = s.page_mut() { p.find = field("clash"); } views::rename::add(s, &machine::photos()); },
+    "rename" => |s, tx| { open(s, "rename", tx); if let Page::Rename(p) = s.page_mut() { p.find = field("IMG_"); p.replace = field("Lisbon "); } views::rename::add(s, &machine::photos(), tx); },
+    "rename-clash" => |s, tx| { open(s, "rename", tx); if let Page::Rename(p) = s.page_mut() { p.find = field("clash"); } views::rename::add(s, &machine::photos(), tx); },
     "rename-empty" => |s, tx| open(s, "rename", tx),
-    "resize" => |s, tx| { open(s, "resize", tx); views::resize::images(s, machine::pictures(), 1); if let Page::Resize(p) = s.page_mut() { p.width = field("1200"); } },
+    "resize" => |s, tx| { open(s, "resize", tx); views::resize::images(s, machine::pictures(), 1, tx); if let Page::Resize(p) = s.page_mut() { p.width = field("1200"); } },
     "resize-empty" => |s, tx| open(s, "resize", tx),
     "hosts" => |s, tx| hosts(s, tx),
     "hosts-edit" => |s, tx| { hosts(s, tx); settle(s, tx); if let Some(ev) = ui::event("enter") { views::hosts::keys(s, &ev, tx); } },

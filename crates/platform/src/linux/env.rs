@@ -5,6 +5,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Where `WAYLAND_DISPLAY` waits while our own window goes through X11.
+const ASIDE: &str = "BLOODSHED_WAYLAND_DISPLAY";
+/// The user's way out: with `wayland` in it, our window stays off X11.
+const BACKEND: &str = "BLOODSHED_BACKEND";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
     X11,
@@ -16,6 +21,12 @@ pub enum Session {
     Wayland,
     /// No display at all, such as an SSH login.
     Headless,
+}
+impl Session {
+    /// Its displays are measured in physical pixels. Every other session divides by the scale first.
+    pub fn counts_pixels(self) -> bool {
+        self == Self::X11
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +45,10 @@ pub struct Env {
     pub locales: Vec<String>,
     pub terminal: Option<String>,
     pub session: Session,
+    /// The compositor's socket, also while our own window keeps clear of it.
+    pub wayland: Option<OsString>,
+    /// Whether our own window is one of X11's, which says nothing about anybody else's.
+    pub x11_window: bool,
     pub sway: Option<PathBuf>,
     pub hyprland: Option<String>,
 }
@@ -79,7 +94,11 @@ impl Env {
         let is = |name: &str| desktops.iter().any(|d| d.eq_ignore_ascii_case(name));
         let sway = dir("SWAYSOCK");
         let hyprland = text("HYPRLAND_INSTANCE_SIGNATURE");
-        let session = if text("WAYLAND_DISPLAY").is_some() {
+        let given = |name: &str| var(name).filter(|v| !v.is_empty());
+        let native = given("WAYLAND_DISPLAY");
+        let x11_window = native.is_none() && text("DISPLAY").is_some();
+        let wayland = native.or_else(|| given(ASIDE));
+        let session = if wayland.is_some() {
             if sway.is_some() {
                 Session::Sway
             } else if hyprland.is_some() {
@@ -108,6 +127,8 @@ impl Env {
             data_dirs,
             desktops,
             session,
+            wayland,
+            x11_window,
             sway,
             hyprland,
         }
@@ -147,6 +168,26 @@ impl Env {
     }
 }
 
+/// GNOME lets a window of Wayland's own neither say where it goes, nor stay on top, nor see what is
+/// copied while it is hidden. One of X11's may do all that, so ours is one there, if X11 answers.
+///
+/// # Safety
+/// No other thread may exist yet, because this changes the environment.
+pub unsafe fn choose_window(x11_answers: impl FnOnce() -> bool) {
+    let env = Env::read();
+    let Some(wayland) = env.wayland else { return };
+    if env.session != Session::Gnome || env.x11_window || std::env::var_os(BACKEND).is_some_and(|v| v == "wayland") {
+        return;
+    }
+    if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) && x11_answers() {
+        // SAFETY: the caller sees to it.
+        unsafe {
+            std::env::set_var(ASIDE, wayland);
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+    }
+}
+
 /// A command in the user's own environment. Everything we start has to be made here.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
@@ -156,12 +197,16 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 
 /// Takes back what our own start put into the environment.
 pub fn clean(command: &mut Command) {
-    for name in ours(|name| std::env::var_os(name)) {
-        command.env_remove(name);
+    for (name, value) in undo(|name| std::env::var_os(name)) {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
     }
 }
 
-fn ours(var: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = &'static str> {
+/// What to set, or to remove, so that nothing of ours is left.
+fn undo(var: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = (&'static str, Option<OsString>)> {
     // We hid the graphics drivers from ourselves. A value the user set is theirs, and stays.
     let drivers = DRIVER_VARIABLES.into_iter().filter(|name| var(name).is_some_and(|value| value == NO_DRIVER));
     let drivers: Vec<_> = drivers.collect();
@@ -169,7 +214,9 @@ fn ours(var: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = &'static
     let image: &[_] = if var("APPDIR").is_some() { &["APPDIR", "APPIMAGE", "ARGV0", "OWD"] } else { &[] };
     // Good for one start, which was ours.
     let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
-    drivers.into_iter().chain(image.iter().copied()).chain(token)
+    let wayland = var(ASIDE).map(|value| ("WAYLAND_DISPLAY", Some(value)));
+    let gone = drivers.into_iter().chain(image.iter().copied()).chain(token).chain([ASIDE]);
+    gone.map(|name| (name, None)).chain(wayland)
 }
 
 fn runnable(path: &Path) -> bool {
@@ -249,10 +296,11 @@ mod tests {
         const IMAGE: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
         const TOKEN: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
         // Every way of starting us, with every choice of what the user had set before.
-        let names = [DRIVER_VARIABLES[0], DRIVER_VARIABLES[1], "OWD", "ARGV0", "LD_LIBRARY_PATH", "HOME"];
-        for case in 0..1u32 << (names.len() + 3) {
+        let names =
+            [DRIVER_VARIABLES[0], DRIVER_VARIABLES[1], "OWD", "ARGV0", "LD_LIBRARY_PATH", "HOME", "WAYLAND_DISPLAY"];
+        for case in 0..1u32 << (names.len() + 4) {
             let on = |bit: usize| case >> bit & 1 == 1;
-            let (appimage, token, hides) = (on(6), on(7), on(8));
+            let (appimage, token, hides, through_x11) = (on(7), on(8), on(9), on(10));
             let odd = OsString::from_vec(vec![b'/', 0xff, b' ', b'=', case as u8 | 1]);
             let own = |(i, name): (usize, &'static str)| {
                 (on(i) && !(appimage && IMAGE.contains(&name))).then(|| (name, odd.clone()))
@@ -268,9 +316,15 @@ mod tests {
             if hides && !DRIVER_VARIABLES.iter().any(|name| running.contains_key(name)) {
                 running.extend(DRIVER_VARIABLES.map(|name| (name, NO_DRIVER.into())));
             }
+            if through_x11 && let Some(display) = running.remove("WAYLAND_DISPLAY") {
+                running.insert(ASIDE, display);
+            }
             let mut child = running.clone();
-            for name in ours(|name| running.get(name).cloned()) {
-                child.remove(name);
+            for (name, value) in undo(|name| running.get(name).cloned()) {
+                match value {
+                    Some(value) => child.insert(name, value),
+                    None => child.remove(name),
+                };
             }
             assert_eq!(child, user, "started with {running:?}");
         }
@@ -304,6 +358,20 @@ mod tests {
         assert_eq!(of(&[("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", "KDE")]), Session::KWin);
         assert_eq!(of(&[("WAYLAND_DISPLAY", "wayland-1"), ("SWAYSOCK", "/run/sway.sock")]), Session::Sway);
         assert_eq!(of(&[]), Session::Headless);
+
+        // Our window may go through X11. The session is the same as before.
+        let gnome = [("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "GNOME")];
+        let native = env(&[&gnome[..], &[("WAYLAND_DISPLAY", "wayland-0")]].concat());
+        let through = env(&[&gnome[..], &[(ASIDE, "wayland-0")]].concat());
+        assert_eq!((native.session, native.x11_window), (Session::Gnome, false));
+        assert_eq!((through.session, through.x11_window), (Session::Gnome, true));
+        assert_eq!(native.wayland, through.wayland);
+        assert!(!through.session.counts_pixels(), "GNOME still says how large its displays are");
+        assert!(of(&[("DISPLAY", ":0")]).counts_pixels());
+        for desktop in ["ubuntu:GNOME", "KDE", "COSMIC"] {
+            let wayland = of(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", desktop)]);
+            assert!(!wayland.counts_pixels(), "{desktop}");
+        }
     }
 
     #[test]

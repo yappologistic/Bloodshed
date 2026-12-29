@@ -147,7 +147,7 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
                     }),
             );
         }
-        left = left.child(text("Picked before").font(look::HEAD).color(ink().ash)).child(kept);
+        left = left.child(look::head("Picked before").color(ink().ash)).child(kept);
     }
     let mut list = col()
         .key("formats")

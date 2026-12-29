@@ -156,6 +156,46 @@ echo "ctl quit: exit code $asked after $answered ms. The app: exit code $code af
 [ "$asked$code" = 00 ] || die "quitting went wrong"
 [ "$ended" -le 1000 ] || die "quitting took $ended ms; 1000 is the most"
 pid=
+
+# The file windows come from the desktop's portal, over a session bus. Not every machine has them.
+portals=$(grep -ls 'impl\.portal\.FileChooser' /usr/share/xdg-desktop-portal/portals/*.portal || true)
+if [ -n "$portals" ] && command -v dbus-daemon >/dev/null; then
+  say "export and import"
+  { read -r DBUS_SESSION_BUS_ADDRESS; read -r bus; } < <(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+  export DBUS_SESSION_BUS_ADDRESS; started+=("$bus")
+  "$app" >"$out/files.log" 2>&1 & pid=$!
+  wait_for 40 "the window appears" window
+  wait_for 20 "the app answers" ask ctl show
+  asking() { xdotool search --onlyvisible --name "^$1\$" | grep .; }
+  closed() { ! asking "$1"; }
+  # choose BUTTON TITLE FILE SHOT: presses one of the two buttons on the page for exports, and answers the
+  # system's file window with a file.
+  choose() {
+    ask ctl run export-settings; sleep 1
+    for _ in $(seq "$1"); do xdotool key Tab; sleep 0.2; done
+    xdotool key Return
+    wait_for 30 "the file window $2 opens" asking "$2"
+    sleep 1; xdotool key ctrl+a; xdotool type --delay 20 "$3"; sleep 0.5; shot "$4"
+    xdotool key Return
+    wait_for 15 "the file window $2 closes" closed "$2"
+  }
+  file=$work/exported.json
+  choose 1 "Export settings" "$file" export
+  wait_for 10 "the exported file" test -s "$file"
+  echo "exported $(wc -c <"$file") bytes"
+  grep -q '"bloodshed": 1' "$file" || die "the exported file is not an export"
+  # What comes back has to be what the file says, so it gets something the app does not have yet.
+  sed -i 's/"snippets": \[\]/"snippets": [{"name":"Brought back","keyword":"back","text":"From the file"}]/' "$file"
+  grep -q "Brought back" "$file" || die "the exported file has no empty list of snippets"
+  choose 2 "Import settings" "$file" import
+  found() { ask ctl query "Brought back" | grep -q "Brought back"; }
+  wait_for 10 "the imported snippet" found
+  shot imported
+  ask ctl quit; wait "$pid" || die "the app ended with code $?"
+  pid=
+else
+  echo "no portal with file windows here, so export and import were not tried"
+fi
 if [ -n "${video:-}" ]; then kill -INT "$video"; wait "$video" 2>/dev/null || true; fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   echo "**Linux**: window after $first ms, picture $drawn ms later, quit in $ended ms, $memory MB while hidden, $used CPU ticks in 4 s at rest" >>"$GITHUB_STEP_SUMMARY"

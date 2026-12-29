@@ -69,6 +69,7 @@ impl Page {
 /// The list of what a row can do.
 #[derive(Default)]
 pub struct Actions {
+    pub row: u64,
     pub query: rune::TextEdit,
     pub sel: usize,
 }
@@ -97,6 +98,8 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub bad: bool,
+    /// How long it stays, in seconds.
+    long: f64,
     pub until: f64,
 }
 
@@ -134,6 +137,8 @@ pub struct State {
     pub seq: u64,
     pub stage: Option<Box<crate::stage::Stage>>,
     pub displays: Vec<bloodshed_platform::Display>,
+    /// Their frames count physical pixels, not the units our window is measured in.
+    pub physical: bool,
     /// The saved settings have been read.
     pub read: bool,
     pub keep_awake: bool,
@@ -165,8 +170,8 @@ pub struct State {
     pub dressed: bloodshed_forge::Skin,
     /// What it was drawn in when the last change was heard.
     worn: bloodshed_forge::Skin,
-    /// The text size the window was last sized for.
-    sized: f32,
+    /// What the window was last sized to.
+    sized: (f32, f32),
     /// What the engine could not do when it started, in words.
     pub problems: Vec<String>,
     /// The saved settings have arrived.
@@ -221,6 +226,7 @@ impl State {
             seq: 0,
             stage: None,
             displays: vec![],
+            physical: bloodshed_platform::frames_are_physical(),
             read: false,
             keep_awake: false,
             hotkey_trouble: None,
@@ -245,7 +251,7 @@ impl State {
             back_out: false,
             dressed: bloodshed_forge::Skin::Garnet,
             worn: bloodshed_forge::Skin::Garnet,
-            sized: 1.0,
+            sized: crate::ui::Fit::WHOLE.window(),
         }
     }
 
@@ -266,7 +272,7 @@ impl State {
     pub fn full_waits(&self) -> bool {
         use api::QualityChoice::{Auto, Full};
         let will = match self.settings.quality {
-            Full => cfg!(target_os = "linux"),
+            Full => true,
             Auto => self.card,
             _ => false,
         };
@@ -301,8 +307,8 @@ impl State {
     pub fn forge_ahead(&mut self) {
         let Some(screen) = self.displays.iter().find(|d| d.primary).or(self.displays.first()) else { return };
         if self.read && !(self.visible && self.staged) {
-            let scale = screen.scale as f32 * crate::ui::scale(self);
-            self.frame.prepare(crate::look::of(self), crate::ui::PANEL, scale);
+            let fit = crate::ui::fit(self);
+            self.frame.prepare(crate::look::of(self), fit.panel, screen.scale as f32 * fit.scale);
             // With a show waiting for it, it is needed now.
             if !self.visible {
                 bloodshed_forge::picture::rest();
@@ -345,7 +351,7 @@ impl State {
     pub fn requery(&mut self) {
         let seq = self.next_seq();
         let Some(list) = self.list_mut() else { return };
-        list.asked = seq;
+        list.ask(seq);
         // An empty question is answered from memory; blood runs for the ones being typed.
         let typed = !list.query.text.is_empty();
         let (scope, text) = (list.scope, list.query.text.clone());
@@ -387,6 +393,10 @@ impl State {
     }
 
     pub fn push(&mut self, page: Page, tx: &mut Tx) {
+        // What was pressed on the page below and still waits is not wanted any more.
+        if let Some(list) = self.list_mut() {
+            list.eager = None;
+        }
         tx.focus(page.first_focus(), false);
         self.actions = None;
         self.hold = None;
@@ -518,6 +528,10 @@ impl State {
             self.host.ask(Ask::Focus);
         }
         tx.focus(self.page().first_focus(), false);
+        if let Some(toast) = self.toast.as_mut().filter(|t| t.until == f64::INFINITY) {
+            toast.until = tx.clock() + toast.long;
+            tx.wake_at(toast.until);
+        }
         crate::index::windows(self);
         // Nobody tells us what changes on disk. Asking again costs little, but not on every show.
         if self.files_seen.is_some_and(|then| tx.clock() - then >= FILES_AGE) {
@@ -572,13 +586,31 @@ impl State {
             self.knock.strike(self.reduced_motion());
         }
         let words = title.len() + body.len();
-        let until = tx.clock() + 2.4 + (words as f64 * 0.045).min(5.0);
+        let long = 2.4 + (words as f64 * 0.045).min(5.0);
+        // A failure waits until the window is shown again, and is told outside of it meanwhile.
+        let unseen = bad && !self.visible;
+        let until = if unseen { f64::INFINITY } else { tx.clock() + long };
         tx.announce(
             format!("{title}. {body}"),
             if bad { rune::LiveRegion::Assertive } else { rune::LiveRegion::Polite },
         );
-        tx.wake_at(until);
-        self.toast = Some(Toast { title, body, bad, until });
+        if unseen {
+            crate::host::notify("bloodshed.failure", &title, &body, false);
+        } else {
+            tx.wake_at(until);
+        }
+        self.toast = Some(Toast { title, body, bad, long, until });
+    }
+    /// What was chosen in a window of the system's. None when nothing was; that the window did not
+    /// open at all is said. That window had the keyboard, which not every desktop hands back.
+    pub fn picked<T>(&mut self, answer: Result<Option<T>, rune::FileDialogError>, tx: &mut Tx) -> Option<T> {
+        if self.visible {
+            self.host.ask(Ask::Focus);
+        }
+        answer.unwrap_or_else(|e| {
+            self.complain("The file window did not open", e.to_string(), tx);
+            None
+        })
     }
 }
 
@@ -633,9 +665,11 @@ pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
     if s.visible && now - s.touched >= bloodshed_forge::Omens::DRIES_AFTER {
         s.dry(true);
     }
-    if s.sized != s.settings.text_scale {
-        s.sized = s.settings.text_scale;
-        tx.resize_window(crate::ui::window(s.sized));
+    let window = crate::ui::fit(s).window();
+    if s.sized != window {
+        s.sized = window;
+        tx.set_window_size_limits(Some(window), Some(window));
+        tx.resize_window(window);
         changed = true;
     }
     changed |= s.dress(tx);
@@ -726,9 +760,4 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
         }
         News::AppsChanged => crate::index::apps(s),
     }
-}
-
-/// `json!({})`, spelled once.
-pub fn nothing() -> Value {
-    json!({})
 }

@@ -210,45 +210,20 @@ impl Indexer {
     /// Reads what changed under `roots` since the last time, then swaps the new list in and saves
     /// it for the next start. Queries go on meanwhile, with the list they had.
     pub fn refresh(&self, roots: &[PathBuf], now_ms: u64) -> Result<Indexed> {
-        let mut json = String::from("{\"roots\":[");
-        for (i, root) in roots.iter().filter_map(|r| r.to_str()).enumerate() {
-            if i > 0 {
-                json.push(',');
-            }
-            quote(&mut json, root);
-        }
-        json.push_str("]}");
+        let roots: Vec<_> = roots.iter().filter_map(|r| r.to_str()).collect();
+        let json = serde_json::json!({ "roots": roots }).to_string();
         let (name, mut out) = ("files.refresh", vec![0; 256]);
         // SAFETY: as in `query`.
         let reply = fill(self.handle.0, &mut out, |h, out, len| unsafe {
             bs_call(h, now_ms, name.as_ptr(), name.len(), json.as_ptr(), json.len(), out, len)
         })?;
-        let reply = std::str::from_utf8(reply).map_err(|_| garbled())?;
-        let number = |key: &str| -> Option<u64> {
-            let rest = reply.split_once(key)?.1.strip_prefix("\":")?;
-            rest[..rest.find(|c: char| !c.is_ascii_digit())?].parse().ok()
-        };
-        match (number("\"files"), number("\"bytes")) {
-            (Some(files), Some(bytes)) => Ok(Indexed { files, bytes, saved: reply.contains("\"saved\":true") }),
-            _ => Err(EngineError { code: -2, message: reply.to_owned() }),
+        let reply: serde_json::Value = serde_json::from_slice(reply).map_err(|_| garbled())?;
+        let done = &reply["ok"];
+        match (done["files"].as_u64(), done["bytes"].as_u64(), done["saved"].as_bool()) {
+            (Some(files), Some(bytes), Some(saved)) => Ok(Indexed { files, bytes, saved }),
+            _ => Err(EngineError { code: -2, message: reply.to_string() }),
         }
     }
-}
-
-fn quote(out: &mut String, text: &str) {
-    use std::fmt::Write;
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if c < ' ' => write!(out, "\\u{:04x}", c as u32).expect("a String takes everything"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 // ---- The wire ----
@@ -447,10 +422,8 @@ mod tests {
         let indexer = e.indexer();
         let work = std::thread::spawn(move || {
             for _ in 0..20 {
-                {
-                    let found = indexer.refresh(std::slice::from_ref(&root), NOW).unwrap();
-                    assert_eq!((found.files, found.saved), (300, true));
-                }
+                let found = indexer.refresh(std::slice::from_ref(&root), NOW).unwrap();
+                assert_eq!((found.files, found.saved), (300, true));
             }
         });
         while !work.is_finished() {

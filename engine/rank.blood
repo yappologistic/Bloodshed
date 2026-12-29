@@ -101,20 +101,30 @@ pub fn letter_bit(b: u8) -> u64 {
     else { 36 + (b % 28).to_u64() }
 }
 
+/// What each byte adds to a mask of letters. A space adds nothing.
+priv const MASKS: [u64; 256] = masks()
+
+@overflow(wrap)
+priv fn masks() -> [u64; 256] {
+    let out: [u64; 256] = [0; 256]
+    for b in 0u64..256 { if b != 32 { out[b] = 1u64 << letter_bit(b.to_u8()) } }
+    out
+}
+
+@overflow(wrap)
 pub fn mask_of(folded: [u8]) -> u64 {
     let m: u64 = 0
-    for b in folded {
-        if b != ' ' { m |= 1u64 << letter_bit(b) }
-    }
+    for b in folded { m |= MASKS[b.to_u64()] }
     m
 }
 
 /// Letters that begin a word within the first 64 bytes.
+@overflow(wrap)
 pub fn initials_of(folded: [u8], starts: u64) -> u64 {
     let m: u64 = 0
     let left = starts
     while left != 0 {
-        m |= 1u64 << letter_bit(folded[left.trailing_zeros()])
+        m |= MASKS[folded[left.trailing_zeros()].to_u64()]
         left &= left - 1
     }
     m

@@ -1,6 +1,6 @@
 //! Processes through libproc, and ending one safely.
 
-use crate::shared::{duration, size};
+use crate::shared::duration;
 use crate::{Failure, Record, Result, flag};
 use libc::{PROC_PIDT_SHORTBSDINFO, PROC_PIDTASKINFO, c_int, proc_bsdshortinfo, proc_taskinfo};
 
@@ -75,13 +75,8 @@ pub fn list() -> Result<Vec<Record>> {
                 title: name,
                 subtitle: task.as_ref().map_or_else(
                     || "System process".into(),
-                    |t| {
-                        format!(
-                            "{}, {} CPU",
-                            size(t.pti_resident_size),
-                            duration(seconds(t.pti_total_user + t.pti_total_system))
-                        )
-                    },
+                    // Its memory is the stamp, and is shown from that.
+                    |t| format!("{} CPU", duration(seconds(t.pti_total_user + t.pti_total_system))),
                 ),
                 icon: bundle(&path).unwrap_or(&path).into(),
                 keywords: format!("{pid} {path}"),

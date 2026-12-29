@@ -2,7 +2,7 @@
 //! titles, focusing and moving goes through Accessibility, which the user has to allow.
 
 use super::server::{Server, on_main};
-use crate::shared::{arrange, flipped};
+use crate::shared::{arrange, flipped, front_first};
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
@@ -287,15 +287,7 @@ pub fn list(server: Server) -> Result<Vec<Record>> {
         }
     }
     out.sort_by_key(|(place, _)| *place);
-    let count = out.len() as u64;
-    Ok(out
-        .into_iter()
-        .enumerate()
-        .map(|(i, (_, mut r))| {
-            r.stamp = count - i as u64;
-            r
-        })
-        .collect())
+    Ok(front_first(out.into_iter().map(|(_, window)| window).collect()))
 }
 
 pub fn active(server: Server) -> Result<Option<Record>> {

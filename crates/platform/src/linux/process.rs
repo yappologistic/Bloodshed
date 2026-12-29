@@ -1,6 +1,6 @@
 //! The process list from `/proc`, and ending one safely.
 
-use crate::shared::{duration, size};
+use crate::shared::duration;
 use crate::{Failure, Record, Result, flag};
 use rustix::process::{Pid, PidfdFlags, Signal, geteuid, pidfd_open, pidfd_send_signal};
 use std::os::unix::fs::MetadataExt;
@@ -59,7 +59,8 @@ pub fn list() -> Result<Vec<Record>> {
             let foreign = owner(pid)? != me;
             Some(Record {
                 key: pid.to_string(),
-                subtitle: format!("{}, {} CPU", size(stat.resident), duration(stat.cpu_seconds)),
+                // Its memory is the stamp, and is shown from that.
+                subtitle: format!("{} CPU", duration(stat.cpu_seconds)),
                 // The path only: arguments may hold passwords, and this text is searched and shown.
                 keywords: format!("{pid} {program}"),
                 icon: name.clone(),
@@ -154,7 +155,10 @@ mod tests {
     fn this_process_is_listed_with_its_memory() {
         let all = list().unwrap();
         let me = all.iter().find(|r| r.key == std::process::id().to_string()).unwrap();
-        assert!(me.stamp > 1_000_000 && me.flags == 0 && me.keywords.contains('/'), "{me:?}");
+        assert!(
+            me.stamp > 1_000_000 && !me.subtitle.contains("MB") && me.flags == 0 && me.keywords.contains('/'),
+            "{me:?}"
+        );
         assert!(all.windows(2).all(|w| w[0].stamp >= w[1].stamp));
     }
 

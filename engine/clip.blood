@@ -44,27 +44,10 @@ pub struct Opened {
 }
 
 pub fn open(dir: str) -> Opened needs { std.sys.Fs } {
-    let out = Opened { clips: [], problems: [], writable: true }
-    let text = match bloodshed.store.load(dir, FILE) {
-        .Missing => return out,
-        .Blocked { why } => {
-            out.problems.push("$why, so new copies will not be kept until that is put right")
-            out.writable = false
-            return out
-        },
-        .Text { text } => text,
-    }
-    if (try std.json.decode<File>(text)) is .Ok(file) {
-        let seen: Set<str> = Set.new()
-        for c in file.clips { if !c.key.is_empty() && !(c.text.trim().is_empty() && c.kind != "image") && seen.insert(c.key.clone()) { out.clips.push(c.clone()) } }
-        return out
-    }
-    if bloodshed.store.set_aside(dir, FILE) is .Some(aside) {
-        out.problems.push("Your clipboard history could not be read. The old file is kept as $aside")
-    } else {
-        out.problems.push("Your clipboard history could not be read or moved aside, so new copies will not be kept")
-        out.writable = false
-    }
+    let file = bloodshed.store.open<File>(dir, FILE, "clipboard history")
+    let out = Opened { clips: [], problems: file.problems.clone(), writable: file.writable }
+    let seen: Set<str> = Set.new()
+    if file.found is .Some(f) { for c in f.clips { if !c.key.is_empty() && !(c.text.trim().is_empty() && c.kind != "image") && seen.insert(c.key.clone()) { out.clips.push(c.clone()) } } }
     out
 }
 

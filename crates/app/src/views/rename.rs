@@ -94,8 +94,12 @@ pub fn answer(s: &mut State, seq: u64, value: Result<Vec<Renamed>, String>) {
     }
 }
 
-pub fn add(s: &mut State, files: &[PathBuf]) {
+pub fn add(s: &mut State, files: &[PathBuf], tx: &mut Tx) {
     let Some(p) = page(s) else { return };
+    // The fields come with the first files, and the first of them takes the keyboard.
+    if p.files.is_empty() {
+        tx.focus_when_shown("rename-find", false);
+    }
     for f in files {
         if !p.files.contains(f) {
             p.files.push(f.clone());
@@ -165,9 +169,9 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Command('o') => tx.open_files(
             FileDialogOptions { title: "Choose files to rename".into(), ..Default::default() },
-            |s: &mut State, picked, _| {
-                if let Ok(Some(files)) = picked {
-                    add(s, &files);
+            |s: &mut State, picked, tx| {
+                if let Some(files) = s.picked(picked, tx) {
+                    add(s, &files, tx);
                 }
             },
         ),
@@ -187,7 +191,8 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 const LINE: f32 = 42.0;
 
 pub fn draw(p: &RenamePage) -> El {
-    let page_el = el().key("rename").w_full().h_full().on_drop_files(|s: &mut State, files, _: &mut Tx| add(s, files));
+    let page_el =
+        el().key("rename").w_full().h_full().on_drop_files(|s: &mut State, files, tx: &mut Tx| add(s, files, tx));
     if p.files.is_empty() {
         return page_el.child(ui::notice(
             "rename",

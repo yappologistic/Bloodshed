@@ -40,21 +40,21 @@ pub fn call(h: u64, now_ms: u64, name: [u8], json: [u8], mut out: [u8]) -> i64 {
     provide { std.sys.Host } { converse(h, now_ms, name, json, mut out) }
 }
 
-fn start(data_dir: [u8], flags: u32) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Env } {
+fn start(data_dir: [u8], flags: u32) -> u64 needs { std.sys.Fs, std.sys.Env } {
     let dir = std.text.from_utf8_slice(data_dir) catch { std.Malformed { .. } => return 0 }
     if dir.is_empty() { return 0 }
     bloodshed.state.open(dir, flags & 1 == 1)
 }
 
 /// The number of records taken in.
-fn learn(h: u64, kind: u32, mode: u32, bytes: [u8]) -> i64 needs { std.sys.Fs, std.sys.Random } {
+fn learn(h: u64, kind: u32, mode: u32, bytes: [u8]) -> i64 needs { std.sys.Fs } {
     if mode > 2 || kind == 0 || kind > 6 { return UNKNOWN }
     let records = bloodshed.wire.decode_records(bytes) catch { bloodshed.wire.Refused.Truncated => return BAD_INPUT, bloodshed.wire.Refused.BadText => return BAD_INPUT, bloodshed.wire.Refused.TooMany => return BAD_INPUT }
     let n = records.len().to_i64()
     if bloodshed.state.ingest(h, kind, mode, move records) { n } else { NO_ENGINE }
 }
 
-fn answer(h: u64, scope: u32, now_ms: u64, limit: u32, q: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn answer(h: u64, scope: u32, now_ms: u64, limit: u32, q: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Clock } {
     let since = std.perf.now_ns()
     if scope > bloodshed.wire.SCOPE_COMMANDS { return UNKNOWN }
     let .Some(held) = bloodshed.state.take(h) else { return NO_ENGINE }
@@ -70,15 +70,9 @@ fn answer(h: u64, scope: u32, now_ms: u64, limit: u32, q: [u8], mut out: [u8]) -
 fn perform(h: u64, id: u64, action: u32, now_ms: u64, arg: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if action == 0 || action > 0xFFFF { return UNKNOWN }
     let text = std.text.from_utf8_slice(arg) catch { std.Malformed { .. } => return BAD_INPUT }
-    let .Some(held) = bloodshed.state.take(h) else { return NO_ENGINE }
-    held.desk.tools.tz_offset_min = bloodshed.root.offset_min(now_ms)
-    let asked = bloodshed.wire.row_id(1, "${id} ${action} ${text}")
-    let reply: Vec<u8> = []
-    if held.desk.owed_to == asked { reply = std.mem.take(mut held.desk.owed) }
-    else { bloodshed.wire.encode_effects(bloodshed.act.act(mut held, id, action.to_u16(), text, now_ms), mut reply) }
-    owe(mut held.desk, asked, reply, out.len())
-    bloodshed.state.give(h, move held)
-    hand_over(reply, mut out)
+    once(h, bloodshed.wire.row_id(1, "${id} ${action} ${text}"), now_ms, mut out) { mut held, mut reply =>
+        bloodshed.wire.encode_effects(bloodshed.act.act(mut held, id, action.to_u16(), text, now_ms), mut reply)
+    }
 }
 
 fn converse(h: u64, now_ms: u64, name: [u8], json: [u8], mut out: [u8]) -> i64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
@@ -89,22 +83,21 @@ fn converse(h: u64, now_ms: u64, name: [u8], json: [u8], mut out: [u8]) -> i64 n
         let .Some(said) = bloodshed.calls.refresh(h, body, now_ms) else { return NO_ENGINE }
         return hand_over(std.bytes.of_str(said), mut out)
     }
-    let .Some(held) = bloodshed.state.take(h) else { return NO_ENGINE }
-    held.desk.tools.tz_offset_min = bloodshed.root.offset_min(now_ms)
-    let asked = bloodshed.wire.row_id(2, "${what} ${body}")
-    let reply: Vec<u8> = []
-    if held.desk.owed_to == asked { reply = std.mem.take(mut held.desk.owed) }
-    else { reply.push_str(bloodshed.calls.call(h, mut held, what, body, now_ms)) }
-    owe(mut held.desk, asked, reply, out.len())
-    bloodshed.state.give(h, move held)
-    hand_over(reply, mut out)
+    once(h, bloodshed.wire.row_id(2, "${what} ${body}"), now_ms, mut out) { mut held, mut reply => reply.push_str(bloodshed.calls.call(h, mut held, what, body, now_ms)) }
 }
 
-/// Keep a reply that does not fit for the same question asked again with more room.
-priv fn owe(mut d: bloodshed.state.Desk, asked: u64, reply: Vec<u8>, room: u64) {
-    let fits = reply.len() <= room
-    d.owed_to = if fits { 0 } else { asked }
-    d.owed = if fits { [] } else { reply.clone() }
+/// Does `work` and hands over its reply. One that does not fit is kept for the same question,
+/// `asked`, coming again with more room, so that nothing is done twice.
+priv fn once(h: u64, asked: u64, now_ms: u64, mut out: [u8], work: |mut bloodshed.state.Held, mut Vec<u8>| -> ()) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(held) = bloodshed.state.take(h) else { return NO_ENGINE }
+    held.desk.tools.tz_offset_min = bloodshed.root.offset_min(now_ms)
+    let reply: Vec<u8> = []
+    if held.desk.owed_to == asked { reply = std.mem.take(mut held.desk.owed) } else { work(mut held, mut reply) }
+    let fits = reply.len() <= out.len()
+    held.desk.owed_to = if fits { 0 } else { asked }
+    held.desk.owed = if fits { [] } else { reply.clone() }
+    bloodshed.state.give(h, move held)
+    hand_over(reply, mut out)
 }
 
 /// The size `reply` needs. It is copied only when all of it fits.

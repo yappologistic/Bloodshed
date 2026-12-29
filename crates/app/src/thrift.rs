@@ -32,7 +32,14 @@ pub fn begin() {
 pub fn driverless() -> bool {
     #[cfg(target_os = "linux")]
     return DRIVER_VARIABLES.iter().any(|v| std::env::var_os(v).is_some_and(|v| v == NO_DRIVER));
-    #[cfg(not(target_os = "linux"))]
+    // The stand-in for a card that comes with Windows takes seconds to get ready and 100 MB. Settled
+    // once, as the window cannot change sides while it is there.
+    #[cfg(windows)]
+    {
+        static ALONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| !has_card() && !starts_full());
+        *ALONE
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     false
 }
 

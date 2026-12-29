@@ -6,14 +6,12 @@
 /// from the disk. It also lets one thread refresh the files while another answers queries.
 namespace bloodshed.state
 
-/// What the shell told us, plus our own commands.
-pub struct Lists {
-    pub apps: bloodshed.table.Table
-    pub windows: bloodshed.table.Table
-    pub processes: bloodshed.table.Table
-    pub scripts: bloodshed.table.Table
-    pub commands: bloodshed.table.Table
-}
+/// What the shell told us, plus our own commands: a table for each kind of row, by its number.
+/// Kinds that live elsewhere have an empty one.
+pub struct Lists { pub of: Vec<bloodshed.table.Table> }
+
+/// The kind of row that each kind of `bs_ingest` makes; files and clips have places of their own.
+const ROWS_OF: [u8; 7] = [0, bloodshed.wire.KIND_APP, bloodshed.wire.KIND_FILE, bloodshed.wire.KIND_WINDOW, bloodshed.wire.KIND_PROCESS, bloodshed.wire.KIND_CLIP, bloodshed.wire.KIND_SCRIPT]
 
 /// The user's own short name for something.
 pub struct Alias {
@@ -41,7 +39,6 @@ pub struct Desk {
     pub aliases: Vec<Alias> = []
     pub chords: std.Map<str, str> = Map.new()
     pub zones: Vec<str> = []
-    pub sheet: bloodshed.index.Sheet = bloodshed.index.Sheet.new(bloodshed.index.STRETCH)
     pub top: bloodshed.index.Top = bloodshed.index.Top.new()
     /// The last few answers, newest last.
     pub shown: Vec<Batch> = []
@@ -91,19 +88,15 @@ priv fn command_table(zones: Vec<str>) -> bloodshed.table.Table {
 }
 
 /// Everything the calls need, read from `dir`. What is missing or damaged there starts empty.
-pub fn open(dir: str, drill: bool) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Env } {
+pub fn open(dir: str, drill: bool) -> u64 needs { std.sys.Fs, std.sys.Env } {
     let refused = try std.sys.Fs.make_dir_all(dir)
     let raw: Vec<u8> = std.sys.Fs.read(std.path.join(dir, FILES)) catch { std.sys.IoError { .. } => [] }
     let files = bloodshed.files.restore(raw) ?? bloodshed.files.empty()
     let desk = open_desk(dir)
     if refused is .Err(_) { desk.trouble("There is no folder to save in: ${dir}") }
-    let lists = Lists {
-        apps: bloodshed.table.build(bloodshed.wire.KIND_APP, [])
-        windows: bloodshed.table.build(bloodshed.wire.KIND_WINDOW, [])
-        processes: bloodshed.table.build(bloodshed.wire.KIND_PROCESS, [])
-        scripts: bloodshed.table.build(bloodshed.wire.KIND_SCRIPT, [])
-        commands: command_table(desk.zones)
-    }
+    let lists = Lists { of: [] }
+    for kind in 0..bloodshed.wire.KIND_FALLBACK { lists.of.push(bloodshed.table.build(kind, [])) }
+    lists.of[bloodshed.wire.KIND_COMMAND.to_u64()] = command_table(desk.zones)
     let e = Engine { dir: dir.clone(), home: std.sys.home_dir() ?? "", files: std.sync.Shared.new(move files), serial: 1, lists: std.sync.Shared.new(move lists), desk: .Some(desk), drill }
     match std.hot.try_box_new_shared(move e) {
         .Ok(h) => h,
@@ -135,7 +128,7 @@ pub fn close(h: u64) {
     }
 }
 
-priv fn open_desk(dir: str) -> Desk needs { std.sys.Fs, std.sys.Random } {
+priv fn open_desk(dir: str) -> Desk needs { std.sys.Fs } {
     let d = Desk { tools: bloodshed.tools.open(dir), usage: bloodshed.usage.load(std.path.join(dir, PICKS)) }
     read_settings(mut d)
     d
@@ -154,7 +147,7 @@ priv fn claim(h: u64) -> Option<Engine> {
 }
 
 /// Take what a call needs. `.None` when the handle is no longer, or never was, an engine.
-pub fn take(h: u64) -> Option<Held> needs { std.sys.Fs, std.sys.Random } {
+pub fn take(h: u64) -> Option<Held> needs { std.sys.Fs } {
     let e = claim(h)?
     let files = std.sync.Shared.share(e.files)
     let lists = std.sync.Shared.share(e.lists)
@@ -215,10 +208,9 @@ pub fn put_files(h: u64, from: u64, move files: bloodshed.files.Files) -> bool {
     true
 }
 
-/// `bs_ingest`. False for a kind there is no place for.
-pub fn ingest(h: u64, kind: u32, mode: u32, move records: Vec<bloodshed.wire.Record>) -> bool needs { std.sys.Fs, std.sys.Random } {
+/// `bs_ingest`, for a kind from 1 to 6. False without an engine.
+pub fn ingest(h: u64, kind: u32, mode: u32, move records: Vec<bloodshed.wire.Record>) -> bool needs { std.sys.Fs } {
     let .Some(held) = take(h) else { return false }
-    let known = true
     if kind == 2 {
         let gone: std.Set<str> = Set.new()
         if mode == 2 { for r in records { gone.insert(r.key.clone()) } }
@@ -234,16 +226,14 @@ pub fn ingest(h: u64, kind: u32, mode: u32, move records: Vec<bloodshed.wire.Rec
         }
     } else if kind == 5 {
         bloodshed.tools.ingest(mut held.desk.tools, mode, records)
-    } else if kind >= 1 && kind <= 6 {
+    } else {
         let lists = std.sync.Shared.with(held.lists) { l => l.clone() }
-        if kind == 1 { lists.apps = bloodshed.table.changed(lists.apps, mode, move records) }
-        else if kind == 3 { lists.windows = bloodshed.table.changed(lists.windows, mode, move records) }
-        else if kind == 4 { lists.processes = bloodshed.table.changed(lists.processes, mode, move records) }
-        else { lists.scripts = bloodshed.table.changed(lists.scripts, mode, move records) }
+        let at = ROWS_OF[kind.to_u64()].to_u64()
+        lists.of[at] = bloodshed.table.changed(lists.of[at], mode, move records)
         put_lists(h, move lists)
-    } else { known = false }
+    }
     give(h, move held)
-    known
+    true
 }
 
 @derive(Copy)
@@ -268,66 +258,46 @@ priv fn files_of(h: u64) -> Option<(std.sync.Shared<bloodshed.files.Files>, u64,
 pub fn refresh_files(h: u64, roots: Vec<str>, now_ms: u64) -> Option<Refreshed> needs { std.sys.Fs } {
     loop {
         let (files, serial, dir) = files_of(h)?
+        let same: Option<Refreshed> = std.sync.Shared.with(files) { f =>
+            if f.stored && bloodshed.files.still(f, roots, now_ms) { .Some(Refreshed { files: f.len(), bytes: f.bytes(), saved: true }) } else { Option.None }
+        }
+        if same is .Some(_) {
+            std.sync.Shared.release(move files)
+            return same
+        }
         let fresh = std.sync.Shared.with(files) { f => bloodshed.files.refresh(f, roots, now_ms) }
         std.sync.Shared.release(move files)
-        let n = fresh.len()
-        let size = fresh.bytes()
-        let bytes = bloodshed.files.save(fresh)
-        if !put_files(h, serial, move fresh) { continue }
-        let path = std.path.join(dir, FILES)
-        let before: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
         // Not synced, on purpose: after a power cut a torn list fails its check, reads as nothing,
         // and is walked again. Unsaved is the same, slower and no worse, but the shell may say so.
-        let saved = bytes == before || (try std.sys.Fs.write_atomic(path, bytes)) is .Ok(_)
-        return .Some(Refreshed { files: n, bytes: size, saved })
+        fresh.stored = (try std.sys.Fs.write_atomic(std.path.join(dir, FILES), bloodshed.files.save(fresh))) is .Ok(_)
+        let done = Refreshed { files: fresh.len(), bytes: fresh.bytes(), saved: fresh.stored }
+        if put_files(h, serial, move fresh) { return .Some(done) }
     }
 }
 
 // ---- What the user set ----
 
 /// Aliases, hotkeys and zones as they are in the settings now. True when the zones changed.
-pub fn read_settings(mut d: Desk) -> bool needs { std.sys.Fs, std.sys.Random } {
-    let reply = bloodshed.tools.call(mut d.tools, "settings.get", "{}", 0) ?? "{}"
-    let aliases: Vec<Alias> = []
-    let chords: std.Map<str, str> = Map.new()
+priv fn read_settings(mut d: Desk) -> bool {
+    let set = d.tools.settings.clone()
+    d.aliases = []
+    for (key, shown) in set.aliases.entries() {
+        let folded = bloodshed.fold.text(shown).text
+        if !folded.is_empty() { d.aliases.push(Alias { key: key.clone(), folded, shown: shown.clone() }) }
+    }
+    d.chords = set.hotkeys
     let zones: Vec<str> = []
-    try { read_reply(reply, mut aliases, mut chords, mut zones)? }
-    catch { std.json.Bad { .. } => { d.trouble("Aliases and hotkeys could not be read from the settings.") } }
-    d.aliases = aliases
-    d.chords = chords
+    for z in set.zones { zones.push(z.name.clone()) }
     let moved = zones != d.zones
     d.zones = zones
     moved
 }
 
-priv fn read_reply(reply: str, mut aliases: Vec<Alias>, mut chords: std.Map<str, str>, mut zones: Vec<str>) fails { std.json.Bad } {
-    let c = std.json.Cursor.new(reply)
-    let .Some(all) = c.get_field("ok")? else { return }
-    if all.opt_field("aliases")? is .Some(at) {
-        let o = at
-        while o.next_field()? is .Some(f) {
-            let said = f.value.as_str()?
-            let folded = bloodshed.fold.text(said).text
-            if !folded.is_empty() { aliases.push(Alias { key: f.key_str()?, folded, shown: said }) }
-        }
-    }
-    if all.opt_field("hotkeys")? is .Some(at) {
-        let o = at
-        while o.next_field()? is .Some(f) { chords.insert(f.key_str()?, f.value.as_str()?) }
-    }
-    if all.opt_field("zones")? is .Some(at) {
-        let o = at
-        while o.next_elem()? is .Some(z) {
-            if z.opt_str("name")? is .Some(name) { if !zones.contains(name) { zones.push(name) } }
-        }
-    }
-}
-
 /// After `settings.*` calls: commands for the user's zones come and go with the zones.
-pub fn settings_changed(h: u64, mut held: Held) needs { std.sys.Fs, std.sys.Random } {
+pub fn settings_changed(h: u64, mut held: Held) {
     if !read_settings(mut held.desk) { return }
     let lists = std.sync.Shared.with(held.lists) { l => l.clone() }
-    lists.commands = command_table(held.desk.zones)
+    lists.of[bloodshed.wire.KIND_COMMAND.to_u64()] = command_table(held.desk.zones)
     put_lists(h, move lists)
 }
 

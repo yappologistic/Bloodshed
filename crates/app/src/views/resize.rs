@@ -52,8 +52,12 @@ pub fn add(s: &mut State, paths: Vec<PathBuf>) {
         tell(News::Files(Outcome::Images(found, skipped)));
     });
 }
-pub fn images(s: &mut State, found: Vec<Picture>, skipped: usize) {
+pub fn images(s: &mut State, found: Vec<Picture>, skipped: usize, tx: &mut Tx) {
     let Some(p) = page(s) else { return };
+    // The fields come with the first pictures, and the first of them takes the keyboard.
+    if p.images.is_empty() && !found.is_empty() {
+        tx.focus_when_shown("resize-width", false);
+    }
     for f in found {
         if !p.images.iter().any(|i| i.path == f.path) {
             p.images.push(f);
@@ -109,8 +113,8 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             )];
             tx.open_files(
                 FileDialogOptions { title: "Choose images".into(), filters, ..Default::default() },
-                |s: &mut State, picked, _| {
-                    if let Ok(Some(files)) = picked {
+                |s: &mut State, picked, tx| {
+                    if let Some(files) = s.picked(picked, tx) {
                         add(s, files);
                     }
                 },
@@ -133,7 +137,7 @@ pub fn draw(p: &ResizePage) -> El {
         ));
     }
     let left = col()
-        .w(270.0)
+        .w(292.0)
         .h_full()
         .padding(18.0)
         .gap(14.0)

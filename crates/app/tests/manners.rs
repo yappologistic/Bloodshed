@@ -5,13 +5,17 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
 use x11rb::protocol::{Event, xproto::*, xtest::fake_input};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
 const CONTROL: u32 = 0xffe3;
+const SPACE: u32 = 0x20;
 const KEYPAD_PLUS: u32 = 0xffab;
+const DOWN: u8 = KEY_PRESS_EVENT;
+const UP: u8 = KEY_RELEASE_EVENT;
 
 struct Running(Child);
 impl Drop for Running {
@@ -48,17 +52,14 @@ impl Other {
         let per = usize::from(map.keysyms_per_keycode);
         low + map.keysyms.chunks(per).position(|keys| keys.contains(&symbol)).unwrap() as u8
     }
-    fn press(&self, symbol: u32) {
-        for kind in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
-            fake_input(&self.conn, kind, self.code(symbol), CURRENT_TIME, NONE, 0, 0, 0).unwrap();
+    fn send(&self, keys: &[(u8, u32)]) {
+        for (kind, symbol) in keys {
+            fake_input(&self.conn, *kind, self.code(*symbol), CURRENT_TIME, NONE, 0, 0, 0).unwrap();
         }
         self.conn.sync().unwrap();
     }
-    fn chord(&self, held: u32, symbol: u32) {
-        fake_input(&self.conn, KEY_PRESS_EVENT, self.code(held), CURRENT_TIME, NONE, 0, 0, 0).unwrap();
-        self.press(symbol);
-        fake_input(&self.conn, KEY_RELEASE_EVENT, self.code(held), CURRENT_TIME, NONE, 0, 0, 0).unwrap();
-        self.conn.sync().unwrap();
+    fn press(&self, symbol: u32) {
+        self.send(&[(DOWN, symbol), (UP, symbol)]);
     }
     /// Whether our own window has the keyboard.
     fn has_keyboard(&self) -> bool {
@@ -106,6 +107,32 @@ impl Other {
         let got = self.conn.get_property(true, self.window, place, AtomEnum::ANY, 0, 1 << 16).unwrap().reply().unwrap();
         Some(String::from_utf8(got.value).unwrap())
     }
+}
+
+/// Without a card every point painted again makes the next key wait. A letter changes the rows, however
+/// many there were and are, and never the frame around them.
+fn a_letter_paints_only_the_list(other: &Other) {
+    const BACKSPACE: u32 = 0xff08;
+    let conn = &other.conn;
+    conn.damage_query_version(1, 1).unwrap().reply().unwrap();
+    let watch = conn.generate_id().unwrap();
+    conn.damage_create(watch, other.root, ReportLevel::RAW_RECTANGLES).unwrap().check().unwrap();
+    let typed = "about".chars().map(u32::from).chain([BACKSPACE; 5]);
+    for symbol in typed {
+        while conn.poll_for_event().unwrap().is_some() {}
+        other.press(symbol);
+        std::thread::sleep(Duration::from_millis(700));
+        let mut painted = vec![];
+        while let Some(event) = conn.poll_for_event().unwrap() {
+            if let Event::DamageNotify(e) = event {
+                painted.push((e.area.width, e.area.height));
+            }
+        }
+        assert!(!painted.is_empty(), "key {symbol:#x} shows nothing");
+        let all = painted.iter().find(|(w, h)| *w > 800 && *h > 500);
+        assert_eq!(all, None, "key {symbol:#x} paints the whole window");
+    }
+    conn.damage_destroy(watch).unwrap().check().unwrap();
 }
 
 /// Without a graphics driver the hidden window is kept.
@@ -172,8 +199,8 @@ fn manners(driver: Option<&Path>) {
         other.conn.set_input_focus(InputFocus::PARENT, window, CURRENT_TIME).unwrap();
         other.has_keyboard().then_some(())
     });
-    let (hotkey, space, enter) = (ModMask::CONTROL, 0x20, 0xff0d);
-    assert!(other.is_free(hotkey, space));
+    let (hotkey, enter) = (ModMask::CONTROL, 0xff0d);
+    assert!(other.is_free(hotkey, SPACE));
 
     let data = home.path().join(".local/share/bloodshed");
     std::fs::create_dir_all(&data).unwrap();
@@ -190,7 +217,7 @@ fn manners(driver: Option<&Path>) {
     wait("the hotkey", || {
         // Looking takes it for a moment, which must not be the moment the program asks for it.
         std::thread::sleep(Duration::from_secs(1));
-        (!other.is_free(hotkey, space)).then_some(())
+        (!other.is_free(hotkey, SPACE)).then_some(())
     });
 
     // Shown and hidden, over and over: it never leaves with the keyboard or the pointer.
@@ -208,10 +235,16 @@ fn manners(driver: Option<&Path>) {
     for case in 0..27 {
         let steps = [case / 9, case / 3 % 3, case % 3].map(|i| all[i]);
         other.give_clipboard(NONE);
+        let sum = 1000 + case as u32;
+        // Half the time the first digit goes down before the hotkey has come up, as fast fingers do it.
+        let rolled = steps[2] == "hotkey" && case / 3 % 2 == 1;
         let mut open = false;
         for (nth, step) in steps.into_iter().enumerate() {
-            if step == "hotkey" {
-                other.chord(CONTROL, space);
+            if nth == 2 && rolled && !open {
+                let one = '1'.into();
+                other.send(&[(DOWN, CONTROL), (DOWN, SPACE), (UP, CONTROL), (DOWN, one), (UP, SPACE), (UP, one)]);
+            } else if step == "hotkey" {
+                other.send(&[(DOWN, CONTROL), (DOWN, SPACE), (UP, SPACE), (UP, CONTROL)]);
             } else {
                 order(&[step]);
             }
@@ -224,9 +257,12 @@ fn manners(driver: Option<&Path>) {
             }
         }
         if open {
-            std::thread::sleep(Duration::from_millis(100));
-            let sum = 1000 + case as u32;
-            for digit in format!("{sum}+0").chars() {
+            // `ctl` is typed by hand, and the hand takes a moment to come back. After the hotkey
+            // there is none.
+            if steps[2] != "hotkey" {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            for digit in format!("{sum}+0").chars().skip(rolled.into()) {
                 other.press(if digit == '+' { KEYPAD_PLUS } else { digit.into() });
             }
             std::thread::sleep(Duration::from_millis(400));
@@ -244,6 +280,14 @@ fn manners(driver: Option<&Path>) {
             }
         }
     }
+    if driver.is_none() {
+        order(&["show"]);
+        wait("the keyboard", || (!other.has_keyboard()).then_some(()));
+        std::thread::sleep(Duration::from_secs(1));
+        a_letter_paints_only_the_list(&other);
+        order(&["hide"]);
+    }
+
     // Replaced, it answers no more and does not take the clipboard back.
     other.give_clipboard(other.window);
     std::thread::sleep(Duration::from_millis(500));
@@ -251,6 +295,6 @@ fn manners(driver: Option<&Path>) {
 
     order(&["quit"]);
     assert!(wait("the end", || app.0.try_wait().unwrap()).success());
-    assert!(other.is_free(hotkey, space), "the hotkey is given back");
+    assert!(other.is_free(hotkey, SPACE), "the hotkey is given back");
     assert!(other.hands_free());
 }

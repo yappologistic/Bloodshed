@@ -2,6 +2,8 @@ namespace bloodshed.settings
 
 priv fn json(text: str) -> std.json.Value { (try std.json.Value.parse(text)).ok() ?? std.json.Value.Null }
 
+priv fn same(a: Settings, b: Settings) -> bool { encode(a, true) == encode(b, true) }
+
 priv fn refusal(change: str) -> str {
     try {
         let _s = merged(defaults(), json(change))?
@@ -15,12 +17,12 @@ test "a new folder starts from the defaults and a saved change comes back" {
     provide { std.sys.MemFs } {
         bloodshed.store.prepare("/data")?
         let first = open("/data")
-        assert first.settings == defaults() && first.problems.is_empty() && first.writable
+        assert same(first.settings, defaults()) && first.problems.is_empty() && first.writable
         let changed = merged(first.settings, json("{\"sounds\":false,\"clip_limit\":20,\"aliases\":{\"file-search\":\"ff\"},\"zones\":[{\"name\":\"Left\",\"x\":0,\"y\":0,\"w\":400,\"h\":1000}],\"text_scale\":1.25}"))?
         save("/data", changed)?
         let again = open("/data")
-        assert again.settings == changed && again.problems.is_empty()
-        assert again.settings.zones[0].w == 400 && !again.settings.sounds && again.settings.aliases[0].value == "ff"
+        assert same(again.settings, changed) && again.problems.is_empty()
+        assert again.settings.zones[0].w == 400 && !again.settings.sounds && again.settings.aliases.get("file-search")? == "ff"
     }
 }
 
@@ -73,7 +75,7 @@ test "any settings survive being written and read" (seed: u64, mut t: std.Tape) 
         }
         // A refused change changes nothing.
         if (try merged(s, json(change))) is .Ok(next) { s = next }
-        assert merged(defaults(), json(encode(s, true)))? == s
+        assert same(merged(defaults(), json(encode(s, true)))?, s)
     }
 }
 
@@ -83,7 +85,7 @@ test "a file that is not JSON is set aside whole, each time" {
         for (text, aside) in [("{\"sounds\": fal", "settings.json.broken"), ("[]", "settings.json.broken-2"), ("", "settings.json.broken-3")] {
             bloodshed.store.save("/data", FILE, text)?
             let opened = open("/data")
-            assert opened.settings == defaults() && opened.problems.len() == 1 && opened.problems[0].contains(aside)
+            assert same(opened.settings, defaults()) && opened.problems.len() == 1 && opened.problems[0].contains(aside)
             assert read("/data/$aside") == text
             assert !std.sys.Fs.exists("/data/settings.json")?
         }
@@ -93,7 +95,7 @@ test "a file that is not JSON is set aside whole, each time" {
 test "one wrong value costs only itself and is kept aside" {
     provide { std.sys.MemFs } {
         bloodshed.store.prepare("/data")?
-        let text = "{\"sounds\":false,\"clip_limit\":\"many\",\"quality\":\"low\"}"
+        let text = "{ \"sounds\": false, \"clip_limit\": \"many\",\"quality\":\"low\"}"
         bloodshed.store.save("/data", FILE, text)?
         let opened = open("/data")
         assert !opened.settings.sounds && opened.settings.quality == "low" && opened.settings.clip_limit == 500
@@ -115,8 +117,8 @@ test "a bad change is refused with a reason and changes nothing" {
 
 test "null puts a default back" {
     let s = merged(defaults(), json("{\"sounds\":false,\"hotkey\":\"ctrl+alt+k\",\"mystery\":1}"))?
-    assert s != defaults()
-    assert merged(s, json("{\"sounds\":null,\"hotkey\":null,\"mystery\":null}"))? == defaults()
+    assert !same(s, defaults())
+    assert same(merged(s, json("{\"sounds\":null,\"hotkey\":null,\"mystery\":null}"))?, defaults())
 }
 
 /// Who has a say over `path` on Windows, as identifiers, which are the same in every language and
@@ -190,6 +192,6 @@ test "a file that cannot be read is never written over" {
         // A folder where the file should be: reading fails and it is not ours to move.
         bloodshed.store.prepare("/data/settings.json")?
         let opened = open("/data")
-        assert !opened.writable && opened.problems.len() == 1 && opened.settings == defaults()
+        assert !opened.writable && opened.problems.len() == 1 && same(opened.settings, defaults())
     }
 }

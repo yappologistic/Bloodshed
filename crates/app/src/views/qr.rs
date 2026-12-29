@@ -104,8 +104,8 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 filters: vec![("Image".into(), vec!["png".into()])],
                 ..Default::default()
             };
-            tx.save_file(options, move |s: &mut State, picked, _| {
-                if let Ok(Some(path)) = picked {
+            tx.save_file(options, move |s: &mut State, picked, tx| {
+                if let Some(path) = s.picked(picked, tx) {
                     s.desk.deed(move |_| {
                         Some(match std::fs::write(&path, png) {
                             Ok(()) => News::Told { title: "Saved".into(), body: path.display().to_string() },

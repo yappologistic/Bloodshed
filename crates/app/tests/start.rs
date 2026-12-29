@@ -50,7 +50,50 @@ fn the_program_starts_answers_and_quits() {
         command
     };
     let ctl = |args: &[&str]| -> Output { command(&[&["ctl"], args].concat()).output().unwrap() };
-    assert!(!ctl(&["show"]).status.success(), "nothing runs yet");
+    let refused = |mut command: Command| {
+        let answer = command.output().unwrap();
+        assert!(!answer.status.success());
+        String::from_utf8(answer.stderr).unwrap()
+    };
+    assert!(refused(command(&["ctl", "show"])).contains("is not running"));
+
+    // Where no socket can be had, nobody can know whether it runs, so nobody may say it does not.
+    let far = home.join("a folder with a name ".repeat(6));
+    std::fs::create_dir_all(&far).unwrap();
+    let lost = |args: &[&str]| {
+        let mut command = command(args);
+        command.env("XDG_RUNTIME_DIR", &far);
+        command
+    };
+    let log = std::fs::File::create(home.join("lost")).unwrap();
+    let alone = Running(lost(&["--background"]).stdout(Stdio::null()).stderr(log).spawn().unwrap());
+    let end = Instant::now() + Duration::from_secs(60);
+    while !std::fs::read_to_string(home.join("lost")).unwrap().contains("there is no socket at") {
+        assert!(Instant::now() < end, "it does not say that nobody can reach it");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let answer = refused(lost(&["ctl", "show"]));
+    assert!(answer.contains("there is no socket at") && !answer.contains("not running"), "{answer}");
+    drop(alone);
+
+    // A `ctl` that asks at the same moment does not take a start for itself.
+    for round in 0..20 {
+        let mut app = Running(command(&["--background"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let end = Instant::now() + Duration::from_secs(60);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !ctl(&["hide"]).status.success() {
+                        assert!(Instant::now() < end, "start {round} was lost");
+                    }
+                });
+            }
+        });
+        assert_eq!(app.0.try_wait().unwrap(), None, "start {round} was lost");
+        let quit = ctl(&["quit"]);
+        assert!(quit.status.success(), "quitting {round}: {}", String::from_utf8_lossy(&quit.stderr));
+        assert!(app.0.wait().unwrap().success());
+    }
 
     let log = std::fs::File::create(home.join("log")).unwrap();
     let mut app = Running(command(&["--background"]).stdout(Stdio::null()).stderr(log).spawn().unwrap());
@@ -77,5 +120,6 @@ fn the_program_starts_answers_and_quits() {
         code.is_some()
     });
     assert!(code.unwrap().success(), "it ended with {code:?}\n{}", said());
+    assert!(!said().contains("no socket"), "{}", said());
     std::fs::remove_dir_all(&home).ok();
 }

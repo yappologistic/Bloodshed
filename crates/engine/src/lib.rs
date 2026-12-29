@@ -1,12 +1,9 @@
 //! What the shell knows about the engine: rows in, effects out.
 //!
-//! [`Engine`] is the only way in. [`Blood`] is the real one; [`Fixture`] implements it with fixed data so views, scenes and
-//! tests run without an index.
+//! [`Engine`] is the only way in, and [`Blood`] is the real one.
 
 mod blood;
-mod fixture;
 pub use blood::{Blood, Indexed, Indexer, abi_version};
-pub use fixture::Fixture;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]
