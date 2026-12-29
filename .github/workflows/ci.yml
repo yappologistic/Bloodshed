@@ -7,12 +7,49 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 env:
-  BLOOD_VERSION: 0.0.26
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 jobs:
-  build:
-    name: ${{ matrix.name }}
+  scripts:
+    name: Scripts and formatting
+    if: github.repository == 'yappologistic/Bloodshed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { token: '${{ github.token }}' }
+      - run: bash packaging/lint.sh
+
+  engine:
+    name: Engine, ${{ matrix.name }}
+    if: github.repository == 'yappologistic/Bloodshed'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { token: '${{ github.token }}' }
+      - name: Check
+        working-directory: engine
+        run: blood check
+      - name: Test
+        working-directory: engine
+        run: blood test --all-reaching
+
+  shell:
+    name: Shell, ${{ matrix.name }}
     if: github.repository == 'yappologistic/Bloodshed'
     strategy:
       fail-fast: false
@@ -24,33 +61,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { cache: test, token: '${{ github.token }}' }
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mesa-vulkan-drivers libxkbcommon-x11-0 libxkbcommon-dev libwayland-dev xvfb openbox imagemagick
-      - name: Blood (Linux, macOS)
-        if: runner.os != 'Windows'
-        run: |
-          curl -fsSL --proto '=https' https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-        env: { GH_TOKEN: '${{ github.token }}' }
-      - name: Blood (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
-          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_VERSION
-          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
-        env: { GH_TOKEN: '${{ github.token }}' }
-      - name: Engine tests
-        working-directory: engine
-        run: blood check && blood test --all-reaching
-        shell: bash
-      - name: Shell tests
-        run: cargo test --workspace --locked
-      - name: Build
-        run: cargo build --release --locked -p bloodshed
+        run: bash packaging/linux/desktop.sh
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: bash packaging/test.sh
+
+  build:
+    name: Release build, ${{ matrix.name }}
+    if: github.repository == 'yappologistic/Bloodshed'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { cache: release, token: '${{ github.token }}' }
+      - run: cargo build --release --locked -p bloodshed

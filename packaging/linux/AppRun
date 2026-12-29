@@ -1,0 +1,4 @@
+#!/bin/sh
+# The libraries that must match the desktop (Vulkan, Wayland, X11) come from the system.
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/usr/bin/bloodshed" "$@"

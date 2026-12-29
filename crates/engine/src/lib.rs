@@ -18,33 +18,84 @@ pub fn abi_version() -> u32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]
-pub enum Scope { #[default] Root, Files, Clipboard, Emoji, Snippets, Quicklinks, Windows, Processes, Commands }
+pub enum Scope {
+    #[default]
+    Root,
+    Files,
+    Clipboard,
+    Emoji,
+    Snippets,
+    Quicklinks,
+    Windows,
+    Processes,
+    Commands,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
-pub enum IngestKind { Apps = 1, Files, Windows, Processes, Clip, Scripts }
+pub enum IngestKind {
+    Apps = 1,
+    Files,
+    Windows,
+    Processes,
+    Clip,
+    Scripts,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
-pub enum IngestMode { Replace, Append, Remove }
+pub enum IngestMode {
+    Replace,
+    Append,
+    Remove,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Record {
-    pub key: String, pub title: String, pub subtitle: String, pub keywords: String,
-    pub icon: String, pub stamp: u64, pub flags: u32,
+    pub key: String,
+    pub title: String,
+    pub subtitle: String,
+    pub keywords: String,
+    pub icon: String,
+    pub stamp: u64,
+    pub flags: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
-pub enum RowKind { App = 1, File, Command, Answer, Clip, Snippet, Quicklink, Emoji, Window, Process, Script, Fallback }
+pub enum RowKind {
+    App = 1,
+    File,
+    Command,
+    Answer,
+    Clip,
+    Snippet,
+    Quicklink,
+    Emoji,
+    Window,
+    Process,
+    Script,
+    Fallback,
+}
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Action { pub id: u16, pub label: String, pub shortcut: String }
+pub struct Action {
+    pub id: u16,
+    pub label: String,
+    pub shortcut: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    pub id: u64, pub kind: RowKind, pub section: u8, pub flags: u16, pub score: i32,
-    pub title: String, pub subtitle: String, pub icon: String, pub accessory: String,
+    pub id: u64,
+    pub kind: RowKind,
+    pub section: u8,
+    pub flags: u16,
+    pub score: i32,
+    pub title: String,
+    pub subtitle: String,
+    pub icon: String,
+    pub accessory: String,
     /// Byte ranges of the title that matched, on character boundaries.
     pub matches: Vec<(u16, u16)>,
     /// The first action runs on Return.
@@ -52,26 +103,49 @@ pub struct Row {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Results { pub rows: Vec<Row>, pub elapsed_us: u32 }
+pub struct Results {
+    pub rows: Vec<Row>,
+    pub elapsed_us: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+pub struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
 
 /// Something the engine decided and the platform must do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    OpenPath(String), OpenUrl(String), LaunchApp(String),
-    CopyText(String), PasteText(String), PasteClip(String),
-    FocusWindow(String), MoveWindow(String, Rect), KillProcess { pid: i64, force: bool },
-    System(String), RunScript { path: String, args: String },
-    PushView { view: String, arg: String }, Toast { title: String, body: String },
-    Reveal(String), Hide, Confirm { prompt: String, token: String },
+    OpenPath(String),
+    OpenUrl(String),
+    LaunchApp(String),
+    CopyText(String),
+    PasteText(String),
+    PasteClip(String),
+    FocusWindow(String),
+    MoveWindow(String, Rect),
+    KillProcess { pid: i64, force: bool },
+    System(String),
+    RunScript { path: String, args: String },
+    PushView { view: String, arg: String },
+    Toast { title: String, body: String },
+    Reveal(String),
+    Hide,
+    Confirm { prompt: String, token: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct EngineError { pub code: i32, pub message: String }
+pub struct EngineError {
+    pub code: i32,
+    pub message: String,
+}
 impl std::fmt::Display for EngineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{} ({})", self.message, self.code) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.message, self.code)
+    }
 }
 impl std::error::Error for EngineError {}
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -88,5 +162,7 @@ pub trait Engine: Send {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_linked_engine_speaks_this_contract() { assert_eq!(super::abi_version(), 1); }
+    fn the_linked_engine_speaks_this_contract() {
+        assert_eq!(super::abi_version(), 1);
+    }
 }

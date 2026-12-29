@@ -1,0 +1,96 @@
+# Builds every package. gui.yml, distro.yml and release.yml call this, so they all test and ship the
+# same thing.
+name: Packages
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Refuses anything a release must not contain
+        type: boolean
+        default: false
+      systems:
+        description: Which systems to build for
+        type: string
+        default: linux windows macos
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RELEASE: ${{ inputs.release && '1' || '' }}
+  PLACEHOLDER_ICON: ${{ inputs.release && '' || '1' }}
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    if: github.repository == 'yappologistic/Bloodshed' && contains(inputs.systems, 'linux')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build against glibc 2.34
+        run: bash packaging/linux/container.sh almalinux:9 packaging/linux/build.sh
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Package
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rpm libarchive-tools zstd squashfs-tools imagemagick
+          bash packaging/linux/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'package-linux-${{ matrix.arch }}', path: dist/, if-no-files-found: error, retention-days: 7 }
+
+  windows-program:
+    name: Windows program
+    if: github.repository == 'yappologistic/Bloodshed' && contains(inputs.systems, 'windows')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { token: '${{ github.token }}' }
+      - run: ./packaging/windows/build.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows-program, path: target/package/windows-x86_64/, if-no-files-found: error, retention-days: 7 }
+
+  windows:
+    name: Windows installer
+    if: github.repository == 'yappologistic/Bloodshed'
+    needs: windows-program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows-program, path: target/package/windows-x86_64 }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nsis imagemagick
+          bash packaging/windows/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package-windows-x86_64, path: dist/, if-no-files-found: error, retention-days: 7 }
+
+  macos:
+    name: macOS arm64
+    if: github.repository == 'yappologistic/Bloodshed' && contains(inputs.systems, 'macos')
+    runs-on: macos-15
+    timeout-minutes: 60
+    env: { MACOSX_DEPLOYMENT_TARGET: '15.0' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/toolchain
+        with: { token: '${{ github.token }}' }
+      - run: |
+          command -v magick >/dev/null || brew install --quiet imagemagick
+          cargo build --release --locked -p bloodshed
+          bash packaging/macos/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package-macos-arm64, path: dist/, if-no-files-found: error, retention-days: 7 }

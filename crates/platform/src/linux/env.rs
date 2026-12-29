@@ -1,0 +1,258 @@
+//! Where things live and what kind of session this is, read once from the environment.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    X11,
+    Sway,
+    Hyprland,
+    KWin,
+    Gnome,
+    /// Some other Wayland compositor. What it can do depends on the protocols it offers.
+    Wayland,
+    /// No display at all, such as an SSH login.
+    Headless,
+}
+
+#[derive(Clone, Debug)]
+pub struct Env {
+    pub home: PathBuf,
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    /// The user's data folder first, then the system's, then where Flatpak and Snap export.
+    pub data_dirs: Vec<PathBuf>,
+    pub runtime: Option<PathBuf>,
+    pub path: Vec<PathBuf>,
+    /// `XDG_CURRENT_DESKTOP`, in order.
+    pub desktops: Vec<String>,
+    /// Locale suffixes to try on a localised key, best first. Empty means the plain key.
+    pub locales: Vec<String>,
+    pub terminal: Option<String>,
+    pub session: Session,
+    pub sway: Option<PathBuf>,
+    pub hyprland: Option<String>,
+}
+
+impl Env {
+    pub fn read() -> Self {
+        Self::from(|name| std::env::var_os(name))
+    }
+
+    pub fn from(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        let text = |name: &str| var(name).and_then(|v| v.into_string().ok()).filter(|v| !v.is_empty());
+        // The base directory specification says to ignore relative paths.
+        let dir = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let dirs = |name: &str| -> Vec<PathBuf> {
+            var(name).map(|v| std::env::split_paths(&v).filter(|p| p.is_absolute()).collect()).unwrap_or_default()
+        };
+        let home =
+            dir("HOME").or_else(|| std::env::home_dir().filter(|p| p.is_absolute())).unwrap_or_else(|| "/".into());
+        let data = dir("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+        let mut data_dirs = vec![data.clone()];
+        let system = dirs("XDG_DATA_DIRS");
+        if system.is_empty() {
+            data_dirs.extend(["/usr/local/share".into(), "/usr/share".into()]);
+        }
+        // Login scripts add the last three, but not for everything that starts with the session.
+        let exports = [
+            home.join(".local/share/flatpak/exports/share"),
+            "/var/lib/flatpak/exports/share".into(),
+            "/var/lib/snapd/desktop".into(),
+        ];
+        for dir in system.into_iter().chain(exports) {
+            let dir: PathBuf = dir.components().collect();
+            if !data_dirs.contains(&dir) {
+                data_dirs.push(dir);
+            }
+        }
+        let desktops: Vec<String> = text("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(Into::into)
+            .collect();
+        let is = |name: &str| desktops.iter().any(|d| d.eq_ignore_ascii_case(name));
+        let sway = dir("SWAYSOCK");
+        let hyprland = text("HYPRLAND_INSTANCE_SIGNATURE");
+        let session = if text("WAYLAND_DISPLAY").is_some() {
+            if sway.is_some() {
+                Session::Sway
+            } else if hyprland.is_some() {
+                Session::Hyprland
+            } else if is("KDE") {
+                Session::KWin
+            } else if is("GNOME") {
+                Session::Gnome
+            } else {
+                Session::Wayland
+            }
+        } else if text("DISPLAY").is_some() {
+            Session::X11
+        } else {
+            Session::Headless
+        };
+        Self {
+            config: dir("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
+            cache: dir("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
+            runtime: dir("XDG_RUNTIME_DIR"),
+            path: dirs("PATH"),
+            locales: locales(text("LANGUAGE"), text("LC_ALL").or_else(|| text("LC_MESSAGES")).or_else(|| text("LANG"))),
+            terminal: text("TERMINAL"),
+            home,
+            data,
+            data_dirs,
+            desktops,
+            session,
+            sway,
+            hyprland,
+        }
+    }
+
+    /// Finds a program the way a shell would: by path, or by name on `PATH`.
+    pub fn find(&self, program: &str) -> Option<PathBuf> {
+        if program.is_empty() {
+            return None;
+        }
+        if program.contains('/') {
+            let path = PathBuf::from(program);
+            return (path.is_absolute() && runnable(&path)).then_some(path);
+        }
+        self.path.iter().map(|dir| dir.join(program)).find(|p| runnable(p))
+    }
+
+    /// The user's own folders: what `xdg-user-dirs` recorded, else the usual English names.
+    pub fn user_folders(&self) -> Vec<PathBuf> {
+        let recorded = std::fs::read_to_string(self.config.join("user-dirs.dirs")).unwrap_or_default();
+        let mut found = Vec::new();
+        for (key, usual) in [
+            ("DESKTOP", "Desktop"),
+            ("DOCUMENTS", "Documents"),
+            ("DOWNLOAD", "Downloads"),
+            ("PICTURES", "Pictures"),
+            ("MUSIC", "Music"),
+            ("VIDEOS", "Videos"),
+        ] {
+            let path = recorded_folder(&recorded, key, &self.home).unwrap_or_else(|| self.home.join(usual));
+            // Pointing a folder at the home directory is how the user turns it off.
+            if path != self.home && path.is_dir() && !found.contains(&path) {
+                found.push(path);
+            }
+        }
+        found
+    }
+}
+
+fn runnable(path: &Path) -> bool {
+    path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+}
+
+fn recorded_folder(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    let name = format!("XDG_{key}_DIR");
+    let value = text.lines().rev().find_map(|line| line.trim().strip_prefix(&name)?.trim_start().strip_prefix('='))?;
+    let value = value.trim().trim_matches('"');
+    let mut plain = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        plain.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    let path = match plain.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_matches('/')),
+        None => PathBuf::from(plain.trim_end_matches('/')),
+    };
+    // `join("")` leaves a trailing slash; comparing against home needs the plain form.
+    path.is_absolute().then(|| path.components().collect())
+}
+
+/// The order the desktop entry specification gives, for every language the user listed.
+fn locales(language: Option<String>, locale: Option<String>) -> Vec<String> {
+    let Some(locale) = locale.filter(|l| !matches!(l.split('.').next(), Some("C" | "POSIX"))) else { return vec![] };
+    let mut out: Vec<String> = Vec::new();
+    for one in language.iter().flat_map(|l| l.split(':')).filter(|l| !l.is_empty()).chain([locale.as_str()]) {
+        let (rest, modifier) = one.split_once('@').map_or((one, None), |(r, m)| (r, Some(m)));
+        let rest = rest.split('.').next().unwrap_or(rest);
+        let lang = rest.split('_').next().unwrap_or(rest);
+        for base in [rest, lang] {
+            for key in modifier.map(|m| format!("{base}@{m}")).into_iter().chain([base.to_owned()]) {
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+        // Later languages must not beat the untranslated text when that text is this language.
+        if lang == "en" {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> Env {
+        Env::from(|name| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.into()))
+    }
+
+    #[test]
+    fn base_folders_follow_the_specification() {
+        let e = env(&[
+            ("HOME", "/home/ada"),
+            ("XDG_CONFIG_HOME", "relative/is/ignored"),
+            ("XDG_CACHE_HOME", "/fast/cache"),
+        ]);
+        assert_eq!(e.config, Path::new("/home/ada/.config"));
+        assert_eq!(e.cache, Path::new("/fast/cache"));
+        assert_eq!(
+            e.data_dirs[..3],
+            [PathBuf::from("/home/ada/.local/share"), "/usr/local/share".into(), "/usr/share".into()]
+        );
+        assert!(e.data_dirs.contains(&"/var/lib/snapd/desktop".into()));
+        assert!(e.data_dirs.contains(&"/var/lib/flatpak/exports/share".into()));
+    }
+
+    #[test]
+    fn exports_already_listed_are_not_scanned_twice() {
+        let e = env(&[("HOME", "/h"), ("XDG_DATA_DIRS", "/var/lib/flatpak/exports/share/:/usr/share")]);
+        assert_eq!(e.data_dirs.iter().filter(|d| d.starts_with("/var/lib/flatpak")).count(), 1);
+    }
+
+    #[test]
+    fn locales_fall_back_in_order() {
+        let of = |language: &str, locale: &str| {
+            locales(Some(language.into()).filter(|l: &String| !l.is_empty()), Some(locale.into()))
+        };
+        assert_eq!(of("", "sr_RS.UTF-8@latin"), ["sr_RS@latin", "sr_RS", "sr@latin", "sr"]);
+        assert_eq!(of("de_AT:fr", "de_AT.UTF-8"), ["de_AT", "de", "fr"]);
+        assert_eq!(of("en_GB:de", "en_GB.UTF-8"), ["en_GB", "en"]);
+        assert!(of("de", "C.UTF-8").is_empty());
+    }
+
+    #[test]
+    fn sessions_are_told_apart() {
+        let of = |pairs: &[(&str, &str)]| env(pairs).session;
+        assert_eq!(of(&[("DISPLAY", ":0")]), Session::X11);
+        assert_eq!(
+            of(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")]),
+            Session::Gnome
+        );
+        assert_eq!(of(&[("WAYLAND_DISPLAY", "wayland-0"), ("XDG_CURRENT_DESKTOP", "KDE")]), Session::KWin);
+        assert_eq!(of(&[("WAYLAND_DISPLAY", "wayland-1"), ("SWAYSOCK", "/run/sway.sock")]), Session::Sway);
+        assert_eq!(of(&[]), Session::Headless);
+    }
+
+    #[test]
+    fn user_folders_read_the_recorded_names() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |p: &str| home.path().join(p);
+        for dir in ["Schreibtisch", "Bilder", "Music", ".config"] {
+            std::fs::create_dir(at(dir)).unwrap();
+        }
+        std::fs::write(at(".config/user-dirs.dirs"), "# comment\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\nXDG_DOWNLOAD_DIR=\"$HOME/\"\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\nXDG_VIDEOS_DIR=\"/nowhere/at/all\"\n").unwrap();
+        let e = env(&[("HOME", home.path().to_str().unwrap())]);
+        assert_eq!(e.user_folders(), [at("Schreibtisch"), at("Bilder"), at("Music")]);
+    }
+}

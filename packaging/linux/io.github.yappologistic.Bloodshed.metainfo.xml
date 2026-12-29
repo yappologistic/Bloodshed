@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.yappologistic.Bloodshed</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Bloodshed</name>
+  <summary>A launcher and desktop toolkit</summary>
+  <developer id="io.github.yappologistic">
+    <name>yappologistic</name>
+  </developer>
+  <description>
+    <p>
+      Press a key and type. Bloodshed finds apps, files, commands and open windows, and answers sums,
+      unit conversions, dates and colours as you go.
+    </p>
+    <p>It also keeps the small tools you would otherwise look for:</p>
+    <ul>
+      <li>Clipboard history that skips passwords, with snippets and quicklinks</li>
+      <li>Window snapping to halves, thirds, quarters and zones of your own</li>
+      <li>A colour picker, a ruler and region capture</li>
+      <li>Bulk rename, image resize, and text tools such as JSON, Base64, hashes and QR codes</li>
+    </ul>
+    <p>There is no account, no server and no telemetry. Everything stays on your computer.</p>
+  </description>
+  <launchable type="desktop-id">io.github.yappologistic.Bloodshed.desktop</launchable>
+  <url type="homepage">https://github.com/yappologistic/Bloodshed</url>
+  <url type="bugtracker">https://github.com/yappologistic/Bloodshed/issues</url>
+  <url type="vcs-browser">https://github.com/yappologistic/Bloodshed</url>
+  <provides>
+    <binary>bloodshed</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-fantasy">mild</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="1.0.0" date="2026-12-29">
+      <url type="details">https://github.com/yappologistic/Bloodshed/releases/tag/v1.0.0</url>
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

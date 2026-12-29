@@ -4,13 +4,23 @@
 use bloodshed_engine::{Record, Rect};
 use std::path::PathBuf;
 
-#[cfg(target_os = "linux")] mod linux;
-#[cfg(target_os = "macos")] mod macos;
-#[cfg(target_os = "windows")] mod windows;
+pub mod secret;
+#[cfg(unix)]
+mod shared;
 
-#[cfg(target_os = "linux")] use linux as os;
-#[cfg(target_os = "macos")] use macos as os;
-#[cfg(target_os = "windows")] use windows as os;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+use macos as os;
+#[cfg(target_os = "windows")]
+use windows as os;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -30,19 +40,79 @@ impl std::error::Error for Failure {}
 pub type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum System { Lock, Sleep, Restart, ShutDown, LogOut, EmptyTrash, VolumeUp, VolumeDown, Mute }
+pub enum System {
+    Lock,
+    Sleep,
+    Restart,
+    ShutDown,
+    LogOut,
+    EmptyTrash,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+}
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Display { pub id: String, pub frame: Rect, pub work_area: Rect, pub scale: f64, pub primary: bool }
+pub struct Display {
+    pub id: String,
+    pub frame: Rect,
+    pub work_area: Rect,
+    pub scale: f64,
+    pub primary: bool,
+}
 
 /// RGBA8, straight alpha, rows top to bottom.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Bitmap { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
+pub struct Bitmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Paths { pub config: PathBuf, pub data: PathBuf, pub cache: PathBuf }
+pub struct Paths {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+}
+
+/// Bits a platform sets in [`Record::flags`].
+pub mod flag {
+    /// The window that has the keyboard.
+    pub const ACTIVE: u32 = 1;
+    pub const MINIMIZED: u32 = 2;
+    pub const ON_TOP: u32 = 4;
+    /// An extra entry of an app, such as "New Private Window". Its key works with `launch_app`.
+    pub const ACTION: u32 = 8;
+    /// The process belongs to someone else, so `kill` will refuse it.
+    pub const FOREIGN: u32 = 16;
+}
+
+/// What the user can grant on systems that guard these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Moving windows and sending the paste shortcut.
+    Control,
+    /// Reading the screen, and on macOS other apps' window titles.
+    Screen,
+}
+
+/// Runs until dropped.
+pub struct Watch {
+    _stop: Box<dyn std::any::Any + Send>,
+}
+impl Watch {
+    #[allow(dead_code, reason = "not every system reports app changes")]
+    pub(crate) fn new(stop: impl std::any::Any + Send) -> Self {
+        Self { _stop: Box::new(stop) }
+    }
+}
 
 /// Blocking calls. Run them off the UI thread.
+///
+/// Records: a window's `stamp` is its place in the stack (higher is nearer the front), a process's
+/// is its memory in bytes, an app's is when it was installed or last updated, in Unix seconds.
+/// Rectangles and points share the units and origin of [`Display::frame`], y pointing down.
 pub trait Platform: Send + Sync {
     fn paths(&self) -> Paths;
     fn apps(&self) -> Result<Vec<Record>>;
@@ -61,6 +131,7 @@ pub trait Platform: Send + Sync {
     fn displays(&self) -> Result<Vec<Display>>;
     fn processes(&self) -> Result<Vec<Record>>;
     fn kill(&self, pid: i64, force: bool) -> Result<()>;
+    /// Most systems act without a question, so asking before a restart, shutdown or log out is up to the caller.
     fn system(&self, what: System) -> Result<()>;
     /// Sends the paste shortcut to the app that had focus before Bloodshed opened.
     fn paste(&self) -> Result<()>;
@@ -68,7 +139,25 @@ pub trait Platform: Send + Sync {
     /// `None` captures every display.
     fn capture(&self, area: Option<Rect>) -> Result<Bitmap>;
     fn pointer(&self) -> Result<(i64, i64)>;
+
+    /// Calls back, from another thread, a moment after apps were installed, removed or changed.
+    fn watch_apps(&self, _changed: Box<dyn Fn() + Send>) -> Result<Watch> {
+        Err(Failure::Unsupported("This system does not report app changes.".into()))
+    }
+    /// A Wayland activation token from the key press being handled. The next launch hands it to the
+    /// new app so it may take focus. Other systems ignore it.
+    fn set_activation_token(&self, _token: Option<String>) {}
+    /// Whether the calls behind `what` will work without asking the user first.
+    fn has_access(&self, _what: Access) -> bool {
+        true
+    }
+    /// Shows the system's own prompt, or its settings page. The answer may come later.
+    fn request_access(&self, _what: Access) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The platform this build runs on.
-pub fn current() -> Box<dyn Platform> { os::platform() }
+pub fn current() -> Box<dyn Platform> {
+    os::platform()
+}
