@@ -147,16 +147,29 @@ impl Env {
     }
 }
 
-/// A command that finds the graphics drivers again if we hid them from ourselves. Everything we
-/// start has to be made here. A value the user set is theirs, and stays.
+/// A command in the user's own environment. Everything we start has to be made here.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
-    for name in DRIVER_VARIABLES {
-        if std::env::var_os(name).is_some_and(|value| value == NO_DRIVER) {
-            command.env_remove(name);
-        }
-    }
+    clean(&mut command);
     command
+}
+
+/// Takes back what our own start put into the environment.
+pub fn clean(command: &mut Command) {
+    for name in ours(|name| std::env::var_os(name)) {
+        command.env_remove(name);
+    }
+}
+
+fn ours(var: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = &'static str> {
+    // We hid the graphics drivers from ourselves. A value the user set is theirs, and stays.
+    let drivers = DRIVER_VARIABLES.into_iter().filter(|name| var(name).is_some_and(|value| value == NO_DRIVER));
+    let drivers: Vec<_> = drivers.collect();
+    // An AppImage tells its program where it is, which confuses others that look for the same.
+    let image: &[_] = if var("APPDIR").is_some() { &["APPDIR", "APPIMAGE", "ARGV0", "OWD"] } else { &[] };
+    // Good for one start, which was ours.
+    let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+    drivers.into_iter().chain(image.iter().copied()).chain(token)
 }
 
 fn runnable(path: &Path) -> bool {
@@ -226,6 +239,41 @@ mod tests {
         );
         assert!(e.data_dirs.contains(&"/var/lib/snapd/desktop".into()));
         assert!(e.data_dirs.contains(&"/var/lib/flatpak/exports/share".into()));
+    }
+
+    #[test]
+    fn whatever_the_environment_a_child_gets_the_users_own() {
+        use std::collections::BTreeMap;
+        use std::os::unix::ffi::OsStringExt;
+        type Vars = BTreeMap<&'static str, OsString>;
+        const IMAGE: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
+        const TOKEN: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+        // Every way of starting us, with every choice of what the user had set before.
+        let names = [DRIVER_VARIABLES[0], DRIVER_VARIABLES[1], "OWD", "ARGV0", "LD_LIBRARY_PATH", "HOME"];
+        for case in 0..1u32 << (names.len() + 3) {
+            let on = |bit: usize| case >> bit & 1 == 1;
+            let (appimage, token, hides) = (on(6), on(7), on(8));
+            let odd = OsString::from_vec(vec![b'/', 0xff, b' ', b'=', case as u8 | 1]);
+            let own = |(i, name): (usize, &'static str)| {
+                (on(i) && !(appimage && IMAGE.contains(&name))).then(|| (name, odd.clone()))
+            };
+            let user: Vars = names.into_iter().enumerate().filter_map(own).collect();
+            let mut running = user.clone();
+            if token {
+                running.extend(TOKEN.map(|name| (name, "from-the-desktop".into())));
+            }
+            if appimage {
+                running.extend(IMAGE.map(|name| (name, "/tmp/.mount_blood".into())));
+            }
+            if hides && !DRIVER_VARIABLES.iter().any(|name| running.contains_key(name)) {
+                running.extend(DRIVER_VARIABLES.map(|name| (name, NO_DRIVER.into())));
+            }
+            let mut child = running.clone();
+            for name in ours(|name| running.get(name).cloned()) {
+                child.remove(name);
+            }
+            assert_eq!(child, user, "started with {running:?}");
+        }
     }
 
     #[test]

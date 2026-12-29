@@ -40,41 +40,55 @@ priv fn plain(titles: Vec<str>, q: str, boosts: Vec<Boost>, cap: u64) -> Vec<u64
     all
 }
 
-test "the shortcuts change nothing: masks, ceilings, narrowing and boosts" (seed: u64, mut t: std.Tape) {
-    let titles = made(mut t, 300)
+const ASKED: [str; 16] = ["report", "co st", "über", "invoice", "mapl", "图", "rm", "x", "d.f", "tesr", "notes main", "s e c", "ph.mu", "final draft", "irc", "report report"]
+
+test "the shortcuts change nothing: columns, order, ceilings and boosts" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let titles = made(mut t, 100 + t.pick(60))
+    // Past 64 bytes and past 255, where less is known about a title.
+    for _i in 0..t.pick(6) {
+        let long = "photos-from-the-last-time-we-went-to-the-lake-house-in-the-summer"
+        if t.pick(3) == 0 { for _k in 0u64..4 { long.push("-and-then-once-more-with-the-whole-family-because-it-was-good") } }
+        long.push(["-report", "invoice", " final draft", "-irc"][t.pick(4)])
+        titles[t.pick(titles.len())] = long
+    }
     let ix = build(titles)
     let boosts: Vec<Boost> = []
     let at: u64 = t.pick(40)
-    while at < 300 {
+    while at < titles.len() {
         boosts.push(Boost { item: at.to_u32(), add: t.pick(900).to_i32() })
         at += 1 + t.pick(90)
     }
-    let memo = Memo {}
+    let later = Later {}
     let top = Top {}
-    for word in ["report", "co st", "über", "inv", "mapl", "图", "rm", "x", "d.f", "tesr"] {
+    let wrong = ""
+    for _k in 0u64..3 {
         // Type it letter by letter, the way it arrives.
+        let word = ASKED[t.pick(16)]
         let end: u64 = 0
         while end < word.len() {
             end = std.text.next_grapheme(word, end)
             let q = word[0..end]
-            top.reset(8)
-            search(ix, 1, bloodshed.rank.compile(q), boosts, mut top, mut memo)
-            assert top.drain() == plain(titles, q, boosts, 8)
+            for cap in [2u64, 30] {
+                top.reset(cap)
+                search(ix, bloodshed.rank.compile(q), boosts, mut top, mut later)
+                if top.drain() != plain(titles, q, boosts, cap) { wrong = "the best $cap for '$q'" }
+            }
         }
     }
-    assert seed == seed
+    std.test.assert_msg(wrong.is_empty(), "$wrong are not the best")
 }
 
 test "a changed index is searched afresh" {
     let one = build(["alpha"])
     let two = build(["beta", "alpine"])
-    let memo = Memo {}
+    let later = Later {}
     let top = Top {}
     top.reset(5)
-    search(one, 1, bloodshed.rank.compile("al"), [], mut top, mut memo)
+    search(one, bloodshed.rank.compile("al"), [], mut top, mut later)
     assert top.drain().len() == 1
     top.reset(5)
-    search(two, 2, bloodshed.rank.compile("alp"), [], mut top, mut memo)
+    search(two, bloodshed.rank.compile("alp"), [], mut top, mut later)
     let got = top.drain()
     assert got.len() == 1 && key_item(got[0]) == 1
 }
@@ -91,10 +105,10 @@ test "typos are found when nothing else is" {
 test "an empty index and an empty query are quiet" {
     let ix = build([])
     let top = Top {}
-    let memo = Memo {}
+    let later = Later {}
     top.reset(5)
-    search(ix, 1, bloodshed.rank.compile("a"), [], mut top, mut memo)
-    search(ix, 1, bloodshed.rank.compile(""), [], mut top, mut memo)
+    search(ix, bloodshed.rank.compile("a"), [], mut top, mut later)
+    search(ix, bloodshed.rank.compile(""), [], mut top, mut later)
     assert top.drain().is_empty()
 }
 

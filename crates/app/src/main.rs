@@ -79,6 +79,7 @@ fn main() {
     let app = App::new(spec()).init(move || {
         let mut s = State::new(desk, host::Host::default());
         s.cache = cache;
+        s.card = thrift::has_card();
         s
     });
     let first = app.handle();
@@ -121,6 +122,7 @@ pub fn spec() -> AppSpec<State> {
 fn root(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
     s.seen.set(state::Seen {
         software: cx.renderer_kind() == RendererKind::Cpu,
+        hollow: cx.gpu_adapter_info().is_some_and(thrift::hollow),
         reduced: cx.system_reduced_motion(),
         reader: cx.system_screen_reader(),
     });
@@ -131,16 +133,24 @@ fn root(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
 }
 
 fn window(app: App<State>) -> App<State> {
-    app.keep_running()
-        .release_gpu_when_closed()
-        .accessory()
+    let mut app = app.keep_running();
+    // Drawn on the processor, the hidden window costs a picture's worth of memory and is there at
+    // once. A card's driver costs far more, so it goes. Windows' own stand-in for a card is slow to
+    // make again, and stays.
+    if !thrift::driverless() && !(cfg!(windows) && !thrift::has_card()) {
+        app = app.release_gpu_when_closed();
+    }
+    // Low asks for none of these, and compiling them takes a machine without a card seconds.
+    if thrift::starts_full() {
+        app = app.prewarm_shaders(bloodshed_forge::shaders());
+    }
+    app.accessory()
         .window_options(
             WindowOptions::launcher_panel()
                 .always_on_top(true)
                 .linux(|l| l.skip_taskbar(true))
                 .windows(|w| w.skip_taskbar(true)),
         )
-        .prewarm_shaders(bloodshed_forge::shaders())
         .on_key_capture(input::down)
         .on_key_up_capture(input::up)
         .on_focus(|s: &mut State, focused, tx| {

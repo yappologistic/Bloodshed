@@ -1,11 +1,13 @@
 //! Protocols that compositors built on wlroots, and several others, offer to every client: the
 //! window list, screen copies and a virtual keyboard.
 
+use super::limit::{Alarm, reach};
 use super::x11::is_terminal;
 use crate::shared::{bounds, join, meet, outside};
 use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
 use rustix::fs::MemfdFlags;
 use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
@@ -70,14 +72,17 @@ struct Session {
     globals: GlobalList,
     queue: EventQueue<State>,
     state: State,
+    _alarm: Alarm,
 }
 
 impl Session {
     fn open() -> Result<Self> {
-        let connection = Connection::connect_to_env()
+        let named = |name| std::env::var_os(name).unwrap_or_default();
+        let (stream, alarm) = reach(&Path::new(&named("XDG_RUNTIME_DIR")).join(named("WAYLAND_DISPLAY")))
             .map_err(|e| Failure::Failed(format!("Could not reach the Wayland compositor: {e}")))?;
+        let connection = Connection::from_socket(stream).map_err(broken)?;
         let (globals, queue) = registry_queue_init::<State>(&connection).map_err(broken)?;
-        Ok(Self { globals, queue, state: State::default() })
+        Ok(Self { globals, queue, state: State::default(), _alarm: alarm })
     }
     fn round_trip(&mut self) -> Result<()> {
         self.queue.roundtrip(&mut self.state).map(drop).map_err(broken)
@@ -145,8 +150,7 @@ pub fn displays() -> Result<Vec<Display>> {
     let mut s = Session::open()?;
     s.with_outputs()?;
     // No protocol tells an ordinary client about panels, so the work area is the whole output.
-    let mut out: Vec<Display> = s
-        .state
+    Ok(s.state
         .outputs
         .iter()
         .map(|o| Display {
@@ -156,10 +160,7 @@ pub fn displays() -> Result<Vec<Display>> {
             scale: o.scale(),
             primary: false,
         })
-        .collect();
-    let first = out.iter_mut().min_by_key(|d| (d.frame.x.abs() + d.frame.y.abs(), d.frame.x));
-    first.ok_or_else(|| Failure::Failed("No display is connected.".into()))?.primary = true;
-    Ok(out)
+        .collect())
 }
 
 /// The protocol gives windows no lasting name, so a key is the app, how many earlier windows look

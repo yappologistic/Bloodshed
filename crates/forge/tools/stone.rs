@@ -1,14 +1,14 @@
 //! Cuts the heart: a faceted garnet in a silver setting, traced with real refraction and
 //! absorption, and writes the two light layers the app ships.
 //!
-//! `cargo run -p bloodshed-forge --example stone -- <out.stone> [preview.ppm]`
+//! `cargo run -p bloodshed-forge --example stone -- <out.stone>`
 
 use bloodshed_forge::Skin;
+use bloodshed_forge::smithy::jewel::bend;
 use bloodshed_forge::smithy::light::{KEY, Site, answer, film, room, shade, to_srgb};
 use bloodshed_forge::smithy::math::{V2, V3, mix, sat, step, v2, v3};
 use bloodshed_forge::smithy::noise::Grain;
 use bloodshed_forge::smithy::stroke::Metal;
-use std::io::Write;
 
 /// A silver vein: the points it runs through, and its girth at both ends.
 type Wire = (&'static [(f32, f32)], f32, f32);
@@ -222,12 +222,6 @@ fn schlick(c: f32) -> f32 {
     f0 + (1.0 - f0) * (1.0 - c).max(0.0).powi(5)
 }
 
-fn bend(d: V3, n: V3, eta: f32) -> Option<V3> {
-    let c = -d.dot(n);
-    let k = 1.0 - eta * eta * (1.0 - c * c);
-    (k > 0.0).then(|| (d * eta + n * (eta * c - k.sqrt())).unit())
-}
-
 /// Two layers of light: the room's, and an ember inside the stone.
 type Two = (V3, V3);
 
@@ -392,17 +386,4 @@ fn main() {
         bytes.extend([q(p[4]), q(p[5]), q(p[6])]);
     }
     std::fs::write(&out, bytes).expect("write the stone");
-    if let Some(path) = args.next() {
-        let mut f = std::io::BufWriter::new(std::fs::File::create(path).expect("preview"));
-        writeln!(f, "P6 {} {} 255", SIZE * 3, SIZE).unwrap();
-        for y in 0..SIZE {
-            for beat in [0.0, 0.35, 1.0] {
-                for p in &px[y * SIZE..(y + 1) * SIZE] {
-                    let c = |i: usize| p[i] + p[i + 4] * (0.06 + beat * 0.9);
-                    let bg = 0.012 * (1.0 - p[3]);
-                    f.write_all(&[q(c(0) * p[3] + bg), q(c(1) * p[3] + bg), q(c(2) * p[3] + bg)]).unwrap();
-                }
-            }
-        }
-    }
 }

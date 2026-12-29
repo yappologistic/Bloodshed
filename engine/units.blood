@@ -101,7 +101,9 @@ priv fn chain(s: str) -> Option<Quantity> {
         if total is .Some(sum) {
             let kind = UNITS[u].dim
             // Parts run from large to small.
-            if kind != UNITS[sum.unit].dim || kind == .Temperature || kind == .Fuel || read.value.is_neg() || UNITS[u].scale().cmp(UNITS[sum.unit].scale()) != .Less { return .None }
+            if kind != UNITS[sum.unit].dim || kind == .Temperature || kind == .Fuel || read.value.is_neg() || UNITS[u].scale().cmp(UNITS[sum.unit].scale()) != .Less {
+                return .None
+            }
             next.base = if sum.base.is_neg() { sum.base.sub(next.base) } else { sum.base.add(next.base) }
             next.shown = "${sum.shown} ${next.shown}"
             next.parts += sum.parts
@@ -172,7 +174,11 @@ pub fn convert(q: str) -> Option<Converted> {
     for k in 0..s.len() {
         let at = s.len() - 1 - k
         if s.byte(at) != ' ' { continue }
-        for link in [" to ", " into ", " in ", " as ", " = ", " -> ", " → "] { if std.text.matches_at(s, at, link) && find(s[at + link.len()..]) is .Some(u) && quantity(s[0..at]) is .Some(have) { return into(have, u) } }
+        for link in [" to ", " into ", " in ", " as ", " = ", " -> ", " → "] {
+            if std.text.matches_at(s, at, link) && find(s[at + link.len()..]) is .Some(u) && quantity(s[0..at]) is .Some(have) {
+                return into(have, u)
+            }
+        }
     }
     .None
 }

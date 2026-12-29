@@ -1,7 +1,7 @@
 //! Blood that holds still: the same liquid the shader draws, painted once for weak machines.
 
 use super::light::to_srgb;
-use super::math::{V3, mix, sat, step, v2, v3};
+use super::math::{Dice, V3, mix, sat, step, v2, v3};
 use super::noise::Grain;
 use crate::Skin;
 use crate::skins::dye;
@@ -67,27 +67,58 @@ fn coded(c: V3, a: f32) -> [u8; 4] {
     [q(c.x), q(c.y), q(c.z), (a * 255.0 + 0.5) as u8]
 }
 
+/// The moon's radius in its picture, of half the side. The rest is haze.
+pub const DISC: f32 = 0.84;
+
 /// A full moon `px` pixels across: straight-alpha sRGB, square.
 pub fn moon(px: u32) -> Vec<u8> {
     let (big, fine) = (Grain::hammer(), Grain::scale());
-    let n = px as usize;
-    let mut out = Vec::with_capacity(n * n * 4);
-    for y in 0..n {
-        for x in 0..n {
-            let q = v2((x as f32 + 0.5) / px as f32 * 2.0 - 1.0, (y as f32 + 0.5) / px as f32 * 2.0 - 1.0) * 1.03;
-            let r = q.len();
-            let cover = sat((1.0 - r) * px as f32 * 0.485 + 0.5);
-            // Seas, rays and pits, wrapped a little round the ball.
-            let p = q * (1.0 + 0.25 * r * r);
-            let sea =
-                step(0.47, 0.60, big.at(p * 11.0 + v2(41.0, 23.0)).0) * step(1.15, 0.2, (p - v2(-0.25, -0.25)).len());
-            let (pit, slope) = fine.at(p * 26.0 + v2(9.0, 70.0));
-            let light = 0.30 * (1.0 - 0.52 * sea) * mix(0.80, 1.12, pit) - 0.05 * (slope.x + slope.y).clamp(-1.0, 1.0);
-            let light = light.max(0.02) * (1.0 - 0.35 * r.powi(6));
-            let b = |v: f32| (to_srgb(v) * 255.0 + 0.5) as u8;
-            // Old bone, not white: it is low, and behind smoke.
-            out.extend([b(light), b(light * 0.90), b(light * 0.74), (cover * 242.0 + 0.5) as u8]);
+    let mut dice = Dice::new(1969);
+    // Few great craters and many small ones. The young ones have rays.
+    let craters: Vec<_> = (0..90)
+        .map(|i| {
+            let (a, far) = (dice.between(0.0, std::f32::consts::TAU), dice.roll().sqrt());
+            let wide = 0.018 + 0.13 * dice.roll().powi(5);
+            (v2(a.cos(), a.sin()) * (far * 0.95), wide, if i % 18 == 0 { 0.16 } else { 0.0 })
+        })
+        .collect();
+    let at = |i: u32| ((i as f32 + 0.5) / px as f32 * 2.0 - 1.0) / DISC;
+    let mut out = Vec::with_capacity((px * px * 4) as usize);
+    for (y, x) in (0..px).flat_map(|y| (0..px).map(move |x| (at(y), at(x)))) {
+        let q = v2(x, y);
+        let r = q.len();
+        if r > 1.0 {
+            // Thin cloud, lit from behind.
+            let halo = sat(1.0 - (r - 1.0) / (1.0 / DISC - 1.0)).powi(2);
+            out.extend(coded(v3(0.30, 0.27, 0.24), 0.20 * halo));
+            continue;
         }
+        let p = q * (1.0 + 0.25 * r * r);
+        let shape = big.at(p * 10.0 + v2(41.0, 23.0)).0;
+        let sea = step(0.36, 0.54, shape + 0.20 * (0.5 - (p - v2(-0.28, -0.22)).len()));
+        let (pit, slope) = fine.at(p * 24.0 + v2(9.0, 70.0));
+        let mut light = mix(0.52, 0.130, sea) * mix(0.66, 1.16, pit) - 0.050 * (slope.x + slope.y).clamp(-1.0, 1.0);
+        for &(c, wide, rays) in &craters {
+            // Towards the edge they are seen from the side.
+            let away = (q - c) * (1.0 / wide);
+            let out = c.unit();
+            let long = away.dot(out) / (1.0 - 0.75 * c.dot(c)).max(0.25).sqrt();
+            let d = v2(long, away.dot(out.perp()));
+            let far = d.len();
+            if far < 1.5 {
+                // A floor in shade, a wall lit from the upper left and one that is not.
+                let wall = (-((far - 1.0) / 0.22).powi(2)).exp();
+                light += 0.26 * wall * away.unit().dot(v2(0.7, 0.7)) - 0.09 * step(1.0, 0.6, far);
+            } else if rays > 0.0 && far < 14.0 {
+                let a = away.y.atan2(away.x);
+                let ray = (a * 7.0 + 9.0 * wide).sin().max(0.0).powi(4) + 0.7 * (a * 4.0 + 2.0).sin().max(0.0).powi(6);
+                light += rays * ray * (1.0 - far / 14.0).powi(2);
+            }
+        }
+        let light = light.clamp(0.012, 0.80) * (1.0 - 0.62 * r.powi(5));
+        // Old bone, colder in the seas: it is low, and behind smoke.
+        let c = v3(light, light * mix(0.90, 0.95, sea), light * mix(0.76, 0.98, sea));
+        out.extend(coded(c, mix(0.20, 0.97, sat((1.0 - r) * px as f32 * 0.22))));
     }
     out
 }

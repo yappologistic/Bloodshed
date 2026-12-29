@@ -49,8 +49,7 @@ const MOST: usize = 12;
 
 fn kept_in(dir: Option<&Path>, name: &str, make: impl FnOnce() -> Option<Vec<Packed>>) -> Option<Vec<Packed>> {
     let Some(dir) = dir else { return make() };
-    let version = format!("{:016x}-", SOURCES);
-    let path = dir.join(format!("{version}{name}.forged"));
+    let path = path(dir, name);
     if let Some(set) = fs::read(&path).ok().and_then(|b| read(&b)) {
         // For the order in which they go.
         let _ = fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
@@ -58,12 +57,24 @@ fn kept_in(dir: Option<&Path>, name: &str, make: impl FnOnce() -> Option<Vec<Pac
     }
     let set = make()?;
     // A cache that cannot be written is only slow.
-    let _ = write(dir, &path, &version, &set);
+    let _ = write(dir, &path, &set);
     Some(set)
 }
 
-fn write(dir: &Path, path: &Path, version: &str, set: &[Packed]) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
+fn version() -> String {
+    format!("{SOURCES:016x}-")
+}
+fn path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{}{name}.forged", version()))
+}
+
+/// Whether [`kept`] is going to be quick.
+pub(crate) fn has(name: &str) -> bool {
+    DIR.get().is_some_and(|dir| path(dir, name).exists())
+}
+
+/// A set as [`read`] reads it.
+pub(crate) fn coded(set: &[Packed]) -> Vec<u8> {
     let mut out = (set.len() as u32).to_le_bytes().to_vec();
     for p in set {
         for n in [p.w, p.h, p.bands.len() as u32].into_iter().chain(p.bands.iter().map(|b| b.len() as u32)) {
@@ -74,15 +85,20 @@ fn write(dir: &Path, path: &Path, version: &str, set: &[Packed]) -> std::io::Res
         out.extend(band.iter());
     }
     out.extend(fnv(0, &out).to_le_bytes());
+    out
+}
+
+fn write(dir: &Path, path: &Path, set: &[Packed]) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
     // Whole or not at all, also with two programs writing.
     let part = path.with_extension(format!("{}-part", std::process::id()));
-    fs::write(&part, out)?;
+    fs::write(&part, coded(set))?;
     fs::rename(&part, path)?;
     let mut old = Vec::new();
     for f in fs::read_dir(dir)?.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
         if name.ends_with(".forged") {
-            old.push((name.starts_with(version), f.metadata()?.modified()?, f.path()));
+            old.push((name.starts_with(&version()), f.metadata()?.modified()?, f.path()));
         }
     }
     old.sort_by(|a, b| b.cmp(a));
@@ -94,7 +110,7 @@ fn write(dir: &Path, path: &Path, version: &str, set: &[Packed]) -> std::io::Res
     Ok(())
 }
 
-fn read(all: &[u8]) -> Option<Vec<Packed>> {
+pub(crate) fn read(all: &[u8]) -> Option<Vec<Packed>> {
     let (mut rest, sum) = all.split_last_chunk::<8>()?;
     if fnv(0, rest) != u64::from_le_bytes(*sum) {
         return None;

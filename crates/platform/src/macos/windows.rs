@@ -2,7 +2,7 @@
 //! titles, focusing and moving goes through Accessibility, which the user has to allow.
 
 use super::server::{Server, on_main};
-use crate::shared::meet;
+use crate::shared::{arrange, flipped};
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
@@ -13,7 +13,7 @@ use objc2_application_services::{
     kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
 };
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGEvent,
@@ -393,20 +393,6 @@ pub fn place(server: Server, key: &str, to: Rect) -> Result<()> {
     Err(Failure::Failed("That window does not let itself be moved.".into()))
 }
 
-/// AppKit measures up from the bottom of the primary display, everything else here measures down
-/// from its top.
-fn flipped(primary_height: f64, x: f64, y: f64, w: f64, h: f64) -> Rect {
-    Rect { x: x.round() as i64, y: (primary_height - y - h).round() as i64, w: w.round() as i64, h: h.round() as i64 }
-}
-
-/// The whole points inside what is free. The Dock can end between two points, and a window asked to
-/// reach under it is made smaller.
-fn free_part(primary_height: f64, f: CGRect) -> Rect {
-    let (x, y) = (f.origin.x.ceil(), f.origin.y.ceil());
-    let (right, top) = ((f.origin.x + f.size.width).floor(), (f.origin.y + f.size.height).floor());
-    flipped(primary_height, x, y, right - x, top - y)
-}
-
 /// What the menu bar and the Dock leave free. Only AppKit knows, and only on the main thread.
 fn visible(_: Server, mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
     let height = CGDisplayBounds(CGMainDisplayID()).size.height;
@@ -419,7 +405,8 @@ fn visible(_: Server, mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
                 .downcast::<NSNumber>()
                 .ok()?
                 .unsignedIntValue();
-            Some((id, free_part(height, screen.visibleFrame())))
+            let f = screen.visibleFrame();
+            Some((id, flipped(height, f.origin.x, f.origin.y, f.size.width, f.size.height)))
         })
         .collect()
 }
@@ -433,7 +420,7 @@ pub fn displays(server: Server) -> Result<Vec<Display>> {
     }
     let free = on_main(Duration::from_millis(700), move |main| visible(server, main)).unwrap_or_default();
     let main = CGMainDisplayID();
-    let mut out: Vec<Display> = ids[..count as usize]
+    let all = ids[..count as usize]
         .iter()
         .map(|&id| {
             let b = CGDisplayBounds(id);
@@ -443,16 +430,11 @@ pub fn displays(server: Server) -> Result<Vec<Display>> {
                 w: b.size.width.round() as i64,
                 h: b.size.height.round() as i64,
             };
-            let work_area =
-                free.iter().find(|(other, _)| *other == id).and_then(|(_, r)| meet(*r, frame)).unwrap_or(frame);
+            let work_area = free.iter().find(|(other, _)| *other == id).map_or(frame, |(_, r)| *r);
             Display { id: id.to_string(), frame, work_area, scale: scale(server, id), primary: id == main }
         })
         .collect();
-    out.sort_by_key(|d| !d.primary);
-    if out.is_empty() {
-        return Err(Failure::Failed("No display is connected.".into()));
-    }
-    Ok(out)
+    arrange(all)
 }
 
 pub fn pointer(_: Server) -> Result<(i64, i64)> {
@@ -470,20 +452,6 @@ pub fn scale(_: Server, id: CGDirectDisplayID) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_dock_between_two_points_takes_both() {
-        let free = CGRect::new(CGPoint::new(0.0, 59.5), CGSize::new(1024.0, 683.5));
-        assert_eq!(free_part(768.0, free), Rect { x: 0, y: 25, w: 1024, h: 683 });
-    }
-
-    #[test]
-    fn appkits_rectangles_are_turned_over() {
-        // A 1440×900 primary with a 24 point menu bar and an 80 point Dock.
-        assert_eq!(flipped(900.0, 0.0, 80.0, 1440.0, 796.0), Rect { x: 0, y: 24, w: 1440, h: 796 });
-        // A taller display to the right, its bottom 300 points below the primary's.
-        assert_eq!(flipped(900.0, 1440.0, -300.0, 1920.0, 1080.0), Rect { x: 1440, y: 120, w: 1920, h: 1080 });
-    }
 
     #[test]
     fn keys_name_a_window_or_nothing() {

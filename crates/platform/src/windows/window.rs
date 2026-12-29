@@ -3,6 +3,7 @@
 use super::icons;
 use super::process;
 use super::util::{Com, Pixels, failed, text, wait};
+use crate::shared::{Edges, arrange};
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use ::windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, RECT};
 use ::windows::Win32::Graphics::Dwm::{
@@ -276,13 +277,12 @@ fn seen(window: HWND) -> Result<Rect> {
 
 /// Where `SetWindowPos` must put a window so that its visible edge lands on `to`.
 fn with_border(to: Rect, outer: Rect, seen: Rect) -> Rect {
-    let (left, top) = (seen.x - outer.x, seen.y - outer.y);
-    let (right, bottom) = (outer.x + outer.w - seen.x - seen.w, outer.y + outer.h - seen.y - seen.h);
+    let border = Edges::between(outer, seen);
     // A border is a few pixels. Anything else is a measurement taken in the middle of an animation.
-    if [left, top, right, bottom].iter().any(|b| !(-2..=64).contains(b)) {
+    if [border.left, border.top, border.right, border.bottom].iter().any(|b| !(-2..=64).contains(b)) {
         return to;
     }
-    Rect { x: to.x - left, y: to.y - top, w: to.w + left + right, h: to.h + top + bottom }
+    border.around(to)
 }
 
 pub fn frame(key: &str) -> Result<Rect> {
@@ -457,12 +457,7 @@ pub fn displays() -> Result<Vec<Display>> {
     unsafe {
         _ = EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&raw mut all as isize));
     }
-    let mut displays: Vec<Display> = all.into_iter().filter_map(monitor).collect();
-    if displays.is_empty() {
-        return Err(Failure::Unsupported("Windows reports no display in this session.".into()));
-    }
-    displays.sort_by_key(|d| (!d.primary, d.frame.x, d.frame.y));
-    Ok(displays)
+    arrange(all.into_iter().filter_map(monitor).collect())
 }
 
 #[cfg(test)]

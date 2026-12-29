@@ -39,210 +39,101 @@ priv fn zone_from_rule(rule: str) -> Option<time.TimeZone> {
 
 /// The zone called `name`, or with `partly` the first one whose name begins so.
 priv fn zone_named(name: str, partly: bool) -> Option<u64> {
-    if name.len() < 2 || name.contains("|") { return .None }
-    let needle = if partly { "|$name" } else { "|$name|" }
-    for i in 0..ZONES.len() {
-        if ZONES[i].names.contains(needle) { return .Some(i) }
-    }
+    for i in 0..ZONES.len() { if ZONES[i].names.contains(if partly { "|$name" } else { "|$name|" }) { return .Some(i) } }
     .None
-}
-
-priv fn titled(s: str) -> str {
-    let out: str = ""
-    let start = true
-    for c in s.chars() {
-        std.text.push_scalar(mut out, if start { std.text.upper_char(c) } else { c })
-        start = c == ' '
-    }
-    out
 }
 
 /// `utc+5:30`, `gmt-3`, `utc`.
 priv fn fixed_offset(name: str) -> Option<i64> {
-    if name == "z" || name == "zulu" { return .Some(0) }
-    if !name.starts_with("utc") && !name.starts_with("gmt") { return .None }
-    if name.len() == 3 { return .Some(0) }
-    let sign = name.byte(3)
-    if sign != '+' && sign != '-' { return .None }
+    if one_of(name, "z|zulu|utc|gmt") { return .Some(0) }
+    if !one_of(name[0..std.num.min(name.floor_char_boundary(4), name.len())], "utc+|utc-|gmt+|gmt-") { return .None }
     let body = bloodshed.tools.part(name, 4, name.len()).split(":")
-    if body.len() > 2 { return .None }
-    let hours = small_number(body[0]) ?? 99
-    let minutes: i64 = if body.len() == 2 { small_number(body[1]) ?? 99 } else { 0 }
-    if hours > 14 || minutes > 59 { return .None }
-    let total = hours * 3600 + minutes * 60
-    .Some(if sign == '-' { -total } else { total })
+    let hours = small_number(body[0])?
+    let minutes = if body.len() == 1 { 0 } else { small_number(body[1])? }
+    if body.len() > 2 || hours > 14 || minutes > 59 { return .None }
+    .Some((hours * 3600 + minutes * 60) * (if name.byte(3) == '-' { -1 } else { 1 }))
 }
 
-priv fn place(words: [str], from: u64, to: u64, partly: bool) -> Option<Place> {
-    let last = if to > from + 1 && words[to - 1] == "time" { to - 1 } else { to }
-    if last <= from || last - from > 4 { return .None }
-    let name = joined(words, from, last)
+/// With `partly`, a half-typed name will do.
+priv fn place(called: str, partly: bool) -> Option<Place> {
+    let name = if called.ends_with(" time") { bloodshed.tools.part(called, 0, called.len() - 5) } else { called.clone() }
+    if name.len() < 2 && name != "z" { return .None }
     if fixed_offset(name) is .Some(seconds) {
         let label = offset_text(seconds)
         return .Some(Place { zone: time.TimeZone.fixed(seconds.to_i32(), label), label })
     }
     let whole = zone_named(name, false)
-    let found = if partly && name.len() >= 3 && whole is .None { zone_named(name, true) } else { whole }
-    let .Some(index) = found else { return .None }
-    let .Some(zone) = zone_from_rule(ZONES[index].rule) else { return .None }
+    let z = ZONES[if partly && name.len() >= 3 && whole is .None { zone_named(name, true)? } else { whole? }]
     // `pst` and `la` read better as the city they stand for, and a half-typed name as the whole.
-    let id = ZONES[index].id
-    let slash = std.text.rfind(id, "/") ?? 0
-    let city = bloodshed.tools.part(id, slash + 1, id.len()).replace("_", " ")
-    .Some(Place { zone, label: if name.len() <= 4 || whole is .None { city } else { titled(name) } })
+    let city = bloodshed.tools.part(z.id, (std.text.rfind(z.id, "/") ?? 0) + 1, z.id.len()).replace("_", " ")
+    .Some(Place { zone: zone_from_rule(z.rule)?, label: if name.len() <= 4 || whole is .None { city } else { bloodshed.text.capitalised(name, true) } })
 }
 
 priv fn offset_text(seconds: i64) -> str {
     if seconds == 0 { return "UTC" }
-    let size = seconds.abs() / 60
-    let out: str = if seconds < 0 { "UTC-" } else { "UTC+" }
-    std.text.push_i64(mut out, size / 60)
-    if size % 60 != 0 {
-        out.push(":")
-        bloodshed.tools.push_two(mut out, size % 60)
-    }
-    out
+    let size = seconds.abs()
+    "UTC${if seconds < 0 { "-" } else { "+" }}${size / 3600}${if size % 3600 == 0 { "" } else { written(size, ":%M") }}"
 }
 
 /// `PST`, or `UTC+7` where the zone has only a number.
 priv fn short_name(info: time.ZoneInfo) -> str {
-    let first: u8 = if info.abbrev.len() > 0 { info.abbrev.byte(0) } else { '+' }
-    if first == '+' || first == '-' { offset_text(info.offset_secs.to_i64()) } else { info.abbrev.clone() }
+    if info.abbrev.is_empty() || info.abbrev.starts_with("+") || info.abbrev.starts_with("-") { offset_text(info.offset_secs.to_i64()) } else { info.abbrev.clone() }
 }
 
 priv fn described(info: time.ZoneInfo, p: Place) -> str {
-    if p.label.is_empty() { return "your time" }
     let zone = short_name(info)
-    if zone == p.label { zone } else { "$zone in ${p.label}" }
+    if p.label.is_empty() { "your time" } else if zone == p.label { zone } else { "$zone in ${p.label}" }
 }
 
 /// UTC for a wall-clock time in `zone`. A time the clocks skip moves forward, as phones do it; a
 /// time that happens twice means the first.
 priv fn to_utc(zone: time.TimeZone, local: i64) -> i64 {
-    match zone.resolve_local(local) {
-        .Unique(info) => local - info.offset_secs.to_i64(),
-        .Ambiguous { earlier, .. } => local - earlier.offset_secs.to_i64(),
-        .Gap { before, .. } => local - before.offset_secs.to_i64(),
-    }
+    let info = match zone.resolve_local(local) { .Unique(info) => info.clone(), .Ambiguous { earlier, .. } => earlier.clone(), .Gap { before, .. } => before.clone() }
+    local - info.offset_secs.to_i64()
 }
 
 @derive(Copy)
-priv struct Clock {
+pub struct Clock {
     /// Seconds after midnight.
     seconds: i64
     /// Said with am or pm, so answered that way.
     twelve: bool
-    /// The first word after it.
-    next: u64
 }
 
-priv fn clock_at(words: [str], at: u64) -> Option<Clock> {
-    if at >= words.len() { return .None }
-    let w = words[at]
-    if w == "noon" || w == "midday" { return .Some(Clock { seconds: 43200, twelve: true, next: at + 1 }) }
-    if w == "midnight" { return .Some(Clock { seconds: 0, twelve: true, next: at + 1 }) }
-    if w.len() > 8 || !std.text.is_ascii_digit(w.byte(0)) { return .None }
-    let parts = w.split(":")
-    if parts.len() > 3 { return .None }
-    let hour = small_number(parts[0]) ?? 99
-    let minute: i64 = if parts.len() == 1 { 0 } else if parts[1].len() == 2 { small_number(parts[1]) ?? 99 } else { 99 }
-    let second: i64 = if parts.len() == 3 { small_number(parts[2]) ?? 99 } else { 0 }
-    if hour > 23 || minute > 59 || second > 59 { return .None }
-    let mark = if at + 1 < words.len() { words[at + 1].replace(".", "") } else { "" }
-    if mark == "am" || mark == "pm" {
-        if hour < 1 || hour > 12 { return .None }
-        let h = hour % 12 + (if mark == "pm" { 12 } else { 0 })
-        return .Some(Clock { seconds: h * 3600 + minute * 60 + second, twelve: true, next: at + 2 })
+/// `15:04`, `3:04:05 pm`, `3pm`, `noon`.
+pub fn Reader.clock(mut r: Reader) -> Option<Clock> {
+    if r.eat("noon|midday") { return .Some(Clock { seconds: 43200, twelve: true }) }
+    if r.eat("midnight") { return .Some(Clock { seconds: 0, twelve: true }) }
+    let parts = r.word().split(":")
+    let seconds: i64 = 0
+    for i in 0..3u64 {
+        let n = if i < parts.len() { small_number(parts[i])? } else { 0 }
+        if n > (if i == 0 { 23 } else { 59 }) || i == 1 && parts.len() > 1 && parts[1].len() != 2 { return .None }
+        seconds = seconds * 60 + n
     }
-    if parts.len() < 2 { return .None }
-    .Some(Clock { seconds: hour * 3600 + minute * 60 + second, twelve: false, next: at + 1 })
+    let afternoon = r.eat("pm|p.m|p.m.")
+    let twelve = afternoon || r.eat("am|a.m|a.m.")
+    if parts.len() > 3 || !twelve && parts.len() == 1 || twelve && (seconds < 3600 || seconds >= 46800) { return .None }
+    .Some(Clock { seconds: if twelve { seconds % 43200 + (if afternoon { 43200 } else { 0 }) } else { seconds }, twelve })
 }
 
 /// `15:04`, or `3:04 PM`.
 priv fn clock_text(local: i64, twelve: bool) -> str {
-    let minutes = wrapped(local, DAY) / 60
-    let hour = minutes / 60
-    let out: str = ""
-    if twelve {
-        std.text.push_i64(mut out, if hour % 12 == 0 { 12 } else { hour % 12 })
-    } else {
-        bloodshed.tools.push_two(mut out, hour)
-    }
-    out.push(":")
-    bloodshed.tools.push_two(mut out, minutes % 60)
-    if twelve { out.push(if hour < 12 { " AM" } else { " PM" }) }
-    out
+    let hour = wrapped(local, DAY) / 3600
+    if twelve { "${(hour + 11) % 12 + 1}${written(local, ":%M")} ${if hour < 12 { "AM" } else { "PM" }}" } else { written(local, "%H:%M") }
 }
 
-priv fn clock_seconds(local: i64) -> str {
-    let out = clock_text(local, false)
-    out.push(":")
-    bloodshed.tools.push_two(mut out, wrapped(local, DAY) % 60)
-    out
-}
-
-priv fn world(words: [str], m: Moment) -> Option<bloodshed.tools.Answer> {
-    let clock = clock_at(words, 0)
-    if clock is .Some(c) { return converted(words, c, m) }
-    asked_now(words, m)
-}
-
-/// `time in tokyo`, `what time is it in tokyo`, `tokyo time`.
-priv fn asked_now(words: [str], m: Moment) -> Option<bloodshed.tools.Answer> {
-    let n = words.len()
-    let at: u64 = 0
-    while at < n && at < 5 && words[at] != "time" { at += 1 }
-    if at >= n || words[at] != "time" { return .None }
-    let first = words[0]
-    if at == 0 || first == "what" || first == "whats" || first == "what's" || first == "current" {
-        let from = at + 1
-        while from < n && (words[from] == "is" || words[from] == "it" || words[from] == "in" || words[from] == "at") { from += 1 }
-        if from >= n { return .None }
-        let .Some(p) = place(words, from, n, words[from - 1] == "in") else { return .None }
-        return .Some(now_in(p, m))
+/// `3pm pst in est`, `9:30 london to tokyo`, `3pm in tokyo`, `3pm pst`, or a question about now.
+priv fn world(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
+    let .Some(clock) = r.clock() else {
+        r.at = 0
+        return now_in(asked_place(mut r)?, m)
     }
-    if at + 1 != n { return .None }
-    let .Some(p) = place(words, 0, at, false) else { return .None }
-    .Some(now_in(p, m))
-}
-
-priv fn now_in(p: Place, m: Moment) -> bloodshed.tools.Answer {
-    let info = p.zone.offset_at(m.now)
-    let local = m.now + info.offset_secs.to_i64()
-    let ahead = (info.offset_secs.to_i64() - m.offset) / 60
-    let gap: str = "same as your time"
-    if ahead != 0 {
-        let hours = bloodshed.calc.Num.Real(ahead.abs().to_f64() / 60.0).brief_text()
-        gap = "$hours ${if ahead.abs() == 60 { "hour" } else { "hours" }} ${if ahead > 0 { "ahead" } else { "behind" }}"
-    }
-    let title = clock_text(local, false)
-    let day = day_text(std.i64.div_floor(local, DAY), false)
-    bloodshed.tools.Answer {
-        subtitle: "${clock_text(local, true)}, $day in ${p.label}  ·  ${short_name(info)}, $gap",
-        copy: title.clone(),
-        title,
-    }
-}
-
-/// `3pm pst in est`, `9:30 london to tokyo`, `3pm in tokyo`, `3pm pst`.
-priv fn converted(words: [str], clock: Clock, m: Moment) -> Option<bloodshed.tools.Answer> {
-    let n = words.len()
-    if clock.next >= n { return .None }
-    let link = clock.next
-    while link < n && words[link] != "in" && words[link] != "to" && words[link] != "into" && words[link] != "->" && words[link] != "→" { link += 1 }
-    let from = here(m)
-    let to = here(m)
-    if link > clock.next {
-        let .Some(p) = place(words, clock.next, link, false) else { return .None }
-        from = p.clone()
-    }
-    if link < n {
-        let target = joined(words, link + 1, n)
-        if target != "local" && target != "local time" && target != "my time" && target != "here" {
-            let .Some(p) = place(words, link + 1, n, false) else { return .None }
-            to = p.clone()
-        }
-    }
+    let first = r.at
+    while !r.done() && !one_of(r.peek(), "in|to|into|->|→") { r.at += 1 }
+    let from = if r.at == first { here(m) } else { place(std.text.join(r.words.slice(first, r.at), " "), false)? }
+    r.at += 1
+    let to = if r.at > r.words.len() || one_of(r.rest(), "local|local time|my time|here") { here(m) } else { place(r.rest(), false)? }
     if from.label.is_empty() && to.label.is_empty() { return .None }
     // The question is about today where the time was given.
     let today = std.i64.div_floor(m.now + from.zone.offset_at(m.now).offset_secs.to_i64(), DAY)
@@ -251,10 +142,28 @@ priv fn converted(words: [str], clock: Clock, m: Moment) -> Option<bloodshed.too
     let target = to.zone.offset_at(utc)
     let shown = utc + target.offset_secs.to_i64()
     let copy = clock_text(shown, clock.twelve)
-    let title = copy.clone()
     let shift = std.i64.div_floor(shown, DAY) - today
-    if shift == 1 { title.push(" the next day") }
-    if shift == -1 { title.push(" the day before") }
-    let left = clock_text(utc + source.offset_secs.to_i64(), clock.twelve)
-    .Some(bloodshed.tools.Answer { title, subtitle: "$left ${described(source, from)} is $copy ${described(target, to)}", copy })
+    .Some(bloodshed.tools.Answer {
+        title: "$copy${if shift == 1 { " the next day" } else if shift == -1 { " the day before" } else { "" }}",
+        subtitle: "${clock_text(utc + source.offset_secs.to_i64(), clock.twelve)} ${described(source, from)} is $copy ${described(target, to)}",
+        copy,
+    })
+}
+
+/// `time in tokyo`, `what time is it in tokyo`, `tokyo time`.
+priv fn asked_place(mut r: Reader) -> Option<Place> {
+    let asked = r.eat("what|whats|what's|current")
+    if !r.eat("time") { return if !asked && r.rest().ends_with(" time") { place(r.rest(), false) } else { .None } }
+    let partly = false
+    while one_of(r.peek(), "is|it|in|at") { partly = r.word() == "in" }
+    place(r.rest(), partly)
+}
+
+priv fn now_in(p: Place, m: Moment) -> Option<bloodshed.tools.Answer> {
+    let info = p.zone.offset_at(m.now)
+    let local = m.now + info.offset_secs.to_i64()
+    let ahead = info.offset_secs.to_i64() - m.offset
+    let hours = bloodshed.calc.Num.Real(ahead.abs().to_f64() / 3600.0).brief_text()
+    let gap = if ahead == 0 { "same as your time" } else { "$hours ${if hours == "1" { "hour" } else { "hours" }} ${if ahead > 0 { "ahead" } else { "behind" }}" }
+    .Some(bloodshed.tools.Answer.of(clock_text(local, false), "${clock_text(local, true)}, ${written(local, "%A, %e %B")} in ${p.label}  ·  ${short_name(info)}, $gap"))
 }

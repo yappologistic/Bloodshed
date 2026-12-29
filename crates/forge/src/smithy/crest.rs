@@ -12,7 +12,7 @@ pub const SIDE: f32 = 300.0;
 
 /// The logo's sheet.
 pub fn sheet() -> Sheet {
-    Sheet::new(v2(150.0, 146.0), 104.0)
+    Sheet { mid: v2(150.0, 146.0), k: 104.0, half: outline()[..121].to_vec() }
 }
 
 /// Right half of the heart from the cleft to the point, then the left half back up. Units.
@@ -34,10 +34,6 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(mid: V2, k: f32) -> Sheet {
-        let all = outline();
-        Sheet { mid, k, half: all[..121].to_vec() }
-    }
     /// `t` 0 at the cleft, 1 at the point; `out` points away from the edge; `side` is 1 or -1.
     pub fn rim(&self, t: f32, out: f32, side: f32) -> V2 {
         let f = sat(t) * (self.half.len() - 1) as f32;
@@ -61,10 +57,11 @@ impl Sheet {
     }
 }
 
-pub const SIDES: [f32; 2] = [1.0, -1.0];
+const SIDES: [f32; 2] = [1.0, -1.0];
 
 /// The seat of the stone: an iron lip, and a line of gold grains along it.
-pub fn seat(s: &Sheet, out: &mut Vec<Stroke>, wide: f32, grains: usize) {
+pub fn seat(s: &Sheet, out: &mut Vec<Stroke>) {
+    let (wide, grains) = (6.0, 40);
     for side in SIDES {
         out.push(Stroke::new(Section::Bar, Iron).lift(0.95).along(
             &s.run(0.0, 1.0, |_| 1.5, side),
@@ -81,7 +78,7 @@ pub fn seat(s: &Sheet, out: &mut Vec<Stroke>, wide: f32, grains: usize) {
 /// The setting of the logo without its canes.
 pub fn setting(s: &Sheet) -> Vec<Stroke> {
     let mut out = Vec::new();
-    seat(s, &mut out, 6.0, 40);
+    seat(s, &mut out);
     spike(s, &mut out);
     out
 }
@@ -163,8 +160,8 @@ pub fn metal(s: &Sheet, strokes: &[Stroke], size: usize) -> Plate {
     forge(&bench, strokes)
 }
 
-/// Metal over the stone, if there is one, over more metal: straight-alpha sRGB.
-pub fn assemble(sheet: &Sheet, back: Option<&Plate>, stone: bool, front: &Plate) -> Vec<u8> {
+/// Metal over the stone, if there is one: straight-alpha sRGB.
+pub fn assemble(sheet: &Sheet, stone: bool, front: &Plate) -> Vec<u8> {
     let size = front.w as usize;
     let jewel = Jewel::cut(outline(), 23);
     let lin = |b: u8| (f32::from(b) / 255.0).powf(2.2);
@@ -190,15 +187,13 @@ pub fn assemble(sheet: &Sheet, back: Option<&Plate>, stone: bool, front: &Plate)
             }
         }
         let dim = shade(x, y) / f32::max(cover, 1.0);
-        let metal = |p: &Plate| {
-            let i = y * size + x;
-            let answer = lin(p.answer[i]) * 0.9;
-            let c = |n: usize, l: f32| lin(p.rgba[i * 4 + n]) * 1.75 + answer * l;
-            ([c(0, 1.0), c(1, 0.035), c(2, 0.05)], f32::from(p.rgba[i * 4 + 3]) / 255.0)
-        };
+        let i = y * size + x;
+        let answer = lin(front.answer[i]) * 0.9;
+        let c = |n: usize, l: f32| lin(front.rgba[i * 4 + n]) * 1.75 + answer * l;
+        let metal = ([c(0, 1.0), c(1, 0.035), c(2, 0.05)], f32::from(front.rgba[i * 4 + 3]) / 255.0);
         let (mut c, mut a) = ([0.0f32; 3], 0.0f32);
-        let layers = [back.map(metal), Some((gem.map(|v| v * dim), cover / 9.0)), Some(metal(front))];
-        for (layer, over) in layers.into_iter().flatten() {
+        let layers = [(gem.map(|v| v * dim), cover / 9.0), metal];
+        for (layer, over) in layers {
             for n in 0..3 {
                 c[n] = layer[n] * over + c[n] * (1.0 - over);
             }

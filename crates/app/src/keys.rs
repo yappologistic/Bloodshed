@@ -58,44 +58,10 @@ pub fn caps(s: &str) -> Vec<String> {
     Chord::parse(s).map_or_else(|| vec![s.to_owned()], |c| c.caps())
 }
 
-/// Key caps for a global hotkey, where Control and Super are different keys.
+/// Key caps for a global hotkey, as printed on the keyboard in use: a hotkey belongs to a place on
+/// it, and that key says something else on a German or a French one. Only right on the UI thread.
 pub fn hotkey_caps(s: &str) -> Vec<String> {
-    let mac = cfg!(target_os = "macos");
-    s.split('+')
-        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => {
-                if mac {
-                    "⌃".into()
-                } else {
-                    "Ctrl".into()
-                }
-            }
-            "alt" | "option" => {
-                if mac {
-                    "⌥".into()
-                } else {
-                    "Alt".into()
-                }
-            }
-            "shift" => {
-                if mac {
-                    "⇧".into()
-                } else {
-                    "Shift".into()
-                }
-            }
-            "super" | "cmd" | "meta" | "win" => {
-                if mac {
-                    "⌘".into()
-                } else if cfg!(windows) {
-                    "Win".into()
-                } else {
-                    "Super".into()
-                }
-            }
-            key => cap(key),
-        })
-        .collect()
+    s.parse::<Shortcut>().map_or_else(|_| vec![s.to_owned()], |s| s.keycaps())
 }
 
 fn cap(key: &str) -> String {

@@ -190,3 +190,11 @@ test "what is called exact is exact" (seed: u64, mut t: std.Tape) {
         assert got is .Real(_)
     }
 }
+
+test "separators change how a number looks and nothing else" (seed: u64, mut t: std.Tape) {
+    let digits: str = ""
+    for _i in 0..1 + t.pick(24) { std.text.push_u64(mut digits, t.pick(10)) }
+    let n = read(digits)?.value
+    let shown = n.text()
+    assert shown.replace(",", "") == n.plain() && read(shown)?.value.plain() == n.plain()
+}

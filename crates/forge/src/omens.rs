@@ -14,13 +14,13 @@
 //! framed panel through [`Omens::around`]. With reduced motion or on weak machines there are no
 //! bats; the rest stays.
 
-use rune::{El, ElementShader, Live, ShaderSpec, el};
+use rune::{El, ElementShader, Live, el};
 use std::cell::Cell;
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::frame::{HEART_Y, Insets};
 use crate::picture::Picture;
+use crate::shaders::BATS;
 use crate::smithy::still;
 use crate::{Frame, Heart, Look, Pool, motion};
 
@@ -62,16 +62,9 @@ impl Now {
 const FLIGHT: f32 = 1.5;
 /// Where the sky waits, clipped away and free, while nothing flies.
 const AWAY: [f32; 2] = [-9000.0, 0.0];
-/// Points across the moon.
-const MOON: f32 = 92.0;
-
-fn bats_wgsl() -> &'static ShaderSpec {
-    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
-    SPEC.get_or_init(|| ShaderSpec::new(include_str!("wgsl/bats.wgsl")))
-}
-pub(crate) fn shaders() -> [ShaderSpec; 1] {
-    [bats_wgsl().clone()]
-}
+/// Points across the moon, haze and all, and where its middle is.
+const MOON: f32 = 104.0;
+const MOON_Y: f32 = 52.0;
 
 /// Keep one beside the [`Heart`] and the [`Frame`].
 pub struct Omens {
@@ -163,45 +156,42 @@ impl Omens {
         self.flight.set(1.0);
     }
 
-    /// Puts what there is to see behind and before the framed panel, which is what
+    /// Puts what there is to see behind the framed panel, which is what
     /// [`Frame::wrap`] returned for the same `panel` and `scale`.
     pub fn around(&self, look: Look, panel: (f32, f32), scale: f32, framed: El) -> El {
         if self.since.get().is_some_and(|s| s.elapsed().as_secs_f32() > FLIGHT * 1.5) {
             self.since.set(None);
             self.sky.snap(AWAY);
         }
-        // The sky is always there, because only a value already on screen can be seen to move.
-        let sky = look.shaded() && !look.reduced;
-        if !sky && !self.moon.get() {
-            return framed;
-        }
         let (w, h) = Frame::window(panel);
-        let mut out = el().size(w, h);
+        // Its place is always there, or the panel would move in the tree and lose the keyboard.
+        let mut sky = el().absolute(0.0, 0.0).size(w, h).inert();
         if self.moon.get() {
             let px = (MOON * scale).round() as u32;
             if self.cut.replace(px) != px {
                 self.disc.set(px, px, still::moon(px));
             }
-            let at = (w * 0.5 - MOON * 0.5, HEART_Y - MOON * 0.5 + 2.0);
-            out = out.child(el().absolute(at.0, at.1.max(0.0)).size(MOON, MOON).inert().pixels(self.disc.pixels()));
+            sky = sky.child(
+                el().absolute(w * 0.5 - MOON * 0.5, MOON_Y - MOON * 0.5).size(MOON, MOON).pixels(self.disc.pixels()),
+            );
         }
-        out = out.child(framed);
-        if sky {
-            let sky = ElementShader::new(bats_wgsl())
+        // So are the bats, because only a value already on screen can be seen to move.
+        if look.shaded() && !look.reduced {
+            let bats = ElementShader::new(&*BATS)
                 .live_f32(self.flight.smooth_with(motion::hold(FLIGHT)))
                 .live_f32(&self.bats)
                 .uniform_f32(w * 0.5)
                 .uniform_f32(HEART_Y);
-            out = out.child(el().absolute(0.0, 0.0).size(w, h).live_offset(&self.sky).inert().shader(sky));
+            sky = sky.child(el().absolute(0.0, 0.0).size(w, h).live_offset(&self.sky).shader(bats));
         }
-        out
+        el().size(w, h).child(sky).child(framed)
     }
 }
 
-// The moon must fit above the panel, or it would show through nothing and be cut by the iron.
+// The moon must fit above the panel, which would cut it, and inside the window.
 const _: () = {
     let i: Insets = Frame::INSETS;
-    assert!(HEART_Y + MOON * 0.5 + 2.0 < i.top + 10.0);
+    assert!(MOON_Y >= MOON * 0.5 && MOON_Y + still::DISC * MOON * 0.5 < i.top + 14.0);
 };
 
 #[cfg(test)]

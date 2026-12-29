@@ -75,7 +75,6 @@ pub(crate) const ROW: f32 = 0.060;
 /// A button, field, card or key under its label.
 pub(crate) const LABEL: f32 = 0.10;
 
-#[cfg(test)]
 pub(crate) fn luminance(c: Color) -> f32 {
     0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
 }
@@ -107,7 +106,7 @@ mod tests {
                 ("slab", slab::CEILING, &any),
                 ("blood", BLOOD, &any[..3]),
                 ("baked blood", still::CEILING, &row),
-                ("painted fill", luminance(m.dyed(crate::blood::SHALLOW)), &row),
+                ("painted fill", luminance(crate::blood::rising(skin)), &row),
                 ("painted iron", luminance(m.plated(grey(0.034))), &label),
                 ("painted enamel", luminance(m.dyed(red(0.17))), &label),
                 ("blood in its row", ROW, &row),

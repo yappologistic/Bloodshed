@@ -150,8 +150,8 @@ test "typing more never brings back what was refused" (seed: u64, mut t: std.Tap
         let longer = "$q${random_text(mut t, 4)}"
         let a = compile(q)
         let b = compile(longer)
-        if a.narrows_to(b) && b.score(title, "") > 0 { assert a.score(title, "") > 0 }
-        if a.phrase.len() > 1 && a.narrows_to(b) && b.score(title, words) > 0 { std.test.assert_msg(a.score(title, words) > 0, "'$longer' finds '$title' ('$words'), '$q' does not") }
+        if narrows(a, b) && b.score(title, "") > 0 { assert a.score(title, "") > 0 }
+        if a.phrase.len() > 1 && narrows(a, b) && b.score(title, words) > 0 { std.test.assert_msg(a.score(title, words) > 0, "'$longer' finds '$title' ('$words'), '$q' does not") }
         assert seed == seed
     }
 }
@@ -173,3 +173,10 @@ test "marks stay on character boundaries for any text" (seed: u64, mut t: std.Ta
 }
 
 priv fn score(q: str, title: str, keywords: str) -> i32 { compile(q).score(title, keywords) }
+
+/// Whether `longer` asks for all that `q` does.
+priv fn narrows(q: Query, longer: Query) -> bool {
+    if q.terms.is_empty() || q.terms.len() > longer.terms.len() { return false }
+    for i in 0..q.terms.len() { if !std.bytes.starts_with(longer.terms[i].text, q.terms[i].text) { return false } }
+    true
+}

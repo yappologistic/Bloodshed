@@ -22,8 +22,6 @@ pub struct Host {
     pub handle: Option<AppHandle<State>>,
     held: Arc<Mutex<Vec<ShortcutId>>>,
     queue: Vec<Ask>,
-    /// Counts the times the window came and went, so that a late thought can tell it is stale.
-    turn: u64,
     #[cfg(any(test, debug_assertions))]
     pub log: Vec<Ask>,
 }
@@ -50,7 +48,6 @@ pub fn settle(s: &mut State) {
     for ask in asks {
         match ask {
             Ask::Show(token) => {
-                s.host.turn += 1;
                 me.place(
                     DisplayTarget::UnderPointer,
                     OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 120.0, align: Align::Center, inset: 0.0 },
@@ -62,9 +59,8 @@ pub fn settle(s: &mut State) {
             }
             Ask::Focus => me.focus(),
             Ask::Hide => {
-                s.host.turn += 1;
                 me.hide();
-                rest(me.clone(), s.host.turn);
+                rest();
             }
             Ask::Quit => me.quit(),
             Ask::Hotkeys => hotkeys(s, me.clone()),
@@ -73,32 +69,11 @@ pub fn settle(s: &mut State) {
     }
 }
 
-/// How long a hidden window stays ready to come back within a frame or two.
-fn linger() -> Duration {
-    Duration::from_secs(20)
-}
-
-/// Out of sight, the app gives back what it holds: freed memory soon, and after a while the window
-/// with its graphics device, which take a moment longer to make again.
-fn rest(me: AppHandle<State>, turn: u64) {
-    let run = move || {
+/// Out of sight, the app soon gives back the memory it has freed.
+fn rest() {
+    let run = || {
         std::thread::sleep(Duration::from_secs(3));
         crate::thrift::trim();
-        std::thread::sleep(linger());
-        let mine = me.clone();
-        me.update(move |s, _| {
-            if s.host.turn == turn && !s.visible {
-                mine.close();
-                std::thread::Builder::new()
-                    .name("trim".into())
-                    .stack_size(64 << 10)
-                    .spawn(|| {
-                        std::thread::sleep(Duration::from_secs(1));
-                        crate::thrift::trim();
-                    })
-                    .ok();
-            }
-        });
     };
     std::thread::Builder::new().name("rest".into()).stack_size(64 << 10).spawn(run).ok();
 }
@@ -107,6 +82,7 @@ fn rest(me: AppHandle<State>, turn: u64) {
 fn hotkeys(s: &State, me: AppHandle<State>) {
     let held = s.host.held.clone();
     let main = s.settings.hotkey.clone();
+    let caps = crate::keys::hotkey_caps(&main).join(" + ");
     let rest: Vec<(String, String, String)> = s
         .settings
         .hotkeys
@@ -122,7 +98,7 @@ fn hotkeys(s: &State, me: AppHandle<State>) {
         let mut trouble = None;
         match register(&me, &main, "toggle", "Show or hide Bloodshed", toggle) {
             Ok(id) => held.push(id),
-            Err(why) => trouble = Some(format!("{}: {why}", crate::keys::hotkey_caps(&main).join(" + "))),
+            Err(why) => trouble = Some(format!("{caps}: {why}")),
         }
         for (key, chord, title) in rest {
             let run = key.clone();

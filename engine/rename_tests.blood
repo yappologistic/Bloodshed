@@ -5,7 +5,7 @@ priv fn names(files: Vec<str>, r: Rules) -> str {
         let out: Vec<str> = []
         for p in plan(files, r)? { out.push(if p.problem is .Some(why) { "${p.to} [$why]" } else { p.to.clone() }) }
         std.text.join(out, ", ")
-    } catch { BadPattern { message } => "refused: $message" }
+    } catch { bloodshed.settings.Invalid { message } => "refused: $message" }
 }
 
 test "the rules" {
@@ -153,7 +153,7 @@ test "any rules plan a rename that can be undone" (seed: u64, mut t: std.Tape) {
             back.push((p.to.clone(), p.from.clone()))
         }
     }
-    let after = carried_out(disk, go, true) ?? fail BadPattern { message: "written over" }
-    let undone = carried_out(after, back, true) ?? fail BadPattern { message: "written over" }
+    let after = carried_out(disk, go, true) ?? fail bloodshed.settings.Invalid { message: "written over" }
+    let undone = carried_out(after, back, true) ?? fail bloodshed.settings.Invalid { message: "written over" }
     for f in files { assert undone.lookup(f) == .Some("was $f") }
 }

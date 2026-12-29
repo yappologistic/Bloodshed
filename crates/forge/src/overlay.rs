@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use crate::picture::elsewhere;
 use crate::smithy::math::{Dice, V2, mix, v2};
 use crate::smithy::relief::{Bench, Cut, Lamp, forge};
 use crate::smithy::stroke::{Metal, Section, Stroke, boss, line, thorn};
@@ -44,17 +45,12 @@ fn picture(piece: Piece, d: f32, size: f32, scale: f32) -> El {
                 let to = pixels.clone();
                 // A corner's shadow would be cut by its square, on a light screen visibly.
                 let shadow = if matches!(piece, Piece::Corner(_)) { 0.0 } else { 0.5 };
-                let work = move || {
+                elsewhere(move || {
                     let lamp = Lamp { at: v2(-1e4, -1e4), z: 1.0, reach: 1.0 };
                     let cut = Cut { x: 0, y: 0, w: px, h: px };
                     let p = forge(&Bench { skin, cut, scale, lamp, shadow, threads: 2 }, &strokes(piece, d, size));
                     to.set(p.w, p.h, p.rgba);
-                };
-                if rune::is_headless() {
-                    work();
-                } else {
-                    std::thread::spawn(work);
-                }
+                });
                 pixels
             })
             .clone()

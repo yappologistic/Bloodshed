@@ -129,7 +129,7 @@ fn command(file: &Path) -> Command {
     if let Some(folder) = file.parent() {
         command.current_dir(folder);
     }
-    crate::thrift::clean(&mut command);
+    bloodshed_platform::clean(&mut command);
     command
 }
 

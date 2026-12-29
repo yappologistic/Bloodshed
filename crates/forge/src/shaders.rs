@@ -1,9 +1,43 @@
-//! One shader source, in the colours of each skin.
+//! Every shader, and one shader source in the colours of each skin.
 
 use rune::ShaderSpec;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use crate::skins::{Skin, worn};
+
+macro_rules! dressed {
+    ($($name:ident $($part:literal)+;)+) => {
+        $(pub(crate) static $name: Dressed = Dressed::new(&[$(include_str!(concat!("wgsl/", $part, ".wgsl"))),+]);)+
+        /// Everything that has to be compiled again for a skin.
+        pub(crate) static DRESSED: &[&Dressed] = &[$(&$name),+];
+    };
+}
+dressed! {
+    POOL "light" "blood" "pool";
+    FILL "light" "blood" "fill";
+    VEIN "light" "blood" "vein";
+    PLATE "light" "plate";
+    GLOW "glow";
+}
+
+macro_rules! plain {
+    ($($name:ident $file:literal;)+) => {
+        $(pub(crate) static $name: LazyLock<ShaderSpec> =
+            LazyLock::new(|| ShaderSpec::new(include_str!(concat!("wgsl/", $file, ".wgsl"))));)+
+    };
+}
+plain! {
+    HEART "heart";
+    FLOOD "flood";
+    BATS "bats";
+    CREST "crest";
+}
+
+/// All but the crest's, for `App::prewarm_shaders`: that is seen once in a life.
+pub fn shaders() -> Vec<ShaderSpec> {
+    let plain = [&HEART, &FLOOD, &BATS];
+    DRESSED.iter().map(|d| d.worn().clone()).chain(plain.map(|s| ShaderSpec::clone(s))).collect()
+}
 
 /// The parts of a shader, and what came of them in each skin so far.
 pub(crate) struct Dressed {

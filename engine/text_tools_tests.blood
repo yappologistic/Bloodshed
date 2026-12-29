@@ -81,6 +81,8 @@ test "lines" {
     }
 }
 
+priv fn natural_order(a: str, b: str) -> Ordering { natural(a).cmp(natural(b)) }
+
 test "natural order is a total order" (seed: u64, mut t: std.Tape) {
     provide { std.sys.Random.Live } {
         let pieces = ["1", "01", "2", "10", "a", "B", "b", " ", "é"]
@@ -90,9 +92,9 @@ test "natural order is a total order" (seed: u64, mut t: std.Tape) {
             for _j in 0..t.pick(5) { s.push(pieces[t.pick(pieces.len())]) }
             xs.push(s)
         }
-        assert natural(xs[0], xs[1]) == natural(xs[1], xs[0]).reverse()
-        assert (natural(xs[0], xs[1]) == .Equal) == (xs[0] == xs[1])
-        if natural(xs[0], xs[1]) != .Greater && natural(xs[1], xs[2]) != .Greater { assert natural(xs[0], xs[2]) != .Greater }
+        assert natural_order(xs[0], xs[1]) == natural_order(xs[1], xs[0]).reverse()
+        assert (natural_order(xs[0], xs[1]) == .Equal) == (xs[0] == xs[1])
+        if natural_order(xs[0], xs[1]) != .Greater && natural_order(xs[1], xs[2]) != .Greater { assert natural_order(xs[0], xs[2]) != .Greater }
     }
 }
 
@@ -198,5 +200,49 @@ test "every tool listed runs, has its own id, and never traps" (seed: u64, mut t
             assert !go(tool.id, input).contains("There is no text tool")
         }
         assert go("nope", input) == "refused: There is no text tool called \"nope\""
+    }
+}
+
+/// Text with everything an encoder has to treat with care, and any other character there is.
+priv fn any_text(mut t: std.Tape) -> str {
+    let awkward = ["\"", "\\", "&", "<", ">", "'", "%", "+", "=", "&amp;", "&#", "%41", "\0", "\r\n", "\u{7f}", "\u{2028}", "👩‍👧", "\u{10ffff}", " "]
+    let out: str = ""
+    for _i in 0..t.pick(20) {
+        let c = t.pick(0x10f800)
+        if t.pick(2) == 0 { out.push(awkward[t.pick(awkward.len())]) } else { std.text.push_scalar(mut out, std.text.Char((if c < 0xd800 { c } else { c + 0x800 }).to_u32())) }
+    }
+    out
+}
+
+test "what is encoded decodes to the same text" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Random.Live } {
+        let text = any_text(mut t)
+        for (there, back) in [("base64.encode", "base64.decode"), ("url.encode", "url.decode"), ("html.encode", "html.decode"), ("hex.encode", "hex.decode"), ("json.escape", "json.unescape"), ("rot13", "rot13")] {
+            let made = go(there, text)
+            let read = go(back, made)
+            if read != text { std.test.fail_msg("$there of ${std.json.encode(text)} is $made and reads back as ${std.json.encode(read)}") }
+            assert read == text
+        }
+    }
+}
+
+test "line and JSON tools settle in one step and lose nothing" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Random.Live } {
+        let lines: Vec<str> = []
+        for _i in 0..t.pick(8) { lines.push("${any_text(mut t).replace("\n", "").replace("\r", "")}.") }
+        lines.push("x")
+        let text = std.text.join(lines, "\n")
+        for id in ["lines.sort", "lines.dedupe", "lines.tidy", "slug", "case.upper", "case.lower", "case.title", "case.snake"] {
+            let once = go(id, text)
+            if go(id, once) != once { std.test.fail_msg("$id of ${std.json.encode(text)} moves again") }
+            assert go(id, once) == once
+        }
+        assert go("lines.reverse", go("lines.reverse", text)) == text
+        let sorted = go("lines.sort", text).lines()
+        sorted.sort()
+        lines.sort()
+        assert sorted == lines
+        let json = std.json.encode(lines)
+        assert go("json.minify", go("json.format", json)) == json
     }
 }

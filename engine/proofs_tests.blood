@@ -287,7 +287,7 @@ priv fn hold(names: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
         clips.push(bloodshed.clip.Clip { key: n.clone(), kind: "text", text: "copied $n" })
     }
     try {
-        for file in [bloodshed.snippets.FILE, bloodshed.quicklinks.FILE, bloodshed.notes.FILE] { bloodshed.snippets.save("/data", file, items)? }
+        for k in [bloodshed.tools.Shelf.Snippets, .Quicklinks, .Notes] { bloodshed.snippets.save("/data", k.file(), items)? }
         bloodshed.clip.save("/data", clips)?
     } catch { bloodshed.store.Failed { .. } => fail std.sys.IoError { kind: .NotFound, path: "" } }
 }

@@ -58,3 +58,15 @@ test "recents lead an empty query once each and nudge a search" {
     for i in 0..60u64 { remember(mut recents, "$i") }
     assert recents.len() == RECENTS
 }
+
+test "a chosen tone changes the skin and nothing else" {
+    for r in ROWS {
+        if is_group(r) { continue }
+        let e = entry(r)
+        assert with_tone(e.glyph, 0) == e.glyph && index_of(e.glyph) is .Some(_)
+        for tone in 1..6u64 {
+            let shown = with_tone(e.glyph, tone)
+            if e.toned.is_empty() { assert shown == e.glyph } else { assert shown.contains(TONES[tone]) && shown.replace(TONES[tone], "*") == e.toned }
+        }
+    }
+}

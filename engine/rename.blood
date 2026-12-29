@@ -2,6 +2,7 @@
 /// aside and then into place, and takes a plan back by swapping its two sides.
 namespace bloodshed.rename
 
+@derive(std.Json)
 pub struct Rules {
     pub find: str = ""
     pub replace: str = ""
@@ -27,10 +28,6 @@ pub struct Planned {
     pub problem: Option<str> = .None
 }
 
-pub struct BadPattern {
-    pub message: str
-}
-
 /// Where the name starts in a path and where its extension does. A leading dot is part of the name,
 /// and `.tar.gz` counts as one extension.
 priv fn split(path: str, windows: bool) -> (u64, u64) {
@@ -49,7 +46,9 @@ priv fn problem_with(name: str, windows: bool) -> Option<str> {
     for i in 0..name.len() {
         let b = name.byte(i)
         if b == '/' || b < 32 || b == 127 { return .Some("A name cannot hold a slash or a line break") }
-        if windows && b < 128 && "\\:*?\"<>|".contains(name[i..i + 1]) { return .Some("Windows does not allow ${bloodshed.tools.part(name, i, i + 1)} in a name") }
+        if windows && b < 128 && "\\:*?\"<>|".contains(name[i..i + 1]) {
+            return .Some("Windows does not allow ${bloodshed.tools.part(name, i, i + 1)} in a name")
+        }
     }
     if !windows { return .None }
     if name.ends_with(".") || name.ends_with(" ") { return .Some("Windows does not allow a name to end in a dot or a space") }
@@ -87,9 +86,11 @@ priv fn substituted(template: str, hay: str, found: regex.Captures, m: regex.Mat
 }
 
 /// The new name for every file, in the order given, with whatever stops it.
-pub fn plan(files: Vec<str>, r: Rules) -> Vec<Planned> fails { BadPattern } {
+pub fn plan(files: Vec<str>, r: Rules) -> Vec<Planned> fails { bloodshed.settings.Invalid } {
     let matcher: Option<regex.Matcher> = .None
-    if r.regex && !r.find.is_empty() { matcher = .Some(try { regex.Matcher.compile(r.find, regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { from, why, .. } => fail BadPattern { message: "At character ${from + 1} of the pattern: $why" } }) }
+    if r.regex && !r.find.is_empty() {
+        matcher = .Some(try { regex.Matcher.compile(r.find, regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { from, why, .. } => fail bloodshed.settings.Invalid { message: "At character ${from + 1} of the pattern: $why" } })
+    }
     let width = "${files.len()}".len()
     let out: Vec<Planned> = []
     for path in files {

@@ -5,9 +5,9 @@ const NOW: u64 = 4_000_000_000_000
 priv fn found(f: Files, q: str) -> Vec<str> {
     let top = bloodshed.index.Top.new()
     top.reset(10)
-    let memo = bloodshed.index.Memo.new()
+    let later = bloodshed.index.Later.new()
     let none: Vec<bloodshed.index.Boost> = []
-    search(f, 1, ask(q), none, mut top, mut memo)
+    search(f, ask(q), none, mut top, mut later)
     let out: Vec<str> = []
     for k in top.drain() { out.push(f.path(bloodshed.index.key_item(k))) }
     out

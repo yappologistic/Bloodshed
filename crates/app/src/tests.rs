@@ -524,3 +524,20 @@ fn every_scene_draws_with_names_for_a_screen_reader() {
         assert!(rt.elements().len() > 3, "{name} drew nothing");
     }
 }
+
+#[test]
+fn a_software_adapter_means_low_unless_full_was_asked_for() {
+    use crate::api::QualityChoice::{Auto, Full, Low};
+    use bloodshed_forge::Quality;
+    let mut p = Play::new();
+    for (card, choice, wanted) in [
+        (true, Auto, Quality::Full),
+        (true, Low, Quality::Low),
+        (false, Auto, Quality::Low),
+        (false, Low, Quality::Low),
+        (false, Full, Quality::Full),
+    ] {
+        p.rt.update(move |s, _| (s.software, s.card, s.settings.quality) = (false, card, choice));
+        assert_eq!(p.see(|s| s.quality()), wanted, "card: {card}, chosen: {choice:?}");
+    }
+}

@@ -93,15 +93,6 @@ pub fn compile(q: str) -> Query {
 
 pub fn Query.is_empty(q: Query) -> bool { q.terms.is_empty() }
 
-/// Whether everything `q` refuses, `longer` refuses too: then its misses need no second look.
-pub fn Query.narrows_to(q: Query, longer: Query) -> bool {
-    if q.terms.is_empty() || q.terms.len() > longer.terms.len() { return false }
-    for i in 0..q.terms.len() {
-        if !std.bytes.starts_with(longer.terms[i].text, q.terms[i].text) { return false }
-    }
-    true
-}
-
 /// The bit a folded byte sets in a letter mask. Letters and digits have their own; the rest share.
 @inline(always)
 pub fn letter_bit(b: u8) -> u64 {
@@ -144,51 +135,6 @@ pub fn pairs_of(folded: [u8]) -> u64 {
 @inline(always) @overflow(wrap)
 priv fn pair_bit(a: u8, b: u8) -> u64 { 1u64 << ((a.to_u64() * 37 + b.to_u64() * 11) & 63) }
 
-/// What is known about a title without reading it.
-@derive(Copy)
-pub struct Sketch {
-    pub initials: u64
-    pub pairs: u64
-    pub len: u64
-    /// How many words it has, and its first byte.
-    pub words: u64
-    pub head: u8
-}
-
-/// The best a term can score in a title, judged from its sketch. 0 is no match at all.
-///
-/// A run needs every pair. Pieces need, at each letter, the pair or a word that begins there.
-/// Failing both, only loose letters are left, and they start at a word.
-@inline(always) @overflow(wrap)
-pub fn outlook(t: Term, s: Sketch) -> i32 {
-    let n = t.text.len()
-    if n > s.len { return 0 }
-    let begins = s.initials & t.lead != 0
-    let runs = s.pairs & t.pairs == t.pairs
-    let share = (60 * n / s.len).to_i32()
-    if runs {
-        if s.head == t.text[0] { return if n == s.len { BEST } else { 920 + share } }
-        if !begins { return 499 + share }
-        if n == 1 { return 792 + share }
-    } else if !begins { return 0 }
-    // One word per letter is the only way pieces score above a word's start.
-    if s.words >= n && t.mask & s.initials == t.mask { return 870 }
-    if runs { return 792 + share }
-    let breaks: u64 = 0
-    let cuts: i32 = 0
-    for l in t.links {
-        if l.pair & s.pairs == 0 {
-            cuts += 1
-            if l.letter & s.initials == 0 { breaks += 1 }
-        }
-    }
-    // Every missing pair is a cut, and each cut past the first costs.
-    if breaks == 0 { std.num.max(700 + (40 * n / s.len).to_i32() - 25 * (cuts - 1), 570) }
-    else if breaks < MAX_BREAKS { LOOSE }
-    else if breaks == MAX_BREAKS { LOOSEST }
-    else { 0 }
-}
-
 /// A folded title ready to be compared: its first 64 bytes in one vector, and where it lies.
 /// `text` may run on past the title; `len` says where it ends.
 pub struct Hay {
@@ -223,7 +169,7 @@ priv fn is_word_byte(b: u8) -> bool {
 @inline
 pub fn score_term(t: [u8], text: [u8], h: Hay) -> Found { score_within(t, text, h, BEST) }
 
-/// [[score_term]] told by [[outlook]] what the best outcome is, so it need not try for more.
+/// [[score_term]] told what the best outcome is, so it need not try for more.
 @inline @overflow(wrap)
 pub fn score_within(t: [u8], text: [u8], h: Hay, most: i32) -> Found {
     let n = t.len()

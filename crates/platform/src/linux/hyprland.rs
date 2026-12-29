@@ -2,12 +2,11 @@
 //! ones as words, so each command is offered in both forms.
 
 use super::env::{Env, Session};
+use super::limit::reach;
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
 
 fn broken(e: impl std::fmt::Display) -> Failure {
     Failure::Failed(format!("Hyprland did not answer: {e}"))
@@ -22,9 +21,8 @@ fn ask(env: &Env, request: &str) -> Result<String> {
         .ok_or_else(|| Failure::Unsupported("Hyprland is not running.".into()))?;
     let runtime = env.runtime.clone().unwrap_or_else(|| "/tmp".into());
     let sockets = [runtime, PathBuf::from("/tmp")].map(|dir| dir.join("hypr").join(signature).join(".socket.sock"));
-    let mut stream =
-        sockets.iter().find_map(|path| UnixStream::connect(path).ok()).ok_or_else(|| broken("its socket is gone"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(broken)?;
+    let there = sockets.iter().find(|path| path.exists()).ok_or_else(|| broken("its socket is gone"))?;
+    let (mut stream, _alarm) = reach(there).map_err(broken)?;
     stream.write_all(request.as_bytes()).map_err(broken)?;
     let mut reply = String::new();
     stream.read_to_string(&mut reply).map_err(broken)?;
@@ -200,7 +198,7 @@ pub fn displays(env: &Env) -> Result<Vec<Display>> {
 }
 
 fn displays_of(monitors: &Value) -> Vec<Display> {
-    let mut out: Vec<Display> = monitors
+    monitors
         .as_array()
         .into_iter()
         .flatten()
@@ -220,11 +218,7 @@ fn displays_of(monitors: &Value) -> Vec<Display> {
                 Rect { x: frame.x + edge(0), y: frame.y + edge(1), w: w - edge(0) - edge(2), h: h - edge(1) - edge(3) };
             Some(Display { id: m["name"].as_str()?.into(), frame, work_area, scale, primary: false })
         })
-        .collect();
-    if let Some(first) = out.iter_mut().min_by_key(|d| (d.frame.x.abs() + d.frame.y.abs(), d.frame.x)) {
-        first.primary = true;
-    }
-    out
+        .collect()
 }
 
 #[cfg(test)]
@@ -323,14 +317,14 @@ mod tests {
 
     #[test]
     fn monitors_become_logical() {
-        let all = displays_of(&json!([
+        let all = crate::shared::arrange(displays_of(&json!([
             {"name": "DP-1", "width": 3840, "height": 2160, "x": 1080, "y": 0, "scale": 1.5, "transform": 0, "reserved": [0, 30, 0, 10]},
             {"name": "HDMI-A-1", "width": 1920, "height": 1080, "x": 0, "y": 0, "scale": 1.0, "transform": 1, "reserved": [0, 0, 0, 0]},
-        ]));
+        ]))).unwrap();
         assert_eq!(
-            (all[0].frame, all[0].work_area, all[0].primary),
+            (all[1].frame, all[1].work_area, all[1].primary),
             (Rect { x: 1080, y: 0, w: 2560, h: 1440 }, Rect { x: 1080, y: 30, w: 2560, h: 1400 }, false)
         );
-        assert_eq!((all[1].frame, all[1].primary), (Rect { x: 0, y: 0, w: 1080, h: 1920 }, true));
+        assert_eq!((all[0].frame, all[0].primary), (Rect { x: 0, y: 0, w: 1080, h: 1920 }, true));
     }
 }

@@ -39,13 +39,13 @@ priv fn typing(mut b: std.perf.Bencher, n: u64) -> u64 {
     for word in TYPED {
         for end in 1..word.len() + 1 { keys.push(word[0..end].clone()) }
     }
-    let memo = bloodshed.index.Memo.new()
+    let later = bloodshed.index.Later.new()
     let top = bloodshed.index.Top.new()
     let sum: u64 = 0
     let i: u64 = 0
     while b.step() {
         top.reset(20)
-        bloodshed.index.search(ix, 1, bloodshed.rank.compile(keys[i % keys.len()]), [], mut top, mut memo)
+        bloodshed.index.search(ix, bloodshed.rank.compile(keys[i % keys.len()]), [], mut top, mut later)
         sum = sum.wrapping_add(top.drain().len())
         i += 1
     }
@@ -57,7 +57,7 @@ pub fn bench_keystroke_100k(mut b: std.perf.Bencher) -> u64 { typing(mut b, 100_
 pub fn bench_keystroke_1m(mut b: std.perf.Bencher) -> u64 { typing(mut b, 1_000_000) }
 
 /// `blood run --release bloodshed.bench.main`: the cost of each keystroke in microseconds, best and
-/// worst of thirty sessions, with and without what the previous keystroke left behind.
+/// worst of thirty sessions.
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
         for n in [1_000u64, 100_000, 1_000_000] {
@@ -67,35 +67,24 @@ pub fn main() fails { std.sys.IoError } {
             for t in titles { ix.push(t, 0) }
             ix.seal()
             std.sys.Stdio.write_out("$n titles, built in ${(std.perf.now_ns() - t0) / 1000} us\n")?
-            let memo = bloodshed.index.Memo.new()
+            let later = bloodshed.index.Later.new()
             let top = bloodshed.index.Top.new()
             for word in TYPED {
                 let line = "  $word:"
                 for end in 1..word.len() + 1 {
                     let best: u64 = std.u64.MAX
                     let worst: u64 = 0
-                    let cold: u64 = std.u64.MAX
                     let count: u64 = 0
                     for _r in 0u64..30 {
-                        memo.forget()
-                        if end > 1 {
-                            top.reset(20)
-                            bloodshed.index.search(ix, 1, bloodshed.rank.compile(word[0..end - 1]), [], mut top, mut memo)
-                        }
                         let a = std.perf.now_ns()
                         top.reset(20)
-                        bloodshed.index.search(ix, 1, bloodshed.rank.compile(word[0..end]), [], mut top, mut memo)
+                        bloodshed.index.search(ix, bloodshed.rank.compile(word[0..end]), [], mut top, mut later)
                         count = top.drain().len()
                         let took = std.perf.now_ns() - a
                         best = std.num.min(best, took)
                         worst = std.num.max(worst, took)
-                        memo.forget()
-                        let c = std.perf.now_ns()
-                        top.reset(20)
-                        bloodshed.index.search(ix, 1, bloodshed.rank.compile(word[0..end]), [], mut top, mut memo)
-                        cold = std.num.min(cold, std.perf.now_ns() - c)
                     }
-                    line.push(" ${best / 1000}/${worst / 1000}/${cold / 1000}($count)")
+                    line.push(" ${best / 1000}/${worst / 1000}($count)")
                 }
                 line.push("\n")
                 std.sys.Stdio.write_out(line)?

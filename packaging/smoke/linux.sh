@@ -50,7 +50,7 @@ shot() {
 if [ -z "${DISPLAY:-}" ]; then
   need Xvfb
   for n in $(seq 90 120); do [ -e "/tmp/.X$n-lock" ] || break; done
-  Xvfb ":$n" -screen 0 1440x900x24 -nolisten tcp >"$out/x.log" 2>&1 & started+=($!)
+  Xvfb ":$n" -screen 0 1440x900x24 -wr -nolisten tcp >"$out/x.log" 2>&1 & started+=($!)
   export DISPLAY=:$n
   wait_for 10 "the virtual desktop" xdotool getdisplaygeometry
 fi
@@ -60,6 +60,30 @@ if command -v openbox >/dev/null; then
   wait_for 10 "the window manager" xdotool get_num_desktops
   sleep 0.5
 fi
+
+# picture SINCE: waits for the window that was asked for at SINCE to hold its picture. What it looks at is the
+# screen, which starts out white: a place that is still white shows the desktop, so nothing is wrong yet. A
+# place of one other colour is a window without its picture, and nobody should ever see that.
+picture() {
+  local asked=$1 shown look seen bare='' WIDTH HEIGHT X Y
+  wait_for 40 "the window appears" window
+  shown=$(now) blank=0 late=''
+  while [ $(($(now) - shown)) -lt 15000 ]; do
+    look=$(now)
+    import -silent -window root "ppm:$work/look.ppm"
+    eval "$(xdotool getwindowgeometry --shell "$(window)")"
+    seen=$(magick "$work/look.ppm" -crop "${WIDTH}x$HEIGHT+$X+$Y" +repage -scale '50%' -format '%k %[fx:minima>0.99]' info:)
+    if [ "${seen% *}" -gt 24 ]; then late=$((look - shown)); break; fi
+    [ "${seen#* }" = 1 ] || bare=${bare:-$look}
+    kill -0 "$pid" 2>/dev/null || die "the app ended before it drew anything"
+  done
+  [ -n "$late" ] || die "the window appeared after $((shown - asked)) ms and stayed blank"
+  [ -z "$bare" ] || blank=$((look - bare))
+  before=$((shown - asked))
+  echo "window after $before ms, its picture $late ms later, a blank window on screen for $blank ms"
+  [ "$blank" -le 250 ] || die "a blank window was on screen for $blank ms; 250 is the most"
+  [ "$late" -le 500 ] || die "the picture came $late ms after the window; 500 is the most"
+}
 
 ask() { timeout 15 "$app" "$@"; } # An app that ignores its arguments must not hang the test.
 
@@ -77,20 +101,9 @@ if command -v ffmpeg >/dev/null; then
 fi
 
 say "start"
-start=$(now) began=$(now)
+start=$(now)
 "$app" >"$out/app.log" 2>&1 & pid=$!
-wait_for 40 "the window appears" window
-shown=$(now) drawn='' id=$(window)
-# A window of one colour is empty, whatever the app is busy with. The time counts from before the look.
-while [ $(($(now) - shown)) -lt 15000 ]; do
-  look=$(now)
-  import -silent -window "$id" "ppm:$work/look.ppm"
-  if [ "$(magick "$work/look.ppm" -format '%k' info:)" -gt 24 ]; then drawn=$look; break; fi
-  kill -0 "$pid" 2>/dev/null || die "the app ended before it drew anything"
-done
-[ -n "$drawn" ] || die "the window appeared after $((shown - began)) ms and stayed blank"
-blank=$((drawn - shown))
-echo "window after $((shown - began)) ms, its picture $blank ms later"
+picture "$start"; first=$before drawn=$late
 wait_for 20 "the app answers" ask ctl show
 sleep 1.5
 shot start
@@ -100,7 +113,6 @@ magick "$out/start.png" -crop "${WIDTH}x$HEIGHT+$X+$Y" +repage "$out/window.png"
 colours=$(magick "$out/window.png" -format '%k' info:)
 echo "${WIDTH}x$HEIGHT window, $colours colours"
 [ "$colours" -gt 24 ] || die "the window is blank"
-[ "$blank" -le 500 ] || die "the window was blank for $blank ms; 500 is the most"
 
 say "query"
 ask ctl query '2+2' | tee "$out/query.txt"
@@ -114,9 +126,23 @@ memory=$(awk '/VmRSS/ { print int($2 / 1024) }' "/proc/$pid/status")
 ticks() { awk '{ print $14 + $15 }' "/proc/$pid/stat"; }
 before=$(ticks); sleep 4; used=$(($(ticks) - before))
 echo "hidden: $memory MB resident, $used CPU ticks in 4 s"
-began=$(now); ask ctl show; wait_for 5 "the window returns" window
-echo "shown again after $(($(now) - began)) ms, including the command itself"
+began=$(now)
+ask ctl show & showing=$!
+picture "$began"
+wait "$showing" || die "ctl show failed"
 sleep 1; shot again
+
+say "show and hide in a hurry"
+for word in hide show hide show hide show hide; do ask ctl "$word"; done
+wait_for 5 "the window hides" hidden
+sleep 1
+hidden || die "hide was asked last, and the window is there"
+for word in show hide show hide; do ask ctl "$word"; done
+began=$(now)
+ask ctl show
+picture "$began"
+sleep 1
+[ -n "$(window)" ] || die "show was asked last, and the window is gone"
 
 say "quit"
 began=$(now) asked=0 code=0
@@ -132,6 +158,6 @@ echo "ctl quit: exit code $asked after $answered ms. The app: exit code $code af
 pid=
 if [ -n "${video:-}" ]; then kill -INT "$video"; wait "$video" 2>/dev/null || true; fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  echo "**Linux**: window after $((shown - start)) ms, picture $blank ms later, quit in $ended ms, $memory MB while hidden, $used CPU ticks in 4 s at rest" >>"$GITHUB_STEP_SUMMARY"
+  echo "**Linux**: window after $first ms, picture $drawn ms later, quit in $ended ms, $memory MB while hidden, $used CPU ticks in 4 s at rest" >>"$GITHUB_STEP_SUMMARY"
 fi
 say "passed"

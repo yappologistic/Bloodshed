@@ -1,4 +1,5 @@
-//! The app hides the graphics drivers from itself. Nothing it starts may be left without them.
+//! The app hides the graphics drivers from itself, and its start leaves other marks in the
+//! environment. Nothing it starts may see them.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -45,6 +46,7 @@ fn started_programs_find_the_graphics_drivers() {
             let text = wait(name, || std::fs::read_to_string(at(name)).ok());
             std::fs::remove_file(at(name)).unwrap();
             assert!(text.lines().any(|l| l.starts_with("HOME=")), "{name} kept the rest");
+            assert!(!text.contains("spent"), "{name} got what was meant for our own start: {text}");
             let value = |v: &str| text.lines().find_map(|l| Some(l.strip_prefix(v)?.strip_prefix('=')?.to_owned()));
             (name, DRIVER_VARIABLES.map(value))
         })
@@ -57,6 +59,10 @@ fn started_programs_find_the_graphics_drivers() {
         }
     };
     set([NO_DRIVER; 2]);
+    for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        // SAFETY: as above.
+        unsafe { std::env::set_var(name, "spent") };
+    }
     for (name, values) in seen() {
         assert_eq!(values, [None, None], "{name}");
     }

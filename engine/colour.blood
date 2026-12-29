@@ -80,7 +80,9 @@ priv fn oklch(c: [f64; 4], places: u8) -> str {
 pub fn written(rgba: u32, form: str) -> str {
     let c = channels(rgba)
     let solid = rgba & 255 == 255
-    if form == "hex" { return if solid { "#${std.text.fmt_hex_u64_upper((rgba >> 8).to_u64(), 6)}" } else { "#${std.text.fmt_hex_u64_upper(rgba.to_u64(), 8)}" } }
+    if form == "hex" {
+        return if solid { "#${std.text.fmt_hex_u64_upper((rgba >> 8).to_u64(), 6)}" } else { "#${std.text.fmt_hex_u64_upper(rgba.to_u64(), 8)}" }
+    }
     let top = std.f64.max(c[0], std.f64.max(c[1], c[2]))
     let gap = top - std.f64.min(c[0], std.f64.min(c[1], c[2]))
     let turn = if gap == 0.0 { 0.0 } else if top == c[0] { std.f64.rem_euclid((c[1] - c[2]) / gap, 6.0) } else if top == c[1] { (c[2] - c[0]) / gap + 2.0 } else { (c[0] - c[1]) / gap + 4.0 }
@@ -101,7 +103,9 @@ pub fn written(rgba: u32, form: str) -> str {
 
 /// The WCAG contrast ratio, from 1 to 21, rounded down so that 4.499 never claims to be 4.5.
 /// Transparency is ignored.
-pub fn contrast(a: u32, b: u32) -> f64 { std.f64.floor(color.contrast_ratio(color.from_rgba_u32(a).rgb(), color.from_rgba_u32(b).rgb()) * 100.0) / 100.0 }
+pub fn contrast(a: u32, b: u32) -> f64 {
+    std.f64.floor(color.contrast_ratio(color.from_rgba_u32(a).rgb(), color.from_rgba_u32(b).rgb()) * 100.0) / 100.0
+}
 
 /// `4.54:1, AA`, with the highest level that ordinary text meets.
 pub fn contrast_text(a: u32, b: u32) -> str {
@@ -128,7 +132,7 @@ pub fn answer(q: str) -> Option<bloodshed.tools.Answer> {
     let explicit = s.starts_with("#") || s.ends_with(")")
     if explicit && !asked && parse(s) is .Some(c) {
         let title = written(c, if s.starts_with("#") { "rgb" } else { "hex" })
-        return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: "${written(c, if s.starts_with("hsl") { "rgb" } else { "hsl" })}  ·  ${written(c, "oklch")}  ·  on white ${contrast_text(c, WHITE)}" })
+        return .Some(bloodshed.tools.Answer.of(title, "${written(c, if s.starts_with("hsl") { "rgb" } else { "hsl" })}  ·  ${written(c, "oklch")}  ·  on white ${contrast_text(c, WHITE)}"))
     }
     for link in [" on ", " and ", " vs ", " "] {
         let .Ok(pair) = try s.split_once(link) else { continue }
@@ -140,8 +144,7 @@ pub fn answer(q: str) -> Option<bloodshed.tools.Answer> {
         let .Ok(pair) = try s.rsplit_once(link) else { continue }
         for (form, _label) in FORMS {
             if form == pair.after && !asked && parse(pair.before) is .Some(c) {
-                let title = written(c, form)
-                return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: pair.before.clone() })
+                return .Some(bloodshed.tools.Answer.of(written(c, form), pair.before))
             }
         }
     }

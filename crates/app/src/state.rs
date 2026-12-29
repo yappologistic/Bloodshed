@@ -117,6 +117,8 @@ pub struct State {
     pub visible: bool,
     /// Only a software renderer is there, so the light profile is on unless the user says otherwise.
     pub software: bool,
+    /// Whether there is a card to draw with. Automatic quality follows it.
+    pub card: bool,
     pub system_reduced_motion: bool,
     pub screen_reader: bool,
     /// Numbers questions to the engine; answers carry the number back.
@@ -178,6 +180,8 @@ pub struct Command {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Seen {
     pub software: bool,
+    /// The adapter in use turned out to be a program that draws on the processor.
+    pub hollow: bool,
     pub reduced: bool,
     pub reader: bool,
 }
@@ -197,6 +201,7 @@ impl State {
             icons: crate::icons::Icons::default(),
             visible: false,
             software: crate::thrift::driverless(),
+            card: true,
             system_reduced_motion: false,
             screen_reader: false,
             seq: 0,
@@ -247,7 +252,7 @@ impl State {
         use api::QualityChoice::{Auto, Full};
         let will = match self.settings.quality {
             Full => cfg!(target_os = "linux"),
-            Auto => crate::thrift::has_card(),
+            Auto => self.card,
             _ => false,
         };
         self.software && crate::thrift::driverless() && will
@@ -283,10 +288,15 @@ impl State {
         }
     }
     pub fn quality(&self) -> bloodshed_forge::Quality {
-        use api::QualityChoice::Low;
+        use api::QualityChoice::{Auto, Low};
         use bloodshed_forge::Quality;
         // Drawn by us, on the processor, there are no shaders to ask for, whatever was chosen.
-        if self.software || self.settings.quality == Low { Quality::Low } else { Quality::Full }
+        let low = match self.settings.quality {
+            Low => true,
+            Auto => !self.card,
+            _ => false,
+        };
+        if self.software || low { Quality::Low } else { Quality::Full }
     }
     pub fn reduced_motion(&self) -> bool {
         match self.settings.reduced_motion {
@@ -543,6 +553,10 @@ pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
     let seen = s.seen.get();
     if (s.software, s.system_reduced_motion, s.screen_reader) != (seen.software, seen.reduced, seen.reader) {
         (s.software, s.system_reduced_motion, s.screen_reader) = (seen.software, seen.reduced, seen.reader);
+        changed = true;
+    }
+    if s.card && seen.hollow {
+        s.card = false;
         changed = true;
     }
     let now = tx.clock();

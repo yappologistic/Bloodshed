@@ -22,8 +22,6 @@ pub fn app(env: &Env, key: &str, token: Option<String>) -> Result<()> {
             command.args(&args[1..]).current_dir(folder.as_ref().unwrap_or(&env.home));
             if let Some(token) = &token {
                 command.env("XDG_ACTIVATION_TOKEN", token).env("DESKTOP_STARTUP_ID", token);
-            } else {
-                command.env_remove("XDG_ACTIVATION_TOKEN").env_remove("DESKTOP_STARTUP_ID");
             }
             let pid = detach(command).map_err(|e| {
                 Failure::Failed(match e.kind() {
@@ -102,16 +100,6 @@ fn in_terminal(env: &Env, args: Vec<String>) -> Result<Vec<String>> {
 /// its process id. A program that cannot be run is an error here, not a silent nothing.
 fn detach(mut command: Command) -> std::io::Result<i32> {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // What an AppImage sets for itself breaks other programs.
-    let appdir = std::env::var("APPDIR").ok();
-    for name in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
-        command.env_remove(name);
-    }
-    if let (Some(dir), Ok(libs)) = (appdir, std::env::var("LD_LIBRARY_PATH"))
-        && libs.contains(&dir)
-    {
-        command.env_remove("LD_LIBRARY_PATH");
-    }
     let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
     let fd = write.as_raw_fd();
     // SAFETY: only async-signal-safe calls between fork and exec. The middle process exits at once

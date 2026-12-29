@@ -17,7 +17,7 @@ pub fn begin() {
     #[cfg(target_os = "linux")]
     {
         let named = DRIVER_VARIABLES.iter().any(|v| std::env::var_os(v).is_some());
-        if !named && !wants_driver(chosen(&bloodshed_platform::current().paths().data), card(Path::new("/"))) {
+        if !named && !starts_full() {
             // SAFETY: no other thread exists yet to read the environment.
             unsafe {
                 for name in DRIVER_VARIABLES {
@@ -38,20 +38,27 @@ pub fn driverless() -> bool {
 
 /// Whether this computer has a card that draws. Asked of the system once.
 pub fn has_card() -> bool {
-    static CARD: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| !cfg!(target_os = "linux") || card(Path::new("/")));
+    static CARD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        #[cfg(target_os = "linux")]
+        return card(Path::new("/"));
+        // The system's own list of adapters, asked without making a device on any of them.
+        #[cfg(windows)]
+        return rune::gpu::pick::dxgi_has_hardware_adapter().unwrap_or(true);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        true
+    });
     *CARD
 }
 
-/// What we start must find the drivers that we do without.
-pub fn clean(command: &mut std::process::Command) -> &mut std::process::Command {
-    #[cfg(target_os = "linux")]
-    for name in DRIVER_VARIABLES {
-        if std::env::var_os(name).is_some_and(|v| v == NO_DRIVER) {
-            command.env_remove(name);
-        }
-    }
-    command
+/// Whether this adapter is a program that draws on the processor, by its own word. The one that
+/// comes with Windows calls itself a card on machines without a screen, so it is known by number.
+pub fn hollow(adapter: &rune::gpu::AdapterInfo) -> bool {
+    adapter.device_type == rune::gpu::DeviceType::Cpu || (adapter.vendor, adapter.device) == (0x1414, 0x8c)
+}
+
+/// Whether the app starts out in full quality, going by the saved settings and the card.
+pub fn starts_full() -> bool {
+    wants_driver(chosen(&bloodshed_platform::current().paths().data), has_card())
 }
 
 /// Gives back what a hidden window has no use for: freed memory, and the pages of program and
@@ -97,7 +104,6 @@ fn untouched(smaps: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// The quality in the saved settings. Anything unreadable counts as automatic.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn chosen(data: &Path) -> QualityChoice {
     std::fs::read(data.join("settings.json"))
         .ok()
@@ -106,7 +112,6 @@ fn chosen(data: &Path) -> QualityChoice {
         .unwrap_or(QualityChoice::Auto)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn wants_driver(quality: QualityChoice, card: bool) -> bool {
     match quality {
         QualityChoice::Full => true,
@@ -170,6 +175,17 @@ mod tests {
             assert_eq!(card(&root), counts, "{node} {driver}");
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_software_adapter_is_not_a_card() {
+        use rune::gpu::{AdapterInfo, Backend, DeviceType};
+        let adapter = |kind, vendor, device| AdapterInfo { vendor, device, ..AdapterInfo::new(kind, Backend::Dx12) };
+        assert!(hollow(&adapter(DeviceType::Cpu, 0x10005, 0)), "llvmpipe");
+        assert!(hollow(&adapter(DeviceType::Cpu, 0x1414, 0x8c)));
+        assert!(hollow(&adapter(DeviceType::Other, 0x1414, 0x8c)), "without a screen it does not say so");
+        assert!(!hollow(&adapter(DeviceType::IntegratedGpu, 0x8086, 0x9a49)));
+        assert!(!hollow(&adapter(DeviceType::DiscreteGpu, 0x1414, 0x8d)));
     }
 
     #[test]

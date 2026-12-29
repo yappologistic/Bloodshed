@@ -3,11 +3,12 @@
 
 mod dbus;
 mod desktop;
-mod env;
+pub mod env;
 mod gnome;
 mod hyprland;
 mod kwin;
 mod launch;
+mod limit;
 mod portal;
 mod process;
 mod sway;
@@ -18,7 +19,7 @@ mod watch;
 mod wayland;
 mod x11;
 
-use crate::shared::{bounds, crop};
+use crate::shared::{arrange, bounds, crop};
 use crate::*;
 use env::{Env, Session};
 use std::collections::HashMap;
@@ -221,16 +222,16 @@ impl Platform for Linux {
     }
 
     fn displays(&self) -> Result<Vec<Display>> {
-        match self.env.session {
-            Session::X11 => x11::displays(),
-            Session::Sway => sway::Sway::connect(&self.env)?.displays(),
-            Session::Hyprland => hyprland::displays(&self.env),
+        arrange(match self.env.session {
+            Session::X11 => x11::displays()?,
+            Session::Sway => sway::Sway::connect(&self.env)?.displays()?,
+            Session::Hyprland => hyprland::displays(&self.env)?,
             // Both still answer the standard protocol if their own interface fails.
-            Session::KWin => kwin::displays(&self.env).or_else(|_| wayland::displays()),
-            Session::Gnome => gnome::displays(&self.env).or_else(|_| wayland::displays()),
-            Session::Wayland => wayland::displays(),
-            Session::Headless => headless(),
-        }
+            Session::KWin => kwin::displays(&self.env).or_else(|_| wayland::displays())?,
+            Session::Gnome => gnome::displays(&self.env).or_else(|_| wayland::displays())?,
+            Session::Wayland => wayland::displays()?,
+            Session::Headless => headless()?,
+        })
     }
     fn pointer(&self) -> Result<(i64, i64)> {
         match self.env.session {

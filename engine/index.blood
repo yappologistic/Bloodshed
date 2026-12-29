@@ -1,42 +1,45 @@
-/// Titles laid out for scanning: one column per question the matcher asks, in the order it asks.
-/// Most titles are refused by one bit test on a column of letter masks, eight bytes each; most of
-/// the rest by the best score they could still reach. Only what survives has its text read.
+/// Titles laid out on their side: for each letter, first letter of a word and pair of letters, one
+/// bit per title. A query reads the few columns it asks about, a bit for each title, and only what
+/// they leave standing has its text read.
+///
+/// Titles stand in order of length. The same match is worth less in a longer title, so once the list
+/// is full of better ones the rest of the order cannot place and is not looked at.
 namespace bloodshed.index
 
 pub struct Index {
-    /// For each title, where its words begin (8 bytes) and then its folded text, so that reading
-    /// one touches one place. 64 zero bytes at the end keep vector loads inside.
+    /// For each item, where its words begin (8 bytes) and then its folded text, so that reading one
+    /// touches one place. 64 zero bytes at the end keep vector loads inside.
     priv text: Vec<u8> = []
-    priv at: Vec<u32> = []
-    /// The letters in each title.
-    priv letters: Vec<u64> = []
-    /// The letters that begin its words.
-    priv initials: Vec<u64> = []
-    /// Its neighbouring letters, hashed to 64 bits: a run inside a word needs all of its own.
-    priv pairs: Vec<u64> = []
-    /// Its first letter, its length and its word count, the last two capped at 255.
-    priv head: Vec<u8> = []
-    priv size: Vec<u8> = []
-    priv words: Vec<u8> = []
+    priv at: Vec<u32> = [0]
     /// Added to the score of a match: kind, recency, how buried it is.
     priv bias: Vec<u8> = []
     priv most_bias: u8 = 0
+    /// Three masks for each item, until [[Index.seal]] turns them on their side.
+    priv masks: Vec<u64> = []
+
+    /// The item in each place of the order, and the place of each item.
+    priv order: Vec<u32> = []
+    priv place: Vec<u32> = []
+    /// By place: the length up to 255, and the first letter.
+    priv size: Vec<u8> = []
+    priv head: Vec<u8> = []
+    /// 192 columns of `tall` words: letters, letters that begin a word, and pairs of letters.
+    priv columns: Vec<u64> = []
+    priv tall: u64 = 0
 }
 
+const LETTERS: u64 = 0
+const INITIALS: u64 = 64
+const PAIRS: u64 = 128
 /// Bytes of a title that are searched. File names end at 255; a window title may not.
 const MAX_TITLE: u64 = 1024
 
-pub fn Index.with_capacity(n: u64) -> Index {
-    let ix = Index { letters: Vec.with_capacity(n), initials: Vec.with_capacity(n), pairs: Vec.with_capacity(n), head: Vec.with_capacity(n),
-        size: Vec.with_capacity(n), words: Vec.with_capacity(n), bias: Vec.with_capacity(n), at: Vec.with_capacity(n + 1), text: Vec.with_capacity(n * 28 + 64) }
-    ix.at.push(0)
-    ix
-}
+pub fn Index.with_capacity(n: u64) -> Index { Index { at: [0], bias: Vec.with_capacity(n), masks: Vec.with_capacity(n * 3), text: Vec.with_capacity(n * 28 + 64) } }
 
-pub fn Index.len(ix: Index) -> u64 { ix.letters.len() }
+pub fn Index.len(ix: Index) -> u64 { ix.bias.len() }
 
 /// Heap bytes in use, for the memory report.
-pub fn Index.bytes(ix: Index) -> u64 { ix.text.len() + ix.len() * 32 }
+pub fn Index.bytes(ix: Index) -> u64 { ix.text.len() + ix.len() * 15 + ix.columns.len() * 8 }
 
 pub fn Index.push(mut ix: Index, title: str, bias: u8) {
     let slot = ix.text.len()
@@ -50,22 +53,68 @@ pub fn Index.push(mut ix: Index, title: str, bias: u8) {
     let letters = bloodshed.rank.mask_of(folded)
     let initials = bloodshed.rank.initials_of(folded, starts)
     let pairs = bloodshed.rank.pairs_of(folded)
-    let head: u8 = if folded.len() > 0 { folded[0] } else { 0 }
-    let size = std.num.min(folded.len(), 255).to_u8()
-    ix.letters.push(letters)
-    ix.initials.push(initials)
-    ix.pairs.push(pairs)
-    ix.head.push(head)
-    ix.size.push(size)
-    ix.words.push(starts.popcount().to_u8())
+    ix.masks.push(letters)
+    ix.masks.push(initials)
+    ix.masks.push(pairs)
     ix.bias.push(bias)
     ix.at.push(ix.text.len().to_u32())
     if bias > ix.most_bias { ix.most_bias = bias }
 }
 
 /// Call once after the last push.
+@overflow(wrap)
 pub fn Index.seal(mut ix: Index) {
     for _i in 0u64..64 { ix.text.push(0) }
+    let n = ix.len()
+    // Order by length, counting how many there are of each.
+    let from: [u32; 257] = [0; 257]
+    for i in 0..n { from[ix.width(i) + 1] += 1 }
+    for k in 1u64..257 { from[k] += from[k - 1] }
+    ix.order = std.Vec.filled(n, 0)
+    ix.place = Vec.with_capacity(n)
+    for i in 0..n {
+        let w = ix.width(i)
+        ix.place.push(from[w])
+        ix.order[from[w].to_u64()] = i.to_u32()
+        from[w] += 1
+    }
+    for i in ix.order {
+        ix.size.push(ix.width(i.to_u64()).to_u8())
+        ix.head.push(ix.text[ix.at[i.to_u64()].to_u64() + 8])
+    }
+    ix.tall = (n + 63) / 64
+    ix.columns = std.Vec.filled(192 * ix.tall, 0)
+    for w in 0..ix.tall {
+        for group in 0u64..3 {
+            let m: [u64; 64] = [0; 64]
+            for k in 0..std.num.min(64, n - w * 64) { m[k] = ix.masks[ix.order[w * 64 + k].to_u64() * 3 + group] }
+            turn(mut m)
+            for b in 0u64..64 { ix.columns[(group * 64 + b) * ix.tall + w] = m[b] }
+        }
+    }
+    ix.masks = []
+}
+
+/// The folded length of item `i`, up to 255.
+@overflow(wrap)
+priv fn Index.width(ix: Index, i: u64) -> u64 { std.num.min((ix.at[i + 1] - ix.at[i]).to_u64() - 8, 255) }
+
+/// Swaps rows and columns of a square of 64 by 64 bits, in halves, quarters and so on.
+@overflow(wrap)
+priv fn turn(mut m: [u64; 64]) {
+    let j: u64 = 32
+    let low: u64 = 0xFFFF_FFFF
+    while j != 0 {
+        let k: u64 = 0
+        while k < 64 {
+            let t = ((m[k] >> j) ^ m[k + j]) & low
+            m[k] ^= t << j
+            m[k + j] ^= t
+            k = (k + j + 1) & ~j
+        }
+        j >>= 1
+        low ^= low << j
+    }
 }
 
 @inline(always) @overflow(wrap)
@@ -73,11 +122,6 @@ priv fn hay_at(ix: Index, i: u64) -> bloodshed.rank.Hay {
     let slot = ix.at[i].to_u64()
     let text = ix.text.view_of()
     bloodshed.rank.Hay.of(text, slot + 8, ix.at[i + 1].to_u64() - slot - 8, std.bytes.load_u64_le(text, slot))
-}
-
-@inline(always)
-priv fn sketch_at(ix: Index, i: u64) -> bloodshed.rank.Sketch {
-    bloodshed.rank.Sketch { initials: ix.initials[i], pairs: ix.pairs[i], len: ix.size[i].to_u64(), words: ix.words[i].to_u64(), head: ix.head[i] }
 }
 
 // ---- The best few ----
@@ -89,16 +133,11 @@ pub struct Top {
     priv cap: u64 = 0
     /// Anything at or below this cannot get in.
     pub floor: u64 = 0
-    /// Work still allowed for matches on loose letters alone.
-    priv loose: u32 = 0
 }
-
-const MAX_LOOSE: u32 = 30_000
 
 pub fn Top.new() -> Top { Top {} }
 pub fn Top.reset(mut t: Top, cap: u64) {
     t.heap.clear()
-    t.loose = MAX_LOOSE
     t.cap = cap
     t.floor = if cap == 0 { std.u64.MAX } else { 0 }
 }
@@ -157,18 +196,6 @@ pub fn Top.drain(mut t: Top) -> Vec<u64> {
 
 // ---- Searching ----
 
-/// What the last search over an index left standing, one bit per title. While the user keeps
-/// typing, only these need another look.
-pub struct Memo {
-    priv q: bloodshed.rank.Query = bloodshed.rank.Query {}
-    /// Which index the bits belong to. 0 is none.
-    priv serial: u64 = 0
-    priv live: Vec<u64> = []
-}
-
-pub fn Memo.new() -> Memo { Memo {} }
-pub fn Memo.forget(mut m: Memo) { m.serial = 0 }
-
 /// An item the user has picked before, and what that is worth for this query.
 @derive(Copy)
 pub struct Boost {
@@ -176,201 +203,273 @@ pub struct Boost {
     pub add: i32
 }
 
-/// Offer every match to `top`. `boosts` is sorted by item. `serial` names this index for the memo;
-/// it must change whenever the index does.
-pub fn search(ix: Index, serial: u64, q: bloodshed.rank.Query, boosts: [Boost], mut top: Top, mut memo: Memo) {
-    if q.is_empty() { return }
-    let text = ix.text.view_of()
-    // Old favourites first: they raise the floor everything else has to clear.
-    for b in boosts {
-        let i = b.item.to_u64()
-        if ix.letters[i] & q.mask != q.mask { continue }
-        let f = bloodshed.rank.score_hay(q, text, hay_at(ix, i))
-        if f.score > 0 { top.offer(key_of(f.score + b.add + ix.bias[i].to_i32(), ix.size[i].to_u64(), i)) }
-    }
-    let ask = ask_of(q)
-    if memo.serial != serial || serial == 0 || !memo.q.narrows_to(q) {
-        memo.live.clear()
-        for _w in 0..(ix.len() + 63) / 64 { memo.live.push(std.u64.MAX) }
-    }
-    memo.serial = 0
-    if sweep(ix, q, ask, boosts, mut top, mut memo.live) {
-        memo.q = q.clone()
-        memo.serial = serial
-    }
+/// What is asked about one term, as places in [[Index.columns]].
+priv struct Part {
+    lead: u64
+    pairs: Vec<u64>
+    /// For every letter but the first: its pair with the one before, and a word that begins with it.
+    links: Vec<(u64, u64)>
+    initials: Vec<u64>
 }
 
-/// What the scan needs to know about the query, worked out once.
+/// The first word of the column of each letter in `mask`.
+priv fn columns_of(mask: u64, group: u64, tall: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let left = mask
+    while left != 0 {
+        out.push((group + left.trailing_zeros()) * tall)
+        left &= left - 1
+    }
+    out
+}
+
+priv fn column(bit: u64, group: u64, tall: u64) -> u64 { (group + bit.trailing_zeros()) * tall }
+
+/// Those of `ours` that have all of `columns` in word `w`.
+@inline(always) @overflow(wrap)
+priv fn all_of(ix: Index, columns: Vec<u64>, w: u64, ours: u64) -> u64 {
+    let left = ours
+    for c in columns {
+        if left == 0 { break }
+        left &= ix.columns[c + w]
+    }
+    left
+}
+
+/// How the titles of one word can still match, one bit each. A run needs every pair of its letters.
+/// Pieces need, at each letter, the pair or a word that begins there. Failing both, only loose
+/// letters are left, and they start at a word.
 @derive(Copy)
-priv struct Ask {
-    lead: u8
-    single: bool
+priv struct Hope {
+    /// Every term may begin a word.
+    solid: u64
+    /// Some term may be the initials of words, one word to a letter.
+    spelt: u64
+    /// Every term may lie there in one run.
+    run: u64
+    /// Anything at all.
+    any: u64
+}
+
+@inline(always) @overflow(wrap)
+priv fn hope(ix: Index, parts: Vec<Part>, w: u64, ours: u64) -> Hope {
+    let h = Hope { solid: ours, spelt: 0, run: ours, any: ours }
+    for p in parts {
+        let run = all_of(ix, p.pairs, w, h.any)
+        let begins = ix.columns[p.lead + w]
+        // How many letters neither follow the one before nor begin a word: 1, 2 and 4 or more.
+        let one: u64 = 0
+        let two: u64 = 0
+        let more: u64 = 0
+        if h.any & begins & ~run != 0 {
+            for l in p.links {
+                let gone = ~(ix.columns[l.0 + w] | ix.columns[l.1 + w])
+                let carry = one & gone
+                one ^= gone
+                more |= two & carry
+                two ^= carry
+            }
+        }
+        let pieces = ~(one | two | more)
+        h.solid &= begins & (run | pieces)
+        h.run &= run
+        h.any &= run | (begins & ~more & ~(one & two))
+        if !p.initials.is_empty() { h.spelt |= all_of(ix, p.initials, w, h.any) }
+    }
+    h.solid &= h.any
+    h
+}
+
+/// One search under way.
+priv struct Hunt {
+    /// The letters of the whole query.
+    letters: Vec<u64>
+    parts: Vec<Part>
+    /// How many letters were typed, and how many terms.
     n: u64
+    terms: i32
 }
 
-priv fn ask_of(q: bloodshed.rank.Query) -> Ask {
-    let first = q.terms[0].text.view_of()
-    Ask { lead: first[0], single: q.terms.len() == 1, n: first.len() }
-}
-
-/// The best score a title can reach, judged without reading it. 0 is no match.
+/// The best scores a title of `len` letters can reach, by the kind of match it may hold.
 @inline(always) @overflow(wrap)
-priv fn ceiling(s: bloodshed.rank.Sketch, q: bloodshed.rank.Query, ask: Ask) -> i32 {
-    if ask.single { return bloodshed.rank.outlook(q.terms[0], s) }
-    let sum: i32 = 0
-    let runs = true
+priv fn Hunt.at_head(h: Hunt, len: u64) -> i32 { if h.n >= len { bloodshed.rank.BEST } else { 920 + (60 * h.n / len).to_i32() } }
+
+@inline(always) @overflow(wrap)
+priv fn Hunt.at_word(h: Hunt, len: u64, run: bool, spelt: bool) -> i32 {
+    let begun = 792 + (60 * h.n / len).to_i32()
+    // One term may start the title and the others be spelt by initials.
+    if h.terms > 1 { return std.num.max(begun, 840 + 128 / h.terms) }
+    if spelt { 870 } else if run { begun } else { 740 }
+}
+
+@inline(always) @overflow(wrap)
+priv fn Hunt.inside(h: Hunt, len: u64) -> i32 {
+    // The first 64 bytes are all that is known of where words begin.
+    let most: i32 = if len > 64 { 740 } else { 499 + (60 * h.n / len).to_i32() }
+    if h.terms > 1 { std.num.max(most, (128 + 870 * (h.terms - 1) + std.num.max(most, 560)) / h.terms - 30) } else { most }
+}
+
+/// What [[search]] puts off until it knows whether the list is full: titles that can only match
+/// inside a word, and on loose letters. Kept from one search to the next to save making it again.
+pub struct Later {
+    priv inside: Vec<u64> = []
+    priv loose: Vec<u64> = []
+}
+
+pub fn Later.new() -> Later { Later {} }
+
+/// Offer every match to `top`. `boosts` is sorted by item.
+///
+/// What can score highest goes first: titles that start with the query, then those with a word
+/// that does, then the insides of words, then loose letters.
+@overflow(wrap)
+pub fn search(ix: Index, q: bloodshed.rank.Query, boosts: [Boost], mut top: Top, mut later: Later) {
+    if q.is_empty() || ix.tall == 0 { return }
+    let hunt = Hunt { letters: columns_of(q.mask, LETTERS, ix.tall), parts: [], n: q.phrase.len(), terms: q.terms.len().to_i32() }
+    let shortest: u64 = 0
     for t in q.terms {
-        let most = bloodshed.rank.outlook(t, s)
-        if most == 0 { return 0 }
-        if s.pairs & t.pairs != t.pairs { runs = false }
-        sum += most
+        let links: Vec<(u64, u64)> = []
+        for l in t.links { links.push((column(l.pair, PAIRS, ix.tall), column(l.letter, INITIALS, ix.tall))) }
+        hunt.parts.push(Part { lead: column(t.lead, INITIALS, ix.tall), pairs: columns_of(t.pairs, PAIRS, ix.tall), links
+            initials: if t.text.len() > 1 { columns_of(t.mask, INITIALS, ix.tall) } else { [] } })
+        shortest = std.num.max(shortest, t.text.len())
     }
-    // Every word in one run may also be the whole phrase.
-    if runs { if s.head == ask.lead { 1000 } else { 890 } } else { sum / q.terms.len().to_i32() - 30 }
+    // Old favourites first: they raise the floor everything else has to clear.
+    let text = ix.text.view_of()
+    for b in boosts {
+        if !ix.has(hunt.letters, b.item.to_u64()) { continue }
+        let i = b.item.to_u64()
+        let f = bloodshed.rank.score_hay(q, text, hay_at(ix, i))
+        if f.score > 0 { top.offer(key_of(f.score + b.add + ix.bias[i].to_i32(), ix.width(i), i)) }
+    }
+    // Titles shorter than the longest term are out.
+    let first: u64 = 0
+    while first < ix.tall && ix.size[std.num.min(first * 64 + 63, ix.len() - 1)].to_u64() < shortest { first += 1 }
+    let lead = std.simd.u8x64.splat(q.phrase[0])
+    let head = ix.head.view_of()
+    for w in first..ix.tall {
+        if ix.beaten(hunt.at_head(ix.shortest(w)), w, top) { break }
+        let ours = all_of(ix, hunt.letters, w, (std.simd.u8x64.load_tail(head, w * 64, 0) == lead).bitmask())
+        for p in hunt.parts { ours = all_of(ix, p.pairs, w, ours) }
+        while ours != 0 {
+            let at = w * 64 + ours.trailing_zeros()
+            ours &= ours - 1
+            ix.read(at, hunt.at_head(ix.size[at].to_u64()), q, boosts, mut top)
+        }
+    }
+    later.inside.clear()
+    later.loose.clear()
+    for w in first..ix.tall {
+        // Nothing in the longer titles, nor anything put off, can place.
+        if ix.beaten(hunt.at_word(ix.shortest(w), true, true), w, top) { return }
+        let h = hope(ix, hunt.parts, w, all_of(ix, hunt.letters, w, std.u64.MAX))
+        // Those that start with the query have been read already.
+        let left = if h.any == 0 { 0u64 } else { h.any & ~(h.run & (std.simd.u8x64.load_tail(head, w * 64, 0) == lead).bitmask()) }
+        let ours = h.solid & left
+        while ours != 0 {
+            let at = w * 64 + ours.trailing_zeros()
+            let bit = ours & (0 - ours)
+            ours ^= bit
+            ix.read(at, hunt.at_word(ix.size[at].to_u64(), h.run & bit != 0, h.spelt & bit != 0), q, boosts, mut top)
+        }
+        let rest = left & ~h.solid
+        let inside = if hunt.terms > 1 { rest } else { rest & h.run }
+        later.inside.push(inside)
+        later.loose.push(rest & ~inside)
+    }
+    for w in first..ix.tall {
+        let ours = later.inside[w - first]
+        // Titles too long to be known whole may do better than shorter ones, so no end to it here.
+        let longest = ix.size[std.num.min(w * 64 + 63, ix.len() - 1)]
+        if longest <= 64 && ix.beaten(hunt.inside(ix.shortest(w)), w, top) { continue }
+        while ours != 0 {
+            let at = w * 64 + ours.trailing_zeros()
+            ours &= ours - 1
+            ix.read(at, hunt.inside(ix.size[at].to_u64()), q, boosts, mut top)
+        }
+    }
+    // Loose letters fit half of a big disk. Past so many, the rest wait for another letter.
+    let left = MOST_LOOSE
+    for w in first..ix.tall {
+        if left <= 0 || ix.beaten(bloodshed.rank.LOOSE, w, top) { return }
+        let ours = later.loose[w - first]
+        left -= ours.popcount().to_i64()
+        while ours != 0 {
+            let at = w * 64 + ours.trailing_zeros()
+            ours &= ours - 1
+            ix.read(at, bloodshed.rank.LOOSE, q, boosts, mut top)
+        }
+    }
 }
 
-/// Read one title and offer it. False when it is no match after all.
+const MOST_LOOSE: i64 = 4_000
+
+/// The least length in word `w` of the order.
 @inline(always) @overflow(wrap)
-priv fn read(ix: Index, i: u64, text: [u8], q: bloodshed.rank.Query, ask: Ask, boosts: [Boost], mut top: Top) -> bool {
-    let s = sketch_at(ix, i)
-    let most = ceiling(s, q, ask)
-    if most == 0 { return false }
-    let bias = ix.bias[i].to_i32()
-    if key_of(most + bias, s.len, i) <= top.floor { return true }
-    if most <= bloodshed.rank.LOOSE {
-        // Loose letters fit half of a big disk. Past so many, the rest wait for another letter.
-        let cost: u32 = if most == bloodshed.rank.LOOSEST { 4 } else { 1 }
-        if top.loose < cost { return true }
-        top.loose -= cost
-    }
-    let h = hay_at(ix, i)
-    let f = if ask.single { bloodshed.rank.score_within(q.terms[0].text, text, h, most) } else { bloodshed.rank.score_hay(q, text, h) }
-    if f.score == 0 { return false }
-    let key = key_of(f.score + bias, s.len, i)
-    if key > top.floor && !boosted(boosts, i) { top.insert(key) }
+priv fn Index.shortest(ix: Index, w: u64) -> u64 { std.num.max(ix.size[w * 64], 1).to_u64() }
+
+/// Whether no title from word `w` on can place, if `most` is the best score there.
+@inline(always) @overflow(wrap)
+priv fn Index.beaten(ix: Index, most: i32, w: u64, top: Top) -> bool { key_of(most + ix.most_bias.to_i32(), ix.shortest(w), 0) <= top.floor }
+
+/// Whether item `i` has all the letters.
+@inline(always) @overflow(wrap)
+priv fn Index.has(ix: Index, letters: Vec<u64>, i: u64) -> bool {
+    let at = ix.place[i].to_u64()
+    for c in letters { if (ix.columns[c + at / 64] >> (at & 63)) & 1 == 0 { return false } }
     true
 }
 
-priv fn boosted(boosts: [Boost], item: u64) -> bool {
+/// Read the title in place `at`, which scores `most` at best, if that can still place it.
+@inline(always) @overflow(wrap)
+priv fn Index.read(ix: Index, at: u64, most: i32, q: bloodshed.rank.Query, boosts: [Boost], mut top: Top) {
+    let len = ix.size[at].to_u64()
+    if key_of(most + ix.most_bias.to_i32(), len, 0) <= top.floor { return }
+    let i = ix.order[at].to_u64()
+    let bias = ix.bias[i].to_i32()
+    if key_of(most + bias, len, i) <= top.floor { return }
+    let h = hay_at(ix, i)
+    let text = ix.text.view_of()
+    let f = if q.terms.len() == 1 { bloodshed.rank.score_within(q.terms[0].text, text, h, most) } else { bloodshed.rank.score_hay(q, text, h) }
+    if f.score == 0 { return }
+    let key = key_of(f.score + bias, len, i)
+    if key > top.floor && boost_of(boosts, i) is .None { top.insert(key) }
+}
+
+priv fn boost_of(boosts: [Boost], item: u64) -> Option<i32> {
     let lo: u64 = 0
     let hi = boosts.len()
     while lo < hi {
         let mid = (lo + hi) / 2
         let at = boosts[mid].item.to_u64()
-        if at == item { return true }
+        if at == item { return .Some(boosts[mid].add) }
         if at < item { lo = mid + 1 } else { hi = mid }
     }
-    false
+    .None
 }
 
-/// Titles that start with the first letter go first. They can score highest, and when they fill
-/// the list nothing else can place and the rest is not scanned at all. True when every match was
-/// seen, so that `live` can stand in for the index next time.
-@overflow(wrap)
-priv fn sweep(ix: Index, q: bloodshed.rank.Query, ask: Ask, boosts: [Boost], mut top: Top, mut live: Vec<u64>) -> bool {
-    let head = ix.head.view_of()
-    let lead = std.simd.u8x64.splat(ask.lead)
-    for w in 0..live.len() {
-        if live[w] == 0 { continue }
-        let first = (std.simd.u8x64.load_tail(head, w * 64, 0) == lead).bitmask()
-        let ours = live[w] & first
-        if ours != 0 {
-            live[w] = (live[w] & ~first) | block(ix, w, ours, q, ask, boosts, mut top)
-        }
-    }
-    // One more byte than was typed is the shortest title that does not start with it.
-    let share = (60 * ask.n / (ask.n + 1)).to_i32()
-    let rest: i32 = if !ask.single { 890 } else if ask.n == 1 { 792 + share } else { std.num.max(870, 792 + share) }
-    if key_of(rest + ix.most_bias.to_i32(), 0, 0) <= top.floor { return false }
-    for w in 0..live.len() {
-        if live[w] == 0 { continue }
-        let first = (std.simd.u8x64.load_tail(head, w * 64, 0) == lead).bitmask()
-        let ours = live[w] & ~first
-        if ours != 0 {
-            live[w] = (live[w] & first) | block(ix, w, ours, q, ask, boosts, mut top)
-        }
-    }
-    true
-}
-
-/// Sixty-four titles, of which `ours` are asked about. Returns the ones still in the running.
+/// Titles of word `w` that lack at most `most` (below 8) of `columns`.
 @inline(always) @overflow(wrap)
-priv fn block(ix: Index, w: u64, ours: u64, q: bloodshed.rank.Query, ask: Ask, boosts: [Boost], mut top: Top) -> u64 {
-    let letters = ix.letters.view_of()
-    let text = ix.text.view_of()
-    let n = letters.len()
-    let from = w * 64
-    let left = ours
-    if from + 64 > n {
-        // The last, partial block goes one by one.
-        left &= (1u64 << (n - from)) - 1
-        let kept: u64 = 0
-        while left != 0 {
-            let k = left.trailing_zeros()
-            left &= left - 1
-            if letters[from + k] & q.mask == q.mask && read(ix, from + k, text, q, ask, boosts, mut top) { kept |= 1u64 << k }
-        }
-        return kept
+priv fn nearly(ix: Index, columns: Vec<u64>, w: u64, most: u64) -> u64 {
+    // The number missing from each title, in binary: one bit of it in each of three words.
+    let one: u64 = 0
+    let two: u64 = 0
+    let four: u64 = 0
+    let more: u64 = 0
+    for c in columns {
+        let gone = ~ix.columns[c + w]
+        let to_two = one & gone
+        one ^= gone
+        let to_four = two & to_two
+        two ^= to_two
+        more |= four & to_four
+        four ^= to_four
     }
-    let need = std.simd.u64x4.splat(q.mask)
-    let pass: u64 = 0
-    let g: u64 = 0
-    while g < 64 {
-        pass |= ((std.simd.u64x4.load_slice(letters, from + g) & need) == need).bitmask().to_u64() << g
-        g += 4
+    let ok: u64 = 0
+    for k in 0..most + 1 {
+        ok |= (if k & 1 == 0 { ~one } else { one }) & (if k & 2 == 0 { ~two } else { two }) & (if k & 4 == 0 { ~four } else { four })
     }
-    pass &= left
-    if pass == 0 { return 0 }
-    let (keep, weak) = sift(ix, from, pass, q)
-    // The floor decides whether a weak outlook is worth reading for.
-    let floor = key_score(top.floor) - ix.most_bias.to_i32()
-    let look = if ask.single && floor > 560 { keep & ~weak } else { keep }
-    let kept = keep & ~look
-    while look != 0 {
-        let k = look.trailing_zeros()
-        look &= look - 1
-        if read(ix, from + k, text, q, ask, boosts, mut top) { kept |= 1u64 << k }
-    }
-    kept
-}
-
-/// [[bloodshed.rank.outlook]] for sixty-four titles, four at a time: those that can still match,
-/// and those that can only match inside a word or on loose letters.
-@inline(always) @overflow(wrap)
-priv fn sift(ix: Index, from: u64, pass: u64, q: bloodshed.rank.Query) -> (u64, u64) {
-    let initials = ix.initials.view_of()
-    let pairs = ix.pairs.view_of()
-    let one = std.simd.u64x4.splat(1)
-    let none = std.simd.u64x4.splat(0)
-    let keep = pass
-    let weak: u64 = 0
-    let g: u64 = 0
-    while g < 64 {
-        if (pass >> g) & 15 != 0 {
-            let ini = std.simd.u64x4.load_slice(initials, from + g)
-            let par = std.simd.u64x4.load_slice(pairs, from + g)
-            for t in q.terms {
-                let tp = std.simd.u64x4.splat(t.pairs)
-                let runs = ((par & tp) == tp).bitmask()
-                let begins = ((ini & std.simd.u64x4.splat(t.lead)) != none).bitmask()
-                let breaks = none
-                if runs != 15 {
-                    for l in t.links {
-                        let gone = ((par & std.simd.u64x4.splat(l.pair)) == none) & ((ini & std.simd.u64x4.splat(l.letter)) == none)
-                        breaks = breaks + std.simd.u64x4.select(gone, one, none)
-                    }
-                }
-                let few = (breaks <= std.simd.u64x4.splat(bloodshed.rank.MAX_BREAKS)).bitmask()
-                let whole = (breaks == none).bitmask()
-                let ok = runs | (begins & few)
-                keep &= ~((~ok & 15).to_u64() << g)
-                // Strong: a run that may begin a word, or pieces that each do.
-                weak |= (~(begins & (runs | whole)) & 15).to_u64() << g
-            }
-        }
-        g += 4
-    }
-    (keep, weak)
+    ok & ~more
 }
 
 /// The second try, for a word nothing contains: titles a slip or two away. `most` bounds how many
@@ -382,23 +481,27 @@ pub fn search_typo(ix: Index, q: bloodshed.rank.Query, boosts: [Boost], mut top:
     let slips = bloodshed.rank.slips_for(t.len())
     if slips == 0 { return }
     let text = ix.text.view_of()
-    let begins = (1u64 << bloodshed.rank.letter_bit(t[0])) | (1u64 << bloodshed.rank.letter_bit(t[1]))
+    let letters = columns_of(q.mask, LETTERS, ix.tall)
+    let pairs = columns_of(q.terms[0].pairs, PAIRS, ix.tall)
+    let first = column(1u64 << bloodshed.rank.letter_bit(t[0]), INITIALS, ix.tall)
+    let second = column(1u64 << bloodshed.rank.letter_bit(t[1]), INITIALS, ix.tall)
     let left = most
-    for i in 0..ix.len() {
-        if !bloodshed.rank.could_slip(q.mask, ix.letters[i], slips) { continue }
+    for w in 0..ix.tall {
+        let ours = nearly(ix, letters, w, slips)
+        if ours == 0 { continue }
         // A slip breaks at most three neighbouring pairs, when two letters change places. A wrong
         // first letter breaks one, and is forgiven only when it is the only slip.
-        let broken = if ix.initials[i] & begins == 0 { 1 } else { 3 * slips }
-        if (q.terms[0].pairs & ~ix.pairs[i]).popcount() > broken { continue }
-        if left == 0 { return }
-        left -= 1
-        let f = bloodshed.rank.score_typo(t, text, hay_at(ix, i))
-        if f.score == 0 { continue }
-        let add: i32 = 0
-        for b in boosts {
-            if b.item.to_u64() == i { add = b.add }
+        let begins = ix.columns[first + w] | ix.columns[second + w]
+        ours &= (nearly(ix, pairs, w, 3 * slips) & begins) | nearly(ix, pairs, w, 1)
+        if w == ix.tall - 1 && ix.len() % 64 != 0 { ours &= (1u64 << (ix.len() % 64)) - 1 }
+        while ours != 0 {
+            let i = ix.order[w * 64 + ours.trailing_zeros()].to_u64()
+            ours &= ours - 1
+            if left == 0 { return }
+            left -= 1
+            let f = bloodshed.rank.score_typo(t, text, hay_at(ix, i))
+            if f.score > 0 { top.offer(key_of(f.score + (boost_of(boosts, i) ?? 0) + ix.bias[i].to_i32(), ix.width(i), i)) }
         }
-        top.offer(key_of(f.score + add + ix.bias[i].to_i32(), ix.size[i].to_u64(), i))
     }
 }
 
@@ -406,12 +509,10 @@ pub fn search_typo(ix: Index, q: bloodshed.rank.Query, boosts: [Boost], mut top:
 
 /// Which terms of `q` the title of `item` answers on its own, one bit each.
 pub fn answered(ix: Index, q: bloodshed.rank.Query, item: u64) -> u64 {
-    let text = ix.text.view_of()
     let out: u64 = 0
-    let bit: u64 = 1
-    for t in q.terms {
-        if ix.letters[item] & t.mask == t.mask && bloodshed.rank.score_term(t.text, text, hay_at(ix, item)).score >= bloodshed.rank.SOLID { out |= bit }
-        bit <<= 1
+    for k in 0..q.terms.len() {
+        let t = q.terms[k]
+        if ix.has(columns_of(t.mask, LETTERS, ix.tall), item) && bloodshed.rank.score_term(t.text, ix.text, hay_at(ix, item)).score >= bloodshed.rank.SOLID { out |= 1u64 << k }
     }
     out
 }
@@ -420,33 +521,27 @@ pub fn answered(ix: Index, q: bloodshed.rank.Query, item: u64) -> u64 {
 /// The title must answer all the others, and at least one.
 @overflow(wrap)
 pub fn search_placed(ix: Index, q: bloodshed.rank.Query, have: u64, from: u64, to: u64, boosts: [Boost], mut top: Top) {
-    let text = ix.text.view_of()
     let need: u64 = 0
-    let asked: i32 = 0
-    for i in 0..q.terms.len() {
-        if (have >> i) & 1 == 0 {
-            need |= q.terms[i].mask
-            asked += 1
+    let asked: Vec<u64> = []
+    for k in 0..q.terms.len() {
+        if (have >> k) & 1 == 0 {
+            need |= q.terms[k].mask
+            asked.push(k)
         }
     }
-    if asked == 0 { return }
+    if asked.is_empty() { return }
+    let letters = columns_of(need, LETTERS, ix.tall)
     for i in from..to {
-        if ix.letters[i] & need != need { continue }
+        if !ix.has(letters, i) { continue }
         let sum: i32 = 0
-        for k in 0..q.terms.len() {
-            if (have >> k) & 1 == 1 { continue }
-            let s = bloodshed.rank.score_term(q.terms[k].text, text, hay_at(ix, i)).score
+        for k in asked {
+            let s = bloodshed.rank.score_term(q.terms[k].text, ix.text, hay_at(ix, i)).score
             if s < 480 {
                 sum = 0
                 break
             }
             sum += s
         }
-        if sum == 0 { continue }
-        let add: i32 = 0
-        if boosted(boosts, i) {
-            for b in boosts { if b.item.to_u64() == i { add = b.add } }
-        }
-        top.offer(key_of(sum / asked - 90 + add + ix.bias[i].to_i32(), ix.size[i].to_u64(), i))
+        if sum > 0 { top.offer(key_of(sum / asked.len().to_i32() - 90 + (boost_of(boosts, i) ?? 0) + ix.bias[i].to_i32(), ix.width(i), i)) }
     }
 }

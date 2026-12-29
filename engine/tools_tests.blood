@@ -95,6 +95,23 @@ test "rows, their ids and their actions fit together" {
     }
 }
 
+test "notes come newest first" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        for (key, stamp) in [("a", 1u64), ("b", 3), ("c", 3)] { s.notes.push(bloodshed.snippets.Item { key: key.clone(), stamp }) }
+        assert s.items(.Notes).len() == 3 && listed(s, .Notes).map({ e => e.key.clone() }) == ["b", "c", "a"]
+    }
+}
+
+/// Two things may not answer to one keyword, however they arrive.
+test "an import cannot give one keyword to a snippet and a quicklink" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let got = ask(mut s, "settings.import", "{\"bloodshed\":1,\"snippets\":[{\"name\":\"One\",\"keyword\":\"go\",\"text\":\"x\"}],\"quicklinks\":[{\"name\":\"Two\",\"keyword\":\"GO\",\"url\":\"a.test\"}]}")
+        assert got.contains("Two: One already uses the keyword GO") && s.snippets.len() == 1 && s.quicklinks.is_empty()
+    }
+}
+
 priv fn copied(key: str, text: str, source: str, flags: u32) -> bloodshed.wire.Record { bloodshed.wire.Record { key: key.clone(), title: text.clone(), subtitle: source.clone(), keywords: "text", stamp: NOW, flags } }
 
 test "the clipboard keeps, limits, leaves out and forgets" {
@@ -229,5 +246,65 @@ test "a picture that will not go is reported, and so is a folder that cannot be 
         let nowhere = open("/file")
         assert !nowhere.problems.is_empty() && ask(mut nowhere, "settings.set", "{\"sounds\":false}").contains("\"code\":\"disk\"")
         assert std.sys.Fs.read_text("/file")? == "x"
+    }
+}
+
+/// A few keys, names and keywords in every order, so that entries clash, move and take over.
+priv fn some_entry(mut t: std.Tape, field: str) -> str {
+    let keyword = ["", "a", "A", "b", "c"][t.pick(5)]
+    "{\"key\":\"${["1", "2", "3", ""][t.pick(4)]}\",\"name\":\"${["x", "y"][t.pick(2)]}\",\"keyword\":\"$keyword\",\"$field\":\"${["p.test", "q.test"][t.pick(2)]}\"}"
+}
+
+priv fn some_entries(mut t: std.Tape, field: str) -> str {
+    let out: Vec<str> = []
+    for _i in 0..t.pick(5) { out.push(some_entry(mut t, field)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+test "saves, deletes and imports keep keys and keywords apart, and an export brings all of it back" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = open("/d")
+        for _i in 0..1 + t.pick(6) {
+            let link = t.pick(2) == 1
+            let (one, field): (str, str) = if link { ("quicklink", "url") } else { ("snippet", "text") }
+            let _reply = match t.pick(3) {
+                0 => ask(mut s, "$one.save", some_entry(mut t, field)),
+                1 => ask(mut s, "$one.delete", some_entry(mut t, field)),
+                _ => {
+                    let doc = "{\"bloodshed\":1,\"snippets\":${some_entries(mut t, "text")},\"quicklinks\":${some_entries(mut t, "url")},\"notes\":${some_entries(mut t, "text")}}"
+                    let reply = ask(mut s, "settings.import", doc)
+                    // Only a keyword that is really taken may stand in the way.
+                    let refused = std.json.Value.parse(reply)?.get("ok")?.get("skipped")?
+                    if refused.len() > 0 && !reply.contains("already uses the keyword") { std.test.fail_msg("$doc gives $reply") }
+                    for i in 0..refused.len() { assert (refused.at(i)?.as_str() ?? "").contains("already uses the keyword") }
+                    reply
+                },
+            }
+            let words: Set<str> = Set.new()
+            for k in SHELVES {
+                let keys: Set<str> = Set.new()
+                for i in s.items(k) { assert keys.insert(i.key.clone()) && (i.keyword.is_empty() || words.insert(std.text.lower(i.keyword))) }
+            }
+        }
+        assert open("/d").snippets == s.snippets && open("/d").quicklinks == s.quicklinks && open("/d").notes == s.notes
+        // A new machine ends up with the same, and the old one learns nothing new.
+        let held = std.json.encode(Held { json: .Some(std.json.encode(exported(s))) })
+        let other = open("/e")
+        let brought = ask(mut other, "settings.import", held)
+        if !brought.contains("\"skipped\":[]") { std.test.fail_msg("$held gives $brought") }
+        assert brought.contains("\"skipped\":[]")
+        for k in SHELVES { assert other.items(k).map({ i => content(i) }).len() <= s.items(k).len() }
+        let again = ask(mut s, "settings.import", held)
+        if !again.contains("\"snippets\":0") { std.test.fail_msg("$held gives $again") }
+        assert again.contains("\"snippets\":0") && again.contains("\"quicklinks\":0") && again.contains("\"notes\":0") && again.contains("\"skipped\":[]")
+    }
+}
+
+test "a keyword given up in an import is free for the next entry" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let s = open("/d")
+        let _a = ask(mut s, "snippet.save", "{\"key\":\"1\",\"name\":\"One\",\"keyword\":\"a\",\"text\":\"x\"}")
+        let got = ask(mut s, "settings.import", "{\"bloodshed\":1,\"snippets\":[{\"key\":\"1\",\"name\":\"One\",\"keyword\":\"b\",\"text\":\"x\"},{\"key\":\"2\",\"name\":\"Two\",\"keyword\":\"a\",\"text\":\"y\"}]}")
+        assert got.contains("\"skipped\":[]") && s.snippets.len() == 2
     }
 }

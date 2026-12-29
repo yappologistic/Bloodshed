@@ -1,22 +1,18 @@
 //! The mark, and how it arrives the first time someone opens the app: the stone is set down in
 //! its seat, the thorns close round it, and it beats once. It is garnet in every skin.
 
-use rune::{Anim, Curve, El, ElementShader, Live, ShaderSpec, Spring, Tx, WakeKey, el};
+use rune::{Anim, Curve, El, ElementShader, Live, Spring, Tx, WakeKey, el};
 use std::cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::cache::kept;
-use crate::picture::{Packed, Picture};
+use crate::picture::{Packed, Picture, elsewhere};
+use crate::shaders::CREST;
 use crate::smithy::crest::{assemble, canes, metal, setting, sheet};
 use crate::smithy::stroke::Stroke;
 use crate::{Look, motion};
-
-fn crest_wgsl() -> &'static ShaderSpec {
-    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
-    SPEC.get_or_init(|| ShaderSpec::new(include_str!("wgsl/crest.wgsl")))
-}
 
 /// Seconds from letting go to the blow, for the thorns to close, from there to the beat, and
 /// from the first sound of the beat to the second.
@@ -99,17 +95,16 @@ impl Crest {
             return;
         }
         let (stone, thorns, done) = (self.stone.clone(), self.thorns.clone(), self.done.clone());
-        let work = move || {
+        elsewhere(move || {
             let s = sheet();
             let forge = |strokes: &[Stroke]| metal(&s, strokes, px as usize);
-            let layer = |stone, strokes: &[Stroke]| Packed::new(px, px, &assemble(&s, None, stone, &forge(strokes)));
+            let layer = |stone, strokes: &[Stroke]| Packed::new(px, px, &assemble(&s, stone, &forge(strokes)));
             let set = kept(&format!("crest-{px}"), || Some(vec![layer(true, &setting(&s)), layer(false, &canes(&s))]));
             for (to, packed) in [stone, thorns].iter().zip(set.into_iter().flatten()) {
                 to.hang(packed);
             }
             done.store(px, Ordering::Release);
-        };
-        if rune::is_headless() { work() } else { drop(std::thread::spawn(work)) }
+        });
     }
 
     /// Lets it come in as soon as it is forged. With reduced motion it only appears.
@@ -179,7 +174,7 @@ impl Crest {
         let out = el().size(size, size).inert();
         let out = if look.shaded() {
             let pulse = self.beat.smooth(Spring::new(0.10, 0.0)).rest(Spring::new(0.55, 0.0)).rest_within(0.003);
-            let shader = ElementShader::new(crest_wgsl()).hide_while_compiling();
+            let shader = ElementShader::new(&*CREST).hide_while_compiling();
             let shader = shader.texture(self.stone.pixels()).texture(self.thorns.pixels());
             out.child(el().size(size, size).shader(shader.live_f32(close).live_f32(pulse)))
         } else {

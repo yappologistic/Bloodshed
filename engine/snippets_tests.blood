@@ -39,26 +39,24 @@ test "expansion never traps and leaves text without braces alone" (seed: u64, mu
 
 priv fn item(key: str, name: str, keyword: str, body: str) -> Item { Item { key: key.clone(), name: name.clone(), keyword: keyword.clone(), body: body.clone(), stamp: 1 } }
 
-test "saving, replacing and removing" {
+test "saving and replacing" {
     provide { std.sys.MemFs } {
         bloodshed.store.prepare("/d")?
         let items: Vec<Item> = []
         upsert(mut items, item("1", "Sign-off", "sig", "Best,\n\"Me\" é"))
         upsert(mut items, item("2", "Two", "", "x"))
         upsert(mut items, item("1", "Sign off", "sig", "Bye"))
-        save("/d", FILE, items)?
-        let opened = open("/d", FILE, "snippets")
+        save("/d", "snippets.json", items)?
+        let opened = open("/d", "snippets.json", "snippets")
         assert opened.items == items && opened.items.len() == 2 && opened.items[0].name == "Sign off"
-        assert remove(mut items, "1") && !remove(mut items, "1") && items.len() == 1
-        assert find(items, "2") is .Some(_) && find(items, "1") is .None
     }
 }
 
 test "a damaged file is set aside and said so" {
     provide { std.sys.MemFs } {
         bloodshed.store.prepare("/d")?
-        bloodshed.store.save("/d", FILE, "{\"items\":[{\"key\":")?
-        let opened = open("/d", FILE, "snippets")
+        bloodshed.store.save("/d", "snippets.json", "{\"items\":[{\"key\":")?
+        let opened = open("/d", "snippets.json", "snippets")
         assert opened.items.is_empty() && opened.writable && opened.problems[0].contains("snippets.json.broken")
         assert std.sys.Fs.exists("/d/snippets.json.broken")? && !std.sys.Fs.exists("/d/snippets.json")?
     }
@@ -66,12 +64,19 @@ test "a damaged file is set aside and said so" {
 
 test "a keyword typed in full comes first, and takes an argument" {
     let items: Vec<Item> = [item("1", "Significant", "", "plain"), item("2", "Sign-off", "sig", "Best, {argument}"), item("3", "Other", "o", "x")]
-    let found = rows(items, "sig")
+    let found = rows(items, "sig", bloodshed.wire.KIND_SNIPPET)
     assert found.len() == 2 && found[0].key == "2" && found[0].score == 1000
-    let typed = rows(items, "SIG Anna Lee")
+    let typed = rows(items, "SIG Anna Lee", bloodshed.wire.KIND_SNIPPET)
     assert typed.len() == 1 && typed[0].title == "Sign-off: Anna Lee"
     let (key, argument) = unkeyed(typed[0].key)
     assert key == "2" && argument == "Anna Lee"
-    assert rows(items, "").len() == 3 && rows(items, "")[0].key == "1"
-    assert rows(items, "o something").is_empty()
+    assert rows(items, "", bloodshed.wire.KIND_SNIPPET).len() == 3 && rows(items, "", bloodshed.wire.KIND_SNIPPET)[0].key == "1"
+    assert rows(items, "o something", bloodshed.wire.KIND_SNIPPET).is_empty()
+}
+
+test "one line stands for a long text" {
+    assert first_line("\n  \n  Shopping \nmilk", 80) == "Shopping"
+    let long: str = ""
+    for _i in 0..60u64 { long.push("é") }
+    assert first_line(long, 80).ends_with("…") && first_line(long, 80).len() == 83
 }

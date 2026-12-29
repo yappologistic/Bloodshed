@@ -11,7 +11,7 @@ static RESTING: AtomicBool = AtomicBool::new(false);
 /// that is just being hidden.
 static ALL: Mutex<Vec<Weak<Kept>>> = Mutex::new(Vec::new());
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -61,6 +61,11 @@ pub fn lean_heap() {
             mallopt(TRIM_THRESHOLD, 512 << 10);
         });
     }
+}
+
+/// Runs `work` on a thread of its own, or here if nobody is there to see a second frame.
+pub(crate) fn elsewhere(work: impl FnOnce() + Send + 'static) {
+    if rune::is_headless() { work() } else { drop(std::thread::spawn(work)) }
 }
 
 struct Kept {

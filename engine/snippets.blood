@@ -1,11 +1,9 @@
-/// Saved pieces of text with placeholders, and the small store they share with quicklinks and notes.
+/// Saved pieces of text with placeholders, and the store they share with quicklinks and notes.
 ///
 /// `{date}`, `{time}`, `{datetime}`, `{day}`, `{clipboard}`, `{uuid}`, `{argument}` and `{cursor}`
 /// are filled in when a snippet is pasted. `{date:+3d}` moves the day by d, w, m or y. Any other
 /// braces stay as they are, and so does anything in double braces, so code and templates survive.
 namespace bloodshed.snippets
-
-pub const FILE: str = "snippets.json"
 
 /// A snippet, a quicklink or a note. `body` is the text, or the address.
 @derive(Eq, std.Json)
@@ -57,33 +55,13 @@ pub fn open(dir: str, name: str, what: str) -> Opened needs { std.sys.Fs } {
     out
 }
 
-pub fn encode(items: Vec<Item>) -> str { std.json.encode(File { version: 1, items: items.clone() }) }
-
-pub fn save(dir: str, name: str, items: Vec<Item>) needs { std.sys.Fs } fails { bloodshed.store.Failed } { bloodshed.store.save(dir, name, encode(items))? }
-
-pub fn find(items: Vec<Item>, key: str) -> Option<Item> {
-    for i in items { if i.key == key { return .Some(i.clone()) } }
-    .None
+pub fn save(dir: str, name: str, items: Vec<Item>) needs { std.sys.Fs } fails { bloodshed.store.Failed } {
+    bloodshed.store.save(dir, name, std.json.encode(File { items: items.clone() }))?
 }
 
 /// Replaces the item with the same key, or adds it at the end.
 pub fn upsert(mut items: Vec<Item>, item: Item) {
-    for i in 0..items.len() {
-        if items[i].key == item.key {
-            items[i] = item.clone()
-            return
-        }
-    }
-    items.push(item.clone())
-}
-
-/// Whether anything was removed.
-pub fn remove(mut items: Vec<Item>, key: str) -> bool {
-    let kept: Vec<Item> = []
-    for i in items { if i.key != key { kept.push(i.clone()) } }
-    let gone = kept.len() < items.len()
-    items = kept
-    gone
+    if items.find_index({ i => i.key == item.key }) is .Some(at) { items[at] = item.clone() } else { items.push(item.clone()) }
 }
 
 // Placeholders.
@@ -103,68 +81,55 @@ pub struct Expanded {
     pub back: u64
 }
 
-/// Reads the placeholder that opens at `at`: its name, what follows a colon, and where it ends.
 priv struct Slot {
     name: str
+    /// What follows a colon.
     detail: str
     end: u64
 }
 
+/// The placeholder that opens at `at`.
 priv fn slot_at(s: str, at: u64) -> Option<Slot> {
     if s.byte(at) != '{' || at > 0 && s.byte(at - 1) == '{' { return .None }
-    let end = at + 1
-    while end < s.len() && s.byte(end) != '}' && s.byte(end) != '{' && s.byte(end) != '\n' && end - at < 64 { end += 1 }
+    let end = std.text.skip_bytes(s, at + 1, { b => b != '}' && b != '{' && b != '\n' })
     if end >= s.len() || s.byte(end) != '}' || end + 1 < s.len() && s.byte(end + 1) == '}' { return .None }
-    let inside = bloodshed.tools.part(s, at + 1, end)
-    let colon = std.text.find(inside, ":") ?? inside.len()
-    let name = bloodshed.tools.part(inside, 0, colon).trim()
-    for known in ["date", "time", "datetime", "day", "clipboard", "uuid", "argument", "query", "cursor"] {
-        if std.text.ascii_lower_str(name) == known { return .Some(Slot { name: known.clone(), detail: if colon < inside.len() { bloodshed.tools.part(inside, colon + 1, inside.len()).trim() } else { "" }, end: end + 1 }) }
-    }
-    .None
+    let inside = std.text.splitn(bloodshed.tools.part(s, at + 1, end), ":", 2)
+    let name = std.text.ascii_lower_str(inside[0].trim())
+    if !bloodshed.dates.one_of(name, "date|time|datetime|day|clipboard|uuid|argument|query|cursor") { return .None }
+    .Some(Slot { name, detail: if inside.len() == 2 { inside[1].trim() } else { "" }, end: end + 1 })
 }
 
 /// Whether the text asks for something typed after its keyword.
-pub fn wants_argument(s: str) -> bool {
-    for i in 0..s.len() { if slot_at(s, i) is .Some(slot) && (slot.name == "argument" || slot.name == "query") { return true } }
+priv fn wants_argument(s: str) -> bool {
+    let at = std.text.find(s, "{") ?? return false
+    for i in at..s.len() { if slot_at(s, i) is .Some(slot) && (slot.name == "argument" || slot.name == "query") { return true } }
     false
 }
 
+/// `day` moved by `+3d`, `-1w`, `+2m` or `+1y`. Anything else leaves it where it is.
 priv fn moved_day(day: i64, detail: str) -> i64 {
-    if detail.len() < 3 || detail.len() > 8 { return day }
-    let sign = detail.byte(0)
-    let unit = detail.byte(detail.len() - 1)
+    if detail.len() < 3 || detail.len() > 8 || !detail.starts_with("+") && !detail.starts_with("-") { return day }
     let n = (try std.num.parse_i64(bloodshed.tools.part(detail, 1, detail.len() - 1))).ok() ?? 0
-    if sign != '+' && sign != '-' || n < 0 || n > 9999 { return day }
-    let by = if sign == '-' { -n } else { n }
-    let start = std.time.civil_from_days(day)
-    match unit {
-        'd' => day + by,
-        'w' => day + by * 7,
-        'm' => if std.time.add_months_checked(start, by) is .Some(d) { std.time.days_from_civil(d) } else { day },
-        'y' => if by.abs() < 800 && std.time.add_months_checked(start, by * 12) is .Some(d) { std.time.days_from_civil(d) } else { day },
-        _ => day,
-    }
+    if n < 0 || n > 9999 { return day }
+    let by = if detail.starts_with("-") { -n } else { n }
+    let months = match detail.byte(detail.len() - 1) { 'd' => return day + by, 'w' => return day + by * 7, 'm' => by, 'y' => by * 12, _ => return day }
+    if months.abs() < 9999 && std.time.add_months_checked(std.time.civil_from_days(day), months) is .Some(d) { std.time.days_from_civil(d) } else { day }
 }
 
-/// The text for one placeholder. `.None` for the ones that mark a place instead.
-pub fn filled(name: str, detail: str, c: Context) -> str {
+/// What a placeholder becomes: nothing for the cursor, which only marks a place.
+priv fn filled(slot: Slot, c: Context) -> str {
     let local = (c.now_ms / 1000).to_i64() + c.tz_offset_min * 60
     let day = std.i64.div_floor(local, 86400)
-    let clock: str = ""
-    bloodshed.tools.push_two(mut clock, (local - day * 86400) / 3600)
-    clock.push(":")
-    bloodshed.tools.push_two(mut clock, (local - day * 86400) / 60 % 60)
-    let date = std.time.civil_from_days(moved_day(day, detail))
-    match name {
-        "date" => std.time.format_date(date),
-        "time" => clock,
-        "datetime" => "${std.time.format_date(date)} $clock",
-        "day" => std.time.weekday_long(std.time.weekday(date)),
+    let moved = local + (moved_day(day, slot.detail) - day) * 86400
+    match slot.name {
+        "date" => bloodshed.dates.written(moved, "%F"),
+        "time" => bloodshed.dates.written(local, "%H:%M"),
+        "datetime" => bloodshed.dates.written(moved, "%F %H:%M"),
+        "day" => bloodshed.dates.written(moved, "%A"),
         "clipboard" => c.clipboard.clone(),
         "uuid" => c.uuid.clone(),
-        "argument" | "query" => c.argument.clone(),
-        _ => "",
+        "cursor" => "",
+        _ => c.argument.clone(),
     }
 }
 
@@ -181,22 +146,14 @@ pub fn expand(s: str, c: Context, escaped: bool) -> Expanded {
         }
         out.push(s[from..i])
         // With nothing typed for an argument, the cursor waits where it belongs.
-        let waiting = slot.name == "cursor" || slot.name == "argument" && c.argument.is_empty()
-        if waiting && cursor is .None { cursor = .Some(out.len()) }
-        let value = filled(slot.name, slot.detail, c)
+        if cursor is .None && (slot.name == "cursor" || slot.name == "argument" && c.argument.is_empty()) { cursor = .Some(out.len()) }
+        let value = filled(slot, c)
         if escaped { std.enc.push_percent(mut out, value, .Component) } else { out.push(value) }
         i = slot.end
         from = slot.end
     }
     out.push(s[from..s.len()])
-    let back: u64 = 0
-    if cursor is .Some(at) {
-        let k = at
-        while k < out.len() {
-            k = std.text.next_grapheme(out, k)
-            back += 1
-        }
-    }
+    let back = std.text.grapheme_count(bloodshed.tools.part(out, cursor ?? out.len(), out.len()))
     Expanded { text: out, back }
 }
 
@@ -204,57 +161,53 @@ pub fn expand(s: str, c: Context, escaped: bool) -> Expanded {
 
 /// One line that stands for a longer text.
 pub fn first_line(s: str, most: u64) -> str {
-    for line in std.text.split(s, "\n") {
-        let kept = line.trim()
-        if kept.is_empty() { continue }
-        if kept.len() <= most { return kept }
-        let cut = kept.floor_char_boundary(most)
-        return "${bloodshed.tools.part(kept, 0, cut).trim()}…"
-    }
-    ""
+    let rest = std.text.trim_start_view(s)
+    let kept = bloodshed.tools.part(rest, 0, std.text.find(rest, "\n") ?? rest.len()).trim()
+    if kept.len() <= most { kept } else { "${bloodshed.tools.part(kept, 0, kept.floor_char_boundary(most)).trim()}…" }
 }
 
-/// The keyword a query opens with and what was typed after it: `sig Anna` is `sig` and `Anna`.
-pub fn split_query(q: str) -> (str, str) {
-    let t = q.trim()
-    let at = std.text.find(t, " ") ?? return (std.text.lower(t), "")
-    (std.text.lower(bloodshed.tools.part(t, 0, at)), bloodshed.tools.part(t, at + 1, t.len()).trim())
+/// `s` cut at the first `mark`, which is dropped.
+priv fn halves(s: str, mark: str) -> (str, str) {
+    let .Some(pair) = (try s.split_once(mark)).ok() else { return (s.clone(), "") }
+    (pair.before.clone(), pair.after.clone())
 }
 
 /// A row's key carries the argument after a unit separator, so acting on the row knows it.
-pub fn keyed(key: str, argument: str) -> str { if argument.is_empty() { key.clone() } else { "$key\u{1f}$argument" } }
+pub fn unkeyed(key: str) -> (str, str) { halves(key, "\u{1f}") }
 
-pub fn unkeyed(key: str) -> (str, str) {
-    let at = std.text.find(key, "\u{1f}") ?? return (key.clone(), "")
-    (bloodshed.tools.part(key, 0, at), bloodshed.tools.part(key, at + 1, key.len()))
-}
-
-pub fn rows(items: Vec<Item>, q: str) -> Vec<bloodshed.wire.Row> {
+/// The snippets or quicklinks that match, best first. `sig Anna` finds the one with the keyword
+/// `sig` and gives it `Anna`.
+pub fn rows(items: Vec<Item>, q: str, kind: u8) -> Vec<bloodshed.wire.Row> {
+    let links = kind == bloodshed.wire.KIND_QUICKLINK
     let query = bloodshed.rank.compile(q)
-    let (word, rest) = split_query(q)
+    let (word, typed) = halves(q.trim(), " ")
+    word = std.text.lower(word)
+    let rest = typed.trim()
+    let (first, second): (str, str) = if links { ("Open", "Copy the address") } else { ("Paste", "Copy") }
     let out: Vec<bloodshed.wire.Row> = []
     for item in items {
+        let shown = if links { bloodshed.quicklinks.site(item.body) } else { first_line(item.body, 200) }
         let called = !item.keyword.is_empty() && std.text.lower(item.keyword) == word
         let takes = called && !rest.is_empty() && wants_argument(item.body)
-        let score = if called && (rest.is_empty() || takes) { bloodshed.rank.BEST } else if query.is_empty() { 0 } else { query.score(item.name, "${item.keyword} ${first_line(item.body, 200)}") }
+        let score = if called && (rest.is_empty() || takes) { bloodshed.rank.BEST } else if query.is_empty() { 0 } else { query.score(item.name, "${item.keyword} $shown") }
         if score == 0 && !query.is_empty() { continue }
         out.push(bloodshed.wire.Row {
-            key: keyed(item.key, if takes { rest } else { "" }),
-            kind: bloodshed.wire.KIND_SNIPPET,
+            key: if takes { "${item.key}\u{1f}$rest" } else { item.key.clone() },
+            kind,
             title: if takes { "${item.name}: $rest" } else { item.name.clone() },
-            subtitle: first_line(item.body, 120),
+            subtitle: if links && !takes && !item.keyword.is_empty() && wants_argument(item.body) { "Type ${item.keyword} and what to look for" } else { first_line(shown, 120) },
             accessory: item.keyword.clone(),
             keywords: item.keyword.clone(),
             score,
-            section: 7,
+            section: if links { 8 } else { 7 },
             actions: [
-                bloodshed.wire.Action { id: 1, label: "Paste" },
-                bloodshed.wire.Action { id: 2, label: "Copy", shortcut: "mod+enter" },
+                bloodshed.wire.Action { id: 1, label: first.clone() },
+                bloodshed.wire.Action { id: 2, label: second.clone(), shortcut: "mod+enter" },
                 bloodshed.wire.Action { id: 3, label: "Edit", shortcut: "mod+e" },
                 bloodshed.wire.Action { id: 5, label: "Delete", shortcut: "mod+shift+delete" },
             ],
         })
     }
-    if !query.is_empty() { out.sort_by { a, b => b.score.cmp(a.score) } }
+    out.sort_by { a, b => b.score.cmp(a.score) }
     out
 }

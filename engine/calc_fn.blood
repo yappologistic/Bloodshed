@@ -191,7 +191,9 @@ priv fn raise(base: Num, exp: Num, at: u64) -> Num fails { Fault } {
             let size = std.num.max(r.num().bit_len(), r.den().bit_len())
             // 0, 1 and -1 only care whether the exponent is odd.
             if size <= 1 && times != 0 { times = if e.num().bit_and(std.bigint.BigInt.one()).is_zero() { 2 } else { 1 } }
-            if times.abs() <= (MAX_BITS / std.num.max(size, 1)).to_i64() && (try r.pow(times.to_i32())).ok() is .Some(out) { return .Exact(out.clone()) }
+            if times.abs() <= (MAX_BITS / std.num.max(size, 1)).to_i64() && (try r.pow(times.to_i32())).ok() is .Some(out) {
+                return .Exact(out.clone())
+            }
         }
     }
     let y = exp.to_f64()

@@ -1,6 +1,85 @@
-//! Arithmetic that the Unix systems have in common: rectangles, pictures and plain numbers.
+//! Arithmetic the systems have in common: rectangles, pictures and plain numbers. All of it is
+//! built and tested everywhere, whichever system uses it.
+#![allow(dead_code, reason = "each system uses its own part")]
 
-use crate::{Bitmap, Failure, Rect, Result};
+use crate::{Bitmap, Display, Failure, Rect, Result};
+
+/// Makes what a system says about its displays hold together: each has a size and a scale, its work
+/// area lies inside it, and exactly one is the primary, which comes first.
+pub fn arrange(mut all: Vec<Display>) -> Result<Vec<Display>> {
+    all.retain(|d| d.frame.w > 0 && d.frame.h > 0);
+    for d in &mut all {
+        d.work_area = meet(d.work_area, d.frame).unwrap_or(d.frame);
+        if !(d.scale.is_finite() && d.scale > 0.0) {
+            d.scale = 1.0;
+        }
+    }
+    // Where nobody names a primary display, the one at the origin comes closest.
+    all.sort_by_key(|d| (!d.primary, d.frame.x.abs() + d.frame.y.abs(), d.frame.x, d.frame.y));
+    for (i, d) in all.iter_mut().enumerate() {
+        d.primary = i == 0;
+    }
+    if all.is_empty() { Err(Failure::Failed("No display is connected.".into())) } else { Ok(all) }
+}
+
+/// What a title bar, a border or a shadow takes on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges {
+    pub left: i64,
+    pub right: i64,
+    pub top: i64,
+    pub bottom: i64,
+}
+impl Edges {
+    pub fn between(outer: Rect, inner: Rect) -> Self {
+        let (right, bottom) = (outer.x + outer.w - inner.x - inner.w, outer.y + outer.h - inner.y - inner.h);
+        Self { left: inner.x - outer.x, right, top: inner.y - outer.y, bottom }
+    }
+    pub fn around(self, r: Rect) -> Rect {
+        let (w, h) = (r.w + self.left + self.right, r.h + self.top + self.bottom);
+        Rect { x: r.x - self.left, y: r.y - self.top, w, h }
+    }
+    pub fn within(self, r: Rect) -> Rect {
+        Self { left: -self.left, right: -self.right, top: -self.top, bottom: -self.bottom }.around(r)
+    }
+}
+
+/// What panels leave free of a monitor. Each is a `_NET_WM_STRUT_PARTIAL`: how deep it reaches in
+/// from the left, right, top and bottom of the whole screen, then the stretch it covers of each.
+/// One counts for a monitor only where it reaches in from that monitor's side.
+pub fn beside_panels(monitor: Rect, whole: Rect, panels: &[[i64; 12]]) -> Rect {
+    let mut free = monitor;
+    for s in panels {
+        let strips = [
+            Rect { x: 0, y: s[4], w: s[0], h: s[5] - s[4] + 1 },
+            Rect { x: whole.w - s[1], y: s[6], w: s[1], h: s[7] - s[6] + 1 },
+            Rect { x: s[8], y: 0, w: s[9] - s[8] + 1, h: s[2] },
+            Rect { x: s[10], y: whole.h - s[3], w: s[11] - s[10] + 1, h: s[3] },
+        ];
+        for (side, strip) in strips.into_iter().enumerate() {
+            let Some(cut) = meet(strip, monitor) else { continue };
+            let taken = match side {
+                0 => Edges { left: cut.x + cut.w - monitor.x, ..Edges::default() },
+                1 => Edges { right: monitor.x + monitor.w - cut.x, ..Edges::default() },
+                2 => Edges { top: cut.y + cut.h - monitor.y, ..Edges::default() },
+                _ => Edges { bottom: monitor.y + monitor.h - cut.y, ..Edges::default() },
+            };
+            // One across a whole monitor belongs to its neighbour, and panels that would leave
+            // nothing between them cannot all be believed.
+            free = meet(free, taken.within(monitor)).unwrap_or(free);
+        }
+    }
+    free
+}
+
+/// AppKit measures up from the bottom of the primary display, everything else here measures down
+/// from its top. Gives the whole points inside: the Dock can end between two, and a window asked to
+/// reach under it is made smaller.
+pub fn flipped(primary_height: f64, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    let (left, top) = (x.ceil() as i64, (primary_height - y - h).ceil() as i64);
+    let (right, bottom) = ((x + w).floor() as i64, (primary_height - y).floor() as i64);
+    Rect { x: left, y: top, w: right - left, h: bottom - top }
+}
 
 /// The part two rectangles share.
 pub fn meet(a: Rect, b: Rect) -> Option<Rect> {
@@ -42,7 +121,6 @@ pub fn join(area: Rect, parts: &[(Rect, Bitmap)]) -> Bitmap {
 }
 
 /// Cuts `area` out of a picture of `all`, which may hold more pixels than `all` has units.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn crop(picture: Bitmap, all: Rect, area: Rect) -> Result<Bitmap> {
     let (w, h) = (i64::from(picture.width), i64::from(picture.height));
     let across = |v: i64| ((v - all.x) as f64 * w as f64 / all.w as f64).round().clamp(0.0, w as f64) as usize;
@@ -84,6 +162,169 @@ pub fn duration(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dock_between_two_points_takes_both() {
+        assert_eq!(flipped(768.0, 0.0, 59.5, 1024.0, 683.5), Rect { x: 0, y: 25, w: 1024, h: 683 });
+        // A 1440x900 primary with a 24 point menu bar and an 80 point Dock.
+        assert_eq!(flipped(900.0, 0.0, 80.0, 1440.0, 796.0), Rect { x: 0, y: 24, w: 1440, h: 796 });
+        // A taller display to the right, its bottom 300 points below the primary's.
+        assert_eq!(flipped(900.0, 1440.0, -300.0, 1920.0, 1080.0), Rect { x: 1440, y: 120, w: 1920, h: 1080 });
+    }
+
+    /// Made-up numbers, the same on every run (splitmix64).
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self, from: i64, to: i64) -> i64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            from + ((z ^ (z >> 31)) % (to - from + 1) as u64) as i64
+        }
+        fn part(&mut self) -> f64 {
+            [0.0, 0.25, 0.5, 1.0 / 3.0, 0.8, 0.9999][self.roll(0, 5) as usize]
+        }
+        /// Up to four monitors, each at its own scale and none over another, some left of or above
+        /// the first.
+        fn monitors(&mut self) -> Vec<Rect> {
+            let mut all = vec![Rect { x: 0, y: 0, w: self.roll(320, 7680), h: self.roll(320, 4320) }];
+            for _ in 0..self.roll(0, 3) {
+                let scale = [1.0, 1.25, 1.5, 5.0 / 3.0, 2.0][self.roll(0, 4) as usize];
+                let size = |v: i64| (v as f64 / scale).round() as i64;
+                let (w, h) = (size(self.roll(640, 7680)), size(self.roll(480, 4320)));
+                let (so_far, along) = (bounds(all.iter().copied()), self.roll(-h, h));
+                let (x, y) = match self.roll(0, 3) {
+                    0 => (so_far.x - w, along),
+                    1 => (so_far.x + so_far.w, along),
+                    2 => (along, so_far.y - h),
+                    _ => (along, so_far.y + so_far.h),
+                };
+                all.push(Rect { x, y, w, h });
+            }
+            all
+        }
+    }
+
+    fn holds(outer: Rect, r: Rect) -> bool {
+        r.w > 0 && r.h > 0 && meet(outer, r) == Some(r)
+    }
+
+    #[test]
+    fn any_displays_hold_together_whatever_the_system_says() {
+        let mut dice = Dice(1);
+        for _ in 0..20_000 {
+            let said: Vec<Display> = dice
+                .monitors()
+                .into_iter()
+                .enumerate()
+                .map(|(i, frame)| Display {
+                    id: i.to_string(),
+                    frame: if dice.roll(0, 9) == 0 { Rect { w: dice.roll(-5, 0), ..frame } } else { frame },
+                    work_area: Edges {
+                        left: dice.roll(-50, 5000),
+                        right: dice.roll(-50, 5000),
+                        top: dice.roll(-50, 3000),
+                        bottom: dice.roll(-50, 3000),
+                    }
+                    .within(frame),
+                    scale: [0.0, -1.0, f64::NAN, f64::INFINITY, 1.0, 1.5][dice.roll(0, 5) as usize],
+                    primary: dice.roll(0, 2) == 0,
+                })
+                .collect();
+            let real: Vec<&Display> = said.iter().filter(|d| d.frame.w > 0).collect();
+            let Ok(all) = arrange(said.clone()) else {
+                assert!(real.is_empty());
+                continue;
+            };
+            assert_eq!(all.len(), real.len());
+            assert!(all[0].primary && all[1..].iter().all(|d| !d.primary));
+            let before = |d: &Display| *real.iter().find(|r| r.id == d.id).unwrap();
+            assert!(before(&all[0]).primary || real.iter().all(|d| !d.primary), "the system's own choice counts");
+            for d in &all {
+                assert!(d.scale.is_finite() && d.scale > 0.0 && holds(d.frame, d.work_area), "{d:?}");
+                let kept = meet(before(d).work_area, d.frame);
+                assert!(kept.is_none_or(|k| k == d.work_area), "{d:?} lost room that was free");
+            }
+        }
+    }
+
+    #[test]
+    fn any_panels_leave_a_place_that_none_of_them_covers() {
+        let mut dice = Dice(2);
+        for _ in 0..20_000 {
+            // X11 puts the corner of the whole screen at the origin.
+            let made = dice.monitors();
+            let all = bounds(made.iter().copied());
+            let whole = Rect { x: 0, y: 0, ..all };
+            let monitors: Vec<Rect> = made.into_iter().map(|m| Rect { x: m.x - all.x, y: m.y - all.y, ..m }).collect();
+            // Panels along the edges of monitors, thin enough that all of them leave room.
+            let (mut struts, mut panels) = (vec![], vec![]);
+            for _ in 0..dice.roll(0, 5) {
+                let m = monitors[dice.roll(0, monitors.len() as i64 - 1) as usize];
+                let (side, deep) = (dice.roll(0, 3) as usize, dice.roll(1, 40));
+                let panel = match side {
+                    0 => Rect { w: deep, ..m },
+                    1 => Rect { x: m.x + m.w - deep, w: deep, ..m },
+                    2 => Rect { h: deep, ..m },
+                    _ => Rect { y: m.y + m.h - deep, h: deep, ..m },
+                };
+                let mut strut = [0; 12];
+                strut[side] = [panel.x + deep, whole.w - panel.x, panel.y + deep, whole.h - panel.y][side];
+                let along = if side < 2 { (m.y, m.y + m.h - 1) } else { (m.x, m.x + m.w - 1) };
+                (strut[4 + side * 2], strut[5 + side * 2]) = along;
+                struts.push(strut);
+                panels.push((m, panel));
+            }
+            for m in &monitors {
+                let free = beside_panels(*m, whole, &struts);
+                assert!(holds(*m, free), "{m:?} {struts:?} left {free:?}");
+                for (_, panel) in panels.iter().filter(|(owner, _)| owner == m) {
+                    assert_eq!(meet(free, *panel), None, "{panel:?} covers {free:?}");
+                }
+            }
+            // Nonsense from a broken panel may cost space, never sense.
+            let wild: Vec<[i64; 12]> = (0..3).map(|_| std::array::from_fn(|_| dice.roll(0, 9000))).collect();
+            assert!(monitors.iter().all(|m| holds(*m, beside_panels(*m, whole, &wild))));
+        }
+    }
+
+    #[test]
+    fn any_free_part_a_mac_reports_holds_all_of_ours() {
+        let mut dice = Dice(3);
+        for _ in 0..20_000 {
+            let monitors = dice.monitors();
+            let height = monitors[0].h as f64;
+            for m in monitors {
+                // The menu bar and the Dock end wherever its size and the scale put them.
+                let mut edge = |most| dice.roll(0, most) as f64 + dice.part();
+                let (left, right, top, bottom) = (edge(90), edge(90), edge(40), edge(90));
+                let (x, y) = (m.x as f64 + left, height - (m.y + m.h) as f64 + bottom);
+                let (w, h) = (m.w as f64 - left - right, m.h as f64 - top - bottom);
+                let ours = flipped(height, x, y, w, h);
+                let (low, high) = (height - (ours.y + ours.h) as f64, height - ours.y as f64);
+                let (from, to, slack) = (ours.x as f64, (ours.x + ours.w) as f64, 1e-6);
+                let inside = from >= x - slack && to <= x + w + slack && low >= y - slack && high <= y + h + slack;
+                assert!(inside, "{ours:?} leaves {:?}", (x, y, w, h));
+                assert!(ours.w as f64 > w - 2.0 && ours.h as f64 > h - 2.0, "no more than a point is lost a side");
+            }
+        }
+    }
+
+    #[test]
+    fn any_window_lands_where_it_should_whatever_its_borders() {
+        let mut dice = Dice(4);
+        for _ in 0..20_000 {
+            let mut some = || {
+                let (x, y) = (dice.roll(-8000, 8000), dice.roll(-8000, 8000));
+                Rect { x, y, w: dice.roll(1, 8000), h: dice.roll(1, 8000) }
+            };
+            let (outer, seen, to) = (some(), some(), some());
+            let edges = Edges::between(outer, seen);
+            assert_eq!((edges.around(seen), edges.within(outer)), (outer, seen));
+            assert_eq!(edges.within(edges.around(to)), to);
+        }
+    }
 
     #[test]
     fn numbers_read_well() {

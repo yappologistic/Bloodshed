@@ -204,7 +204,8 @@ impl Jewel {
     }
 }
 
-fn bend(d: V3, n: V3, eta: f32) -> Option<V3> {
+/// The direction light takes through a surface, unless it is thrown back.
+pub fn bend(d: V3, n: V3, eta: f32) -> Option<V3> {
     let c = -d.dot(n);
     let k = 1.0 - eta * eta * (1.0 - c * c);
     (k > 0.0).then(|| (d * eta + n * (eta * c - k.sqrt())).unit())

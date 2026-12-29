@@ -10,26 +10,20 @@ use rune::{Color, El, ElementShader, Live, Spring, el};
 use std::cell::Cell;
 
 use crate::picture::Picture;
-use crate::shaders::Dressed;
 use crate::smithy::still;
-use crate::{Look, Skin, ink, motion, skins};
-
-macro_rules! wgsl {
-    ($name:ident, $($part:literal),+) => {
-        pub(crate) fn $name() -> &'static Dressed {
-            static SPECS: Dressed = Dressed::new(&[$(include_str!($part)),+]);
-            &SPECS
-        }
-    };
-}
-
-wgsl!(pool_wgsl, "wgsl/light.wgsl", "wgsl/blood.wgsl", "wgsl/pool.wgsl");
-wgsl!(fill_wgsl, "wgsl/light.wgsl", "wgsl/blood.wgsl", "wgsl/fill.wgsl");
-wgsl!(vein_wgsl, "wgsl/light.wgsl", "wgsl/blood.wgsl", "wgsl/vein.wgsl");
+use crate::{Look, Skin, ink, motion, shaders, skins};
 
 /// Flat blood for the painted twins: dark enough that bone text on it keeps 11:1.
 const DEEP: Color = Color { r: 0.0600, g: 0.0030, b: 0.0060, a: 1.0 };
-pub(crate) const SHALLOW: Color = Color { r: 0.1150, g: 0.0036, b: 0.0085, a: 1.0 };
+const SHALLOW: Color = Color { r: 0.1150, g: 0.0036, b: 0.0085, a: 1.0 };
+
+/// What rises in a row that is held, painted: as bright as the row's text allows, in every skin,
+/// because the row it rises in is red already.
+pub(crate) fn rising(skin: Skin) -> Color {
+    let c = skin.matter().dyed(Color { r: 0.26, g: 0.004, b: 0.010, a: 1.0 });
+    let k = 0.96 * ink::ROW / ink::luminance(c);
+    Color { r: c.r * k, g: c.g * k, b: c.b * k, a: 1.0 }
+}
 
 fn painted(radius: f32) -> El {
     let m = skins::worn().matter();
@@ -180,7 +174,7 @@ impl Pool {
         if !look.shaded() {
             return base;
         }
-        let mut s = ElementShader::new(pool_wgsl().worn());
+        let mut s = ElementShader::new(shaders::POOL.worn());
         for b in &self.bodies {
             s = s
                 .live_f32(eased(&b.y, motion::BLOOD))
@@ -245,18 +239,22 @@ impl Fill {
         self.level.snap(level.clamp(0.0, 1.0));
     }
 
+    fn rise(&self) -> Binding<f32> {
+        self.level.smooth_with(motion::hold(Fill::HOLD)).rest(Spring::new(0.22, 0.0))
+    }
+
     /// Lay this under the row's text, over the [`Pool`], at the row's size. It takes no input.
     pub fn el(&self, look: Look, w: f32, h: f32, radius: f32) -> El {
-        let rise = || self.level.smooth_with(motion::hold(Fill::HOLD)).rest(Spring::new(0.22, 0.0));
-        let base = el().size(w, h).clip_rounded(radius).inert().child(
-            painted(radius).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).origin(0.5, 1.0).live_h_frac(rise()),
-        );
+        let top = rising(skins::worn());
+        let deep = Color { r: top.r * 0.42, g: top.g * 0.42, b: top.b * 0.42, a: 1.0 };
+        let liquid = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).gradient(top, deep);
+        let base = el().size(w, h).clip_rounded(radius).inert().child(liquid.origin(0.5, 1.0).live_h_frac(self.rise()));
         if !look.shaded() {
             return base;
         }
         base.shader(
-            ElementShader::new(fill_wgsl().worn())
-                .live_f32(rise())
+            ElementShader::new(shaders::FILL.worn())
+                .live_f32(self.rise())
                 .live_f32(self.level.smooth_with(motion::hold(Fill::HOLD * 1.12)).rest(Spring::new(0.34, 0.0)))
                 .uniform_f32(radius)
                 .uniform_f32(0.0),
@@ -266,8 +264,7 @@ impl Fill {
     /// A chain across the row, for an action that needs its key held. It reddens as the blood
     /// rises and parts when the hold is done. `w` by [`skin::CHAIN`](crate::skin::CHAIN) points.
     pub fn chain(&self, w: f32) -> El {
-        let rise = self.level.smooth_with(motion::hold(Fill::HOLD)).rest(Spring::new(0.22, 0.0));
-        crate::skin::chain(|s| s.live_f32(rise)).w(w)
+        crate::skin::chain(|| self.rise()).w(w)
     }
 }
 
@@ -326,7 +323,7 @@ impl Vein {
             return base;
         }
         base.shader(
-            ElementShader::new(vein_wgsl().worn())
+            ElementShader::new(shaders::VEIN.worn())
                 .live_f32(fill())
                 .live_f32(self.fill.smooth(Spring::new(0.5, 0.0)).rest_within(0.002))
                 .live_f32(self.throb.smooth(Spring::new(0.10, 0.0)).rest(Spring::new(0.60, 0.0)).rest_within(0.002))

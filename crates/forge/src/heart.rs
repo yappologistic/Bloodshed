@@ -1,12 +1,12 @@
 //! The heart at the crown: it beats while the engine works, slows when the work is done and
 //! stops a few seconds later, after which the window draws nothing at all.
 
-use rune::{El, ElementShader, Live, ShaderSpec, Spring, Tx, WakeKey, el};
+use rune::{El, ElementShader, Live, Spring, Tx, WakeKey, el};
 use std::cell::Cell;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::picture::Picture;
+use crate::shaders::HEART;
 use crate::skins::{self, dye};
 use crate::smithy::light::to_srgb;
 use crate::smithy::math::v3;
@@ -16,11 +16,6 @@ use crate::{Look, Skin};
 /// then what an ember inside would give (RGB).
 static STONE: &[u8] = include_bytes!("../../../assets/heart.stone");
 const STONE_PX: usize = 200;
-
-pub(crate) fn heart_wgsl() -> &'static ShaderSpec {
-    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
-    SPEC.get_or_init(|| ShaderSpec::new(include_str!("wgsl/heart.wgsl")))
-}
 
 /// Beats a minute while something is running, and as it comes to rest.
 const FAST: f32 = 104.0;
@@ -191,7 +186,7 @@ impl Heart {
             return base;
         }
         base.shader(
-            ElementShader::new(heart_wgsl())
+            ElementShader::new(&*HEART)
                 .texture(self.own.pixels())
                 .texture(self.ember.pixels())
                 .live_f32(self.pulse())

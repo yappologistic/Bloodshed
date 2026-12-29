@@ -134,23 +134,20 @@ pub fn pointer(env: &Env) -> Result<(i64, i64)> {
 }
 
 pub fn displays(env: &Env) -> Result<Vec<Display>> {
-    let mut out: Vec<Display> = ask(env, json!({"what": "displays"}))?
+    Ok(ask(env, json!({"what": "displays"}))?
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|d| {
+        .enumerate()
+        .filter_map(|(i, d)| {
             let frame = rect(&d["frame"])?;
             Some(Display {
                 id: d["id"].as_str()?.into(),
                 frame,
                 work_area: rect(&d["work"]).unwrap_or(frame),
                 scale: d["scale"].as_f64().unwrap_or(1.0),
-                primary: false,
+                primary: i == 0,
             })
         })
-        .collect();
-    if let Some(first) = out.first_mut() {
-        first.primary = true;
-    }
-    Ok(out)
+        .collect())
 }

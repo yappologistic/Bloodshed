@@ -1,22 +1,19 @@
 //! The wrought frame. The window is larger than the panel it holds: ornament lives in the
 //! margin, and everything outside the metal is transparent.
 
-use rune::{Color, El, ElementShader, Live, ShaderSpec, el};
+use rune::{Color, El, ElementShader, Live, el};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::blood::{fill_wgsl, pool_wgsl, vein_wgsl};
-use crate::picture::{Packed, Picture};
-use crate::shaders::Dressed;
-use crate::skin::plate_wgsl;
+use crate::picture::{Packed, Picture, elsewhere, lock};
 use crate::smithy::growth::grow;
 use crate::smithy::math::v2;
 use crate::smithy::noise::Grain;
 use crate::smithy::ornament::{self, Plan};
 use crate::smithy::relief::{Bench, Cut, Lamp, forge};
 use crate::smithy::slab::slab;
-use crate::{Heart, Look, Quality, Skin, ink, motion, skins};
+use crate::{Heart, Look, Quality, Skin, cache, ink, motion, shaders, skins};
 
 /// Space the ornament needs around the panel, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,22 +34,6 @@ const HEART: f32 = 78.0;
 /// Half the width and the height of the part of the crown the stone's light reaches.
 const GLOW: (f32, f32) = (110.0, 118.0);
 
-fn glow_wgsl() -> &'static Dressed {
-    static SPECS: Dressed = Dressed::new(&[include_str!("wgsl/glow.wgsl")]);
-    &SPECS
-}
-fn flood_wgsl() -> &'static ShaderSpec {
-    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
-    SPEC.get_or_init(|| ShaderSpec::new(include_str!("wgsl/flood.wgsl")))
-}
-pub(crate) fn shaders() -> [ShaderSpec; 2] {
-    [glow_wgsl().worn().clone(), flood_wgsl().clone()]
-}
-/// Everything that has to be compiled again for a skin.
-fn dressed() -> [&'static Dressed; 5] {
-    [pool_wgsl(), fill_wgsl(), vein_wgsl(), plate_wgsl(), glow_wgsl()]
-}
-
 /// What a set of metal was forged for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Order {
@@ -68,7 +49,21 @@ impl Order {
         let (w, h) = Frame::window(self.panel);
         ((w * 8.0) as u32, (h * 8.0) as u32, (self.scale * 64.0) as u32, self.look.quality, self.skin)
     }
+    fn name(&self) -> String {
+        let (w, h, scale, quality, skin) = self.key();
+        format!("{}-{w}-{h}-{scale}-{quality:?}", skin.key())
+    }
 }
+
+/// What the app opens with the first time it is ever run, and the metal for it. A test makes sure
+/// that it is what the smithy forges today, and says how to make it again.
+const FIRST: Order = Order {
+    skin: Skin::Garnet,
+    look: Look { quality: Quality::Full, reduced: false },
+    panel: (800.0, 520.0),
+    scale: 1.0,
+};
+static FIRST_SET: &[u8] = include_bytes!("../../../assets/first.forged");
 
 /// Top, bottom, left and right strip, what the heart lights, and the slab the panel is cut from.
 type Set = Vec<Packed>;
@@ -98,7 +93,8 @@ pub struct Frame {
     order: Cell<Option<Order>>,
     ticket: Arc<AtomicU64>,
     ready: Live<f32>,
-    done: Arc<AtomicU64>,
+    /// The ticket of what hangs. Held while a set is hung, so that a late one cannot come after.
+    done: Arc<Mutex<u64>>,
     ahead: Arc<Mutex<Ahead>>,
     /// See `flood.wgsl`.
     flood: Live<f32>,
@@ -123,7 +119,7 @@ impl Frame {
             order: Cell::new(None),
             ticket: Arc::new(AtomicU64::new(0)),
             ready: Live::new(0.0),
-            done: Arc::new(AtomicU64::new(0)),
+            done: Arc::default(),
             ahead: Arc::default(),
             flood: Live::new(0.0),
             flooded: Cell::new(None),
@@ -139,23 +135,30 @@ impl Frame {
     /// Starts work on the metal for this panel and device scale, if it is not already there.
     pub fn prepare(&self, look: Look, panel: (f32, f32), scale: f32) {
         let order = Order { skin: skins::worn(), look, panel, scale };
-        if self.order.replace(Some(order)).is_some_and(|o| o.key() == order.key()) {
+        let old = self.order.replace(Some(order));
+        if old.is_some_and(|o| o.key() == order.key()) {
             return;
+        }
+        // Nobody should see a panel without its frame, and forging takes a second.
+        if old.is_none() && order == (Order { look, scale, ..FIRST }) && !cache::has(&order.name()) {
+            hang(cache::read(FIRST_SET).expect("it ships whole"), &self.set);
         }
         let mine = self.ticket.fetch_add(1, Ordering::SeqCst) + 1;
         let (to, ticket, ready, done) = (self.set.clone(), self.ticket.clone(), self.ready.clone(), self.done.clone());
         elsewhere(move || {
             let wanted = || ticket.load(Ordering::SeqCst) == mine;
-            if let Some(set) = forged(&order, &wanted).filter(|_| wanted()) {
+            let Some(set) = forged(&order, &wanted) else { return };
+            let mut done = lock(&done);
+            if wanted() {
                 hang(set, &to);
+                *done = mine;
                 ready.set(1.0);
-                done.store(mine, Ordering::SeqCst);
             }
         });
     }
 
     fn ahead(&self) -> MutexGuard<'_, Ahead> {
-        self.ahead.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.ahead)
     }
 
     /// Starts forging another skin for the window as it is, and changes nothing yet. The newest
@@ -177,9 +180,8 @@ impl Frame {
         drop(ahead);
         let shared = self.ahead.clone();
         elsewhere(move || {
-            let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(set) = forged(&order, &|| lock().skin == Some(skin)) else { return };
-            let mut ahead = lock();
+            let Some(set) = forged(&order, &|| lock(&shared).skin == Some(skin)) else { return };
+            let mut ahead = lock(&shared);
             if ahead.skin == Some(skin) {
                 ahead.next = Some(Next { order, set });
             }
@@ -208,9 +210,10 @@ impl Frame {
         skins::wear(next.order.skin);
         // Whatever was still being forged is for the old skin.
         let mine = self.ticket.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut done = lock(&self.done);
         hang(next.set, &self.set);
         self.order.set(Some(next.order));
-        self.done.store(mine, Ordering::SeqCst);
+        *done = mine;
     }
 
     /// Has the blood drawn over the window from the next view on, at `level`: see `flood.wgsl`.
@@ -227,7 +230,8 @@ impl Frame {
 
     /// Whether the picture on screen is the one last asked for: this size, scale and skin.
     pub fn ready(&self) -> bool {
-        self.done.load(Ordering::SeqCst) == self.ticket.load(Ordering::SeqCst)
+        // One that is just being hung is not there yet.
+        self.done.try_lock().is_ok_and(|done| *done == self.ticket.load(Ordering::SeqCst))
     }
 
     /// Wraps `content` (laid out at exactly `panel` points). `scale` is the device scale. The
@@ -242,7 +246,7 @@ impl Frame {
         // it to come and go, the panel would move in the tree and lose the keyboard.
         let mut warming = el().absolute(i.left + 20.0, i.top + 20.0).size(1.0, 1.0).inert();
         if let Some(skin) = self.ahead().skin.filter(|_| look.shaded()) {
-            for d in dressed() {
+            for d in shaders::DRESSED {
                 let shader = ElementShader::new(d.of(skin)).hide_while_compiling();
                 warming = warming.child(el().absolute(0.0, 0.0).size(1.0, 1.0).inert().shader(shader));
             }
@@ -271,7 +275,7 @@ impl Frame {
             let from = ((w * scale * 0.5) as usize).saturating_sub(gw / 2);
             out = out.child(
                 el().absolute(from as f32 / scale, 0.0).size(gw as f32 / scale, gh as f32 / scale).inert().shader(
-                    ElementShader::new(glow_wgsl().worn())
+                    ElementShader::new(shaders::GLOW.worn())
                         .texture(self.set[ANSWER].pixels())
                         .live_f32(heart.pulse())
                         .hide_while_compiling(),
@@ -282,7 +286,7 @@ impl Frame {
             let of = |skin: Skin| skin.matter().dyed(Color { r: 0.20, g: 0.0026, b: 0.0058, a: 1.0 });
             let (old, new) = (of(was), of(skin));
             let piece = |x: f32, y: f32, w0: f32, h0: f32, mask: Option<&Picture>| {
-                let mut s = ElementShader::new(flood_wgsl())
+                let mut s = ElementShader::new(&*shaders::FLOOD)
                     .hide_while_compiling()
                     .live_f32(self.flood.smooth_with(motion::hold(FLOOD)));
                 for v in [x, y, if mask.is_some() { 1.0 } else { 0.0 }, w, h, 0.0, 0.0] {
@@ -316,15 +320,9 @@ impl Frame {
 /// Seconds the blood takes to rise, and again to drain.
 pub(crate) const FLOOD: f32 = 0.13;
 
-/// Runs `work` on a thread of its own, or here if nobody is there to see a second frame.
-fn elsewhere(work: impl FnOnce() + Send + 'static) {
-    if rune::is_headless() { work() } else { drop(std::thread::spawn(work)) }
-}
-
 /// Everything for an order, or nothing if it is no longer wanted.
 fn forged(order: &Order, wanted: &dyn Fn() -> bool) -> Option<Set> {
-    let (w, h, scale, quality, skin) = order.key();
-    crate::cache::kept(&format!("{}-{w}-{h}-{scale}-{quality:?}", skin.key()), || forge_all(order, wanted))
+    cache::kept(&order.name(), || forge_all(order, wanted))
 }
 
 fn forge_all(order: &Order, wanted: &dyn Fn() -> bool) -> Option<Set> {
@@ -431,13 +429,50 @@ mod tests {
     }
 
     /// Two pieces cut from one drawing must agree where they meet.
+    fn bench(skin: Skin, cut: Cut, threads: usize) -> Bench {
+        let lamp = Lamp { at: v2(170.0, HEART_Y), z: 10.0, reach: 34.0 };
+        Bench { skin, cut, scale: 1.0, lamp, shadow: 0.5, threads }
+    }
+
+    /// Forged with this machine's own sines, so only one kind of machine compares it.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn the_set_that_ships_is_what_is_forged_today() {
+        let now = forge_all(&FIRST, &|| true).unwrap();
+        if std::env::var_os("FORGE_FIRST").is_some() {
+            let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/first.forged");
+            return std::fs::write(file, cache::coded(&now)).unwrap();
+        }
+        let ships = cache::read(FIRST_SET).unwrap();
+        let same = |(a, b): (&Packed, &Packed)| (a.w, a.h, a.open()) == (b.w, b.h, b.open());
+        assert!(
+            ships.len() == now.len() && ships.iter().zip(&now).all(same),
+            "run this test once with FORGE_FIRST=1 to forge it again"
+        );
+    }
+
+    /// However many hands work on it, and whichever comes first, in every skin.
+    #[test]
+    fn the_same_order_gives_the_same_pixels() {
+        let (w, h) = Frame::window((300.0, 220.0));
+        let strokes = ornament::frame(&plan(w, h));
+        for skin in Skin::ALL {
+            let go = |threads| {
+                let p = forge(&bench(skin, Cut { x: 0, y: 20, w: 120, h: 230 }, threads), &strokes);
+                (p.rgba, p.answer, slab(90.0, 70.0, 1.0, threads, skin))
+            };
+            let one = go(1);
+            for threads in 2..=5 {
+                assert!(go(threads) == one, "{} differs on {threads} threads", skin.key());
+            }
+        }
+    }
+
     #[test]
     fn pieces_join_without_a_seam() {
         let (w, h) = Frame::window((300.0, 220.0));
         let strokes = ornament::frame(&plan(w, h));
-        let lamp = Lamp { at: v2(w * 0.5, HEART_Y), z: 10.0, reach: 34.0 };
-        let go =
-            |cut| forge(&Bench { skin: Skin::Garnet, cut, scale: 1.0, lamp, shadow: 0.5, threads: 2 }, &strokes).rgba;
+        let go = |cut| forge(&bench(Skin::Garnet, cut, 2), &strokes).rgba;
         let whole = go(Cut { x: 0, y: 60, w: 80, h: 80 });
         let lower = go(Cut { x: 0, y: 100, w: 80, h: 40 });
         let worst = whole[40 * 80 * 4..].iter().zip(&lower).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
@@ -448,18 +483,7 @@ mod tests {
     fn outside_the_metal_is_clear() {
         let (w, h) = Frame::window((780.0, 520.0));
         let strokes = ornament::frame(&plan(w, h));
-        let lamp = Lamp { at: v2(w * 0.5, HEART_Y), z: 10.0, reach: 34.0 };
-        let p = forge(
-            &Bench {
-                skin: Skin::Garnet,
-                cut: Cut { x: 220, y: 0, w: 30, h: 40 },
-                scale: 1.0,
-                lamp,
-                shadow: 0.5,
-                threads: 2,
-            },
-            &strokes,
-        );
+        let p = forge(&bench(Skin::Garnet, Cut { x: 220, y: 0, w: 30, h: 40 }, 2), &strokes);
         assert!(p.rgba.chunks(4).all(|c| c[3] == 0));
     }
 }

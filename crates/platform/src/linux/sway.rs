@@ -1,6 +1,7 @@
 //! sway, over its IPC socket.
 
 use super::env::Env;
+use super::limit::{Alarm, reach};
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -11,7 +12,7 @@ const RUN: u32 = 0;
 const OUTPUTS: u32 = 3;
 const TREE: u32 = 4;
 
-pub struct Sway(UnixStream);
+pub struct Sway(UnixStream, #[allow(dead_code, reason = "hangs up when it goes off")] Alarm);
 
 fn broken(e: impl std::fmt::Display) -> Failure {
     Failure::Failed(format!("sway did not answer: {e}"))
@@ -33,9 +34,8 @@ impl Sway {
             .sway
             .as_ref()
             .ok_or_else(|| Failure::Unsupported("SWAYSOCK is not set, so sway cannot be reached.".into()))?;
-        let stream = UnixStream::connect(path).map_err(broken)?;
-        stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(broken)?;
-        Ok(Self(stream))
+        let (stream, alarm) = reach(path).map_err(broken)?;
+        Ok(Self(stream, alarm))
     }
 
     fn ask(&mut self, kind: u32, payload: &str) -> Result<Value> {
@@ -208,7 +208,7 @@ fn record(leaf: &Leaf<'_>, stamp: u64) -> Record {
 }
 
 fn displays(outputs: &Value, tree: &Value) -> Vec<Display> {
-    let mut out: Vec<Display> = outputs
+    outputs
         .as_array()
         .into_iter()
         .flatten()
@@ -221,24 +221,16 @@ fn displays(outputs: &Value, tree: &Value) -> Vec<Display> {
                 .iter()
                 .find(|n| n["name"] == *id)
                 .and_then(|n| n["nodes"].as_array()?.iter().find(|w| w["name"] == o["current_workspace"]))
-                .and_then(|w| rect(&w["rect"]))
-                .filter(|r| r.w > 0 && r.h > 0);
+                .and_then(|w| rect(&w["rect"]));
             Some(Display {
                 id,
                 frame,
                 work_area: shown.unwrap_or(frame),
-                scale: o["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0),
+                scale: o["scale"].as_f64().unwrap_or(1.0),
                 primary: o["primary"] == true,
             })
         })
-        .collect();
-    // sway has no primary output. The one at the origin comes closest.
-    if !out.iter().any(|d| d.primary)
-        && let Some(first) = out.iter_mut().min_by_key(|d| (d.frame.x.abs() + d.frame.y.abs(), d.frame.x))
-    {
-        first.primary = true;
-    }
-    out
+        .collect()
 }
 
 #[cfg(test)]

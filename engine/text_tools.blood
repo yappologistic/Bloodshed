@@ -4,6 +4,7 @@
 /// words what is wrong with the input.
 namespace bloodshed.text
 
+@derive(std.Json)
 pub struct Tool {
     pub id: str
     pub label: str
@@ -62,8 +63,13 @@ pub const TOOLS: [Tool; 41] = [
 
 /// Runs the tool called `id`. An id nobody knows is refused like any other mistake.
 pub fn run(id: str, input: str, now_ms: u64, tz_offset_min: i64) -> str needs { std.sys.Random } fails { Refused } {
+    let bytes = std.bytes.of_str(input)
+    let out: str = ""
     match id {
-        "json.format" => format_json(input)?,
+        "json.format" => {
+            check_json(input)?
+            (try std.json.format_pretty(input)).ok() ?? fail Refused { message: "This is too large to format" }
+        },
         "json.minify" => minify_json(input)?,
         "json.check" => {
             check_json(input)?
@@ -71,93 +77,81 @@ pub fn run(id: str, input: str, now_ms: u64, tz_offset_min: i64) -> str needs { 
         },
         "json.escape" => std.json.encode(input),
         "json.unescape" => (try std.json.decode<str>(input.trim())).ok() ?? fail Refused { message: "This is not a JSON string. It should start and end with a double quote" },
-        "base64.encode" => std.enc.base64_str(std.bytes.of_str(input), .Standard),
-        "base64.decode" => readable(decode_base64(input)?)?,
-        "hex.encode" => std.enc.hex_str(std.bytes.of_str(input)),
-        "hex.decode" => decode_hex(input)?,
+        "base64.encode" => std.enc.base64_str(bytes, .Standard),
+        "base64.decode" => decode_base64(input)?,
+        "hex.encode" => std.enc.hex_str(bytes),
+        "hex.decode" => {
+            let clean = std.text.join(std.text.split_whitespace(input.replace(":", " ").replace(",", " ")), "")
+            if clean.len() % 2 == 1 { fail Refused { message: "Hex comes in pairs, and one digit is missing" } }
+            readable((try std.enc.hex_decode_vec(clean)).ok() ?? fail Refused { message: "Hex uses only 0 to 9 and a to f" })?
+        },
         "url.encode" => {
-            let out: str = ""
             std.enc.push_percent(mut out, input, .Component)
             out
         },
         "url.decode" => {
-            let out: str = ""
-            try { std.enc.push_percent_decode(mut out, input)? } catch { std.Malformed { .. } => fail Refused { message: "A % here is not followed by two hex digits, or the bytes are not text" } }
+            if (try std.enc.push_percent_decode(mut out, input)) is .Err(_) {
+                fail Refused { message: "A % here is not followed by two hex digits, or the bytes are not text" }
+            }
             out
         },
         "html.encode" => html.escape_attr(input),
         "html.decode" => html.decode_entities(input),
-        "hash.md5" => std.enc.hex_str(std.crypto.md5(std.bytes.of_str(input))),
-        "hash.sha1" => std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(input))),
-        "hash.sha256" => std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(input))),
-        "hash.sha512" => std.enc.hex_str(std.crypto.sha512(std.bytes.of_str(input))),
-        "uuid.v4" => uuids(input, .None)?,
-        "uuid.v7" => uuids(input, .Some(now_ms))?,
+        "hash.md5" => std.enc.hex_str(std.crypto.md5(bytes)),
+        "hash.sha1" => std.enc.hex_str(std.crypto.sha1(bytes)),
+        "hash.sha256" => std.enc.hex_str(std.crypto.sha256(bytes)),
+        "hash.sha512" => std.enc.hex_str(std.crypto.sha512(bytes)),
+        "uuid.v4" | "uuid.v7" => uuids(input, id == "uuid.v7", now_ms)?,
         "password" => password(input)?,
-        "passphrase" => passphrase(input)?,
+        "passphrase" => {
+            let words = word_list()
+            let picked: Vec<str> = []
+            for _i in 0..amount(input, 6, 3, 32, "words")? { picked.push(words[below(words.len())?].clone()) }
+            std.text.join(picked, "-")
+        },
         "lorem" => lorem(input)?,
         "case.upper" => std.text.upper(input).replace("ß", "SS"),
         "case.lower" => std.text.lower(input),
         "case.title" => capitalised(input, true),
         "case.sentence" => capitalised(input, false),
-        "case.camel" | "case.pascal" | "case.snake" | "case.kebab" | "case.constant" => {
-            let out: Vec<str> = []
-            for line in input.lines() { out.push(joined(words_of(line), id)) }
-            std.text.join(out, "\n")
-        },
+        "case.camel" | "case.pascal" | "case.snake" | "case.kebab" | "case.constant" => std.text.join(input.lines().map({ line => joined(words_of(line, true), id) }), "\n"),
         "slug" => slug(input),
-        "lines.sort" => {
+        "lines.sort" | "lines.dedupe" | "lines.reverse" | "lines.tidy" => {
             let lines = input.lines()
-            lines.sort_by { a, b => natural(a, b) }
+            match id {
+                "lines.sort" => lines.sort_by_key({ line => natural(line) }),
+                "lines.dedupe" => {
+                    let seen: Set<str> = Set.new()
+                    lines.retain({ line => seen.insert(line.clone()) })
+                },
+                "lines.reverse" => lines.reverse(),
+                _ => lines = lines.map({ line => line.trim() }).filter({ line => !line.is_empty() }),
+            }
             std.text.join(lines, "\n")
         },
-        "lines.dedupe" => {
-            let seen: Set<str> = Set.new()
-            let out: Vec<str> = []
-            for line in input.lines() { if seen.insert(line.clone()) { out.push(line.clone()) } }
-            std.text.join(out, "\n")
-        },
-        "lines.reverse" => {
-            let lines = input.lines()
-            let out: Vec<str> = []
-            for i in 0..lines.len() { out.push(lines[lines.len() - 1 - i].clone()) }
-            std.text.join(out, "\n")
-        },
-        "lines.tidy" => {
-            let out: Vec<str> = []
-            for line in input.lines() {
-                let kept = line.trim()
-                if !kept.is_empty() { out.push(kept) }
-            }
-            std.text.join(out, "\n")
-        },
         "count" => count(input),
-        "timestamp" => timestamp(input, now_ms, tz_offset_min)?,
+        "timestamp" => timestamp(input.trim(), now_ms, tz_offset_min)?,
         "jwt.decode" => jwt(input, now_ms)?,
         "regex.test" => regex_test(input)?,
-        "rot13" => rot13(input),
+        "rot13" => {
+            for c in input.chars() {
+                let base: u32 = if c >= 'a' && c <= 'z' { 'a' } else if c >= 'A' && c <= 'Z' { 'A' } else { 0 }
+                std.text.push_scalar(mut out, if base == 0 { c } else { base + (c - base + 13) % 26 })
+            }
+            out
+        },
         _ => fail Refused { message: "There is no text tool called \"$id\"" },
     }
 }
 
-// JSON.
-
 /// Fails with the line and column of the first mistake.
 priv fn check_json(input: str) fails { Refused } {
     if input.trim().is_empty() { fail Refused { message: "There is nothing here to read" } }
-    let bytes = std.bytes.of_str(input)
-    try { let _doc = std.json.Doc.parse_bytes(bytes)? } catch { std.json.Bad { at, field, expected, found } => fail Refused { message: where_bad(std.json.Bad { at, field, expected, found }, bytes) } }
-}
-
-priv fn where_bad(b: std.json.Bad, bytes: [u8]) -> str {
-    let place = b.location(bytes)
-    let seen = if place.offset >= bytes.len { "the text ends" } else { "there is something else" }
-    "Line ${place.line}, column ${place.column}: expected ${b.expected}, but $seen"
-}
-
-priv fn format_json(input: str) -> str fails { Refused } {
-    check_json(input)?
-    (try std.json.format_pretty(input)).ok() ?? fail Refused { message: "This is too large to format" }
+    if (try std.json.Doc.parse_bytes(std.bytes.of_str(input))) is .Err(bad) {
+        let place = bad.location(std.bytes.of_str(input))
+        let seen = if place.offset >= input.len() { "the text ends" } else { "there is something else" }
+        fail Refused { message: "Line ${place.line}, column ${place.column}: expected ${bad.expected}, but $seen" }
+    }
 }
 
 /// Drops space outside strings and leaves every other byte alone, so numbers keep their digits.
@@ -168,175 +162,110 @@ priv fn minify_json(input: str) -> str fails { Refused } {
     let escaped = false
     for i in 0..input.len() {
         let b = input.byte(i)
-        if inside {
-            if escaped { escaped = false } else if b == '\\' { escaped = true } else if b == '"' { inside = false }
-        } else {
-            if b == ' ' || b == '\n' || b == '\t' || b == '\r' { continue }
-            inside = b == '"'
-        }
-        out.push_byte(b)
+        if b == '"' && !escaped { inside = !inside }
+        escaped = b == '\\' && !escaped
+        if inside || !std.text.is_ascii_space(b) { out.push_byte(b) }
     }
     (try out.to_str()).ok() ?? ""
 }
 
-// Encodings.
-
-priv fn decode_base64(input: str) -> Vec<u8> fails { Refused } {
-    let clean: str = ""
-    for i in 0..input.len() {
-        let b = input.byte(i)
-        if std.text.is_ascii_space(b) || b == '=' { continue }
-        // The two alphabets differ in two letters; read either.
-        std.text.push_byte(mut clean, (if b == '-' { '+' } else if b == '_' { '/' } else { b }) & 127)
-        if b >= 128 { fail Refused { message: "Base64 uses only letters, digits, + and /" } }
-    }
-    (try std.enc.base64_decode_vec_with(std.bytes.of_str(clean), .StandardNoPad, .Lenient)).ok() ?? fail Refused { message: "This is not Base64: a letter is wrong or one is missing" }
+/// Reads either alphabet, with or without its padding.
+priv fn decode_base64(input: str) -> str fails { Refused } {
+    let clean = std.text.join(std.text.split_whitespace(input), "").replace("=", "").replace("-", "+").replace("_", "/")
+    let bytes = (try std.enc.base64_decode_vec_with(std.bytes.of_str(clean), .StandardNoPad, .Lenient)).ok()
+    readable(bytes ?? fail Refused { message: "This is not Base64: a letter is wrong or one is missing" })?
 }
 
 /// Bytes as text, or as hex when they are not text.
 priv fn readable(bytes: Vec<u8>) -> str fails { Refused } {
     let hex = std.enc.hex_str(bytes)
-    (try std.text.from_utf8(bytes)).ok() ?? fail Refused { message: "This decodes to ${hex.len() / 2} bytes that are not text: ${if hex.len() > 64 { "${bloodshed.tools.part(hex, 0, 64)}…" } else { hex.clone() }}" }
-}
-
-priv fn decode_hex(input: str) -> str fails { Refused } {
-    let clean: str = ""
-    for i in 0..input.len() {
-        let b = input.byte(i)
-        if std.text.is_ascii_space(b) || b == ':' || b == ',' { continue }
-        if !std.text.is_ascii_hexdigit(b) { fail Refused { message: "Hex uses only 0 to 9 and a to f" } }
-        std.text.push_byte(mut clean, b & 127)
-    }
-    if clean.len() % 2 == 1 { fail Refused { message: "Hex comes in pairs, and one digit is missing" } }
-    let out: Vec<u8> = []
-    for i in 0..clean.len() / 2 { out.push(nibble(clean.byte(i * 2)) << 4 | nibble(clean.byte(i * 2 + 1))) }
-    readable(out)?
-}
-
-priv fn nibble(b: u8) -> u8 { if b <= '9' { b & 15 } else { (b & 15) + 9 } }
-
-priv fn rot13(s: str) -> str {
-    let out: str = ""
-    for c in s.chars() {
-        let base: u32 = if c >= 'a' && c <= 'z' { 'a' } else if c >= 'A' && c <= 'Z' { 'A' } else { 0 }
-        std.text.push_scalar(mut out, if base == 0 { c } else { base + (c - base + 13) % 26 })
-    }
-    out
+    let shown = if hex.len() > 64 { "${bloodshed.tools.part(hex, 0, 64)}…" } else { hex.clone() }
+    (try std.text.from_utf8(bytes)).ok() ?? fail Refused { message: "This decodes to ${hex.len() / 2} bytes that are not text: $shown" }
 }
 
 /// The three parts of a token, read but never trusted.
 priv fn jwt(input: str, now_ms: u64) -> str fails { Refused } {
     let parts = input.trim().split(".")
     if parts.len() != 3 { fail Refused { message: "A JWT has three parts joined by dots, and this has ${parts.len()}" } }
-    let header = readable(decode_base64(parts[0])?)?
-    let payload = readable(decode_base64(parts[1])?)?
-    let out = "Not verified: anyone can write a token that says this.\n\nHeader\n${format_json(header)?}\n\nPayload\n${format_json(payload)?}\n"
-    let claims = (try std.json.Value.parse(payload)).ok() ?? std.json.Value.Null
+    let out: str = "Not verified: anyone can write a token that says this."
+    let claims = std.json.Value.Null
+    for (i, name) in [(0u64, "Header"), (1, "Payload")] {
+        let text = decode_base64(parts[i])?
+        check_json(text)?
+        claims = (try std.json.Value.parse(text)).ok() ?? std.json.Value.Null
+        out.push("\n\n$name\n${(try std.json.format_pretty(text)).ok() ?? text.clone()}")
+    }
+    out.push("\n")
     for (name, label) in [("iat", "Issued"), ("nbf", "Valid from"), ("exp", "Expires")] {
         let .Some(claim) = claims.get_view(name) else { continue }
-        let .Some(at) = claim.as_f64() else { continue }
+        let at = claim.as_f64() ?? -1.0
         if !(at >= 0.0 && at < 253402300800.0) { continue }
-        let secs = std.f64.floor(at).to_u64()
-        let late = if name == "exp" { if secs * 1000 <= now_ms { " (expired)" } else { " (still running)" } } else { "" }
-        out.push("\n$label ${utc_text(secs.to_i64())}$late")
+        let secs = std.f64.floor(at).to_i64()
+        let late = if name != "exp" { "" } else if secs * 1000 <= now_ms.to_i64() { " (expired)" } else { " (still running)" }
+        out.push("\n$label ${bloodshed.dates.written(secs, "%F %T UTC")}$late")
     }
     out
 }
 
-/// `2026-12-29 12:00:00 UTC`.
-priv fn utc_text(secs: i64) -> str {
-    let day = std.i64.div_floor(secs, 86400)
-    let rest = secs - day * 86400
-    let out = std.time.format_date(std.time.civil_from_days(day))
-    out.push(" ")
-    bloodshed.tools.push_two(mut out, rest / 3600)
-    out.push(":")
-    bloodshed.tools.push_two(mut out, rest / 60 % 60)
-    out.push(":")
-    bloodshed.tools.push_two(mut out, rest % 60)
-    out.push(" UTC")
-    out
-}
-
-priv fn timestamp(input: str, now_ms: u64, tz_offset_min: i64) -> str fails { Refused } {
-    let q = input.trim()
-    let secs = (now_ms / 1000).to_i64()
-    if !q.is_empty() {
-        let found = bloodshed.dates.answer("unix $q", now_ms, tz_offset_min) ?? fail Refused { message: "Type a date such as 2026-12-29 15:00, or a Unix time" }
-        // A number answers with a date and a date with a number.
-        let given = (try std.num.parse_i64(q)).ok()
-        let read = (try std.num.parse_i64(found.copy)).ok()
-        secs = if given is .Some(n) { if q.len() > 11 { n / 1000 } else { n } } else { read ?? fail Refused { message: "Type a date such as 2026-12-29 15:00, or a Unix time" } }
-    }
+/// A number answers with a date and a date with a number.
+priv fn timestamp(q: str, now_ms: u64, tz_offset_min: i64) -> str fails { Refused } {
+    let asked = if q.is_empty() { "now" } else { q.clone() }
+    let found = bloodshed.dates.answer("unix $asked", now_ms, tz_offset_min) ?? fail Refused { message: "Type a date such as 2026-12-29 15:00, or a Unix time" }
+    let given = (try std.num.parse_i64(q)).ok() ?? 0
+    let secs = (try std.num.parse_i64(found.copy)).ok() ?? (if q.len() > 11 { given / 1000 } else { given })
     let millis = if q.is_empty() { now_ms.to_i64() } else { secs * 1000 }
-    let local = secs + tz_offset_min * 60
-    let stamp = utc_text(secs)
-    let near = bloodshed.tools.part(utc_text(local), 0, 19)
-    "Seconds       $secs\nMilliseconds  $millis\nUTC           ${bloodshed.tools.part(stamp, 0, 10)}T${bloodshed.tools.part(stamp, 11, 19)}Z\nYour time     $near"
+    let near = bloodshed.dates.written(secs + tz_offset_min * 60, "%F %T")
+    "Seconds       $secs\nMilliseconds  $millis\nUTC           ${bloodshed.dates.written(secs, "%FT%TZ")}\nYour time     $near"
 }
 
 // Case and lines.
 
-/// Words of a phrase or an identifier: `HTMLParser v2_final` is html, parser, v2, final.
-priv fn words_of(s: str) -> Vec<str> {
-    let chars: Vec<std.text.Char> = []
-    for c in s.chars() { chars.push(c) }
-    let out: Vec<str> = []
-    let word: str = ""
-    for i in 0..chars.len() {
-        let c = chars[i]
-        // An apostrophe belongs to its word but not to an identifier.
-        if chars[i] == '\'' || chars[i] == '’' { continue }
-        if !std.text.is_alphanumeric(c) {
-            if !word.is_empty() { out.push(std.mem.take(mut word)) }
-            continue
+/// The words of a phrase in lower case. With `humps` also those of an identifier: `HTMLParser
+/// v2_final` is html, parser, v2, final. An apostrophe or a loose accent never ends a word.
+priv fn words_of(s: str, humps: bool) -> Vec<str> {
+    let out = std.text.with_capacity(s.len() + 8)
+    let before: std.text.Char = ' '
+    let at: u64 = 0
+    for c in s.chars() {
+        at += std.text.scalar_len(s.byte(at))
+        if std.text.is_alphanumeric(c) {
+            let small = std.text.lower_char(c)
+            let after = if humps && small != c && at < s.len() { std.text.decode_char(s, at).c } else { c }
+            if humps && small != c && (is_small(before) || before >= '0' && before <= '9' || is_small(after)) { out.push(" ") }
+            std.text.push_scalar(mut out, small)
+        } else if c >= 0x300 && c < 0x370 {
+            if humps { std.text.push_scalar(mut out, c) }
+        } else if c != '\'' && c != '’' {
+            out.push(" ")
         }
-        let capital = std.text.lower_char(c) != c
-        let after_small = i > 0 && std.text.upper_char(chars[i - 1]) != chars[i - 1] || i > 0 && chars[i - 1] >= '0' && chars[i - 1] <= '9'
-        let before_small = i + 1 < chars.len() && std.text.upper_char(chars[i + 1]) != chars[i + 1]
-        if capital && !word.is_empty() && (after_small || before_small) { out.push(std.mem.take(mut word)) }
-        std.text.push_scalar(mut word, std.text.lower_char(c))
+        before = c
     }
-    if !word.is_empty() { out.push(word) }
-    out
+    std.text.split_whitespace(out)
 }
 
-priv fn first_up(w: str) -> str {
-    let out: str = ""
-    let first = true
-    for c in w.chars() {
-        std.text.push_scalar(mut out, if first { std.text.upper_char(c) } else { c })
-        first = false
-    }
-    out
-}
+priv fn is_small(c: std.text.Char) -> bool { std.text.upper_char(c) != c }
 
 priv fn joined(words: Vec<str>, id: str) -> str {
-    let gap: str = if id == "case.snake" || id == "case.constant" { "_" } else if id == "case.kebab" { "-" } else { "" }
-    let out: str = ""
-    for i in 0..words.len() {
-        if i > 0 { out.push(gap) }
-        out.push(if id == "case.pascal" || id == "case.camel" && i > 0 { first_up(words[i]) } else { words[i].clone() })
+    let shaped = words.clone()
+    for i in 0..words.len() { if id == "case.pascal" || id == "case.camel" && i > 0 { shaped[i] = capitalised(words[i], true) } }
+    match id {
+        "case.snake" => std.text.join(shaped, "_"),
+        "case.kebab" => std.text.join(shaped, "-"),
+        "case.constant" => std.text.upper(std.text.join(shaped, "_")),
+        _ => std.text.join(shaped, ""),
     }
-    if id == "case.constant" { std.text.upper(out) } else { out }
 }
 
 /// Capitals at the start of each word, or of each sentence. Everything else is lower case.
 pub fn capitalised(s: str, every_word: bool) -> str {
-    let out: str = ""
+    let out = std.text.with_capacity(s.len())
     let due = true
     let ended = false
     for c in s.chars() {
         let letter = std.text.is_alphanumeric(c)
         let space = std.text.is_whitespace(c)
-        if letter {
-            std.text.push_scalar(mut out, if due { std.text.upper_char(c) } else { std.text.lower_char(c) })
-            due = false
-        } else {
-            std.text.push_scalar(mut out, c)
-            if every_word && c != '\'' && c != '’' { due = true }
-        }
-        if c == '\n' || space && ended { due = true }
+        std.text.push_scalar(mut out, if !letter { c } else if due { std.text.upper_char(c) } else { std.text.lower_char(c) })
+        due = !letter && (due || every_word && c != '\'' && c != '’') || c == '\n' || space && ended
         ended = c == '.' || c == '!' || c == '?' || ended && !letter && !space
     }
     out
@@ -344,83 +273,54 @@ pub fn capitalised(s: str, every_word: bool) -> str {
 
 /// Lower-case letters and digits with single hyphens between. Accents go, other scripts stay.
 pub fn slug(s: str) -> str {
-    let out: str = ""
-    for word in words_plain(s) {
-        if !out.is_empty() { out.push("-") }
-        out.push(word)
-    }
-    out
-}
-
-priv fn words_plain(s: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let word: str = ""
-    for c in s.chars() {
-        if c == '\'' || c == '’' || c >= 0x300 && c < 0x370 { continue }
-        if !std.text.is_alphanumeric(c) {
-            if !word.is_empty() { out.push(std.mem.take(mut word)) }
-            continue
-        }
-        let one: str = ""
-        std.text.push_scalar(mut one, std.text.lower_char(c))
+    let out = std.text.with_capacity(s.len())
+    for c in std.text.join(words_of(s, false), "-").chars() {
         // Latin letters lose their marks; folding would also change kana and Hangul, which should stay.
-        if c >= 128 && c < 0x250 || c >= 0x1e00 && c < 0x1f00 { one = (try std.text.from_utf8(bloodshed.fold.text(one).text)).ok() ?? one.clone() }
-        word.push(one)
+        if c >= 128 && c < 0x250 || c >= 0x1e00 && c < 0x1f00 {
+            let one: str = ""
+            std.text.push_scalar(mut one, c)
+            out.push((try std.text.from_utf8(bloodshed.fold.text(one).text)).ok() ?? one)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
     }
-    if !word.is_empty() { out.push(word) }
     out
 }
 
-/// Orders lines so that `file 9` comes before `file 10`, ignoring case unless nothing else differs.
-priv fn natural(a: str, b: str) -> Ordering {
-    let x = std.text.lower(a)
-    let y = std.text.lower(b)
+/// What a line sorts by, so that `file 9` comes before `file 10`: small letters, each number led by
+/// how long it is, and then the line itself.
+priv fn natural(line: str) -> (str, str) {
+    let out = std.text.with_capacity(line.len() + 8)
+    let small = std.text.lower(line)
     let i: u64 = 0
-    let j: u64 = 0
-    while i < x.len() && j < y.len() {
-        let p = x.byte(i)
-        let q = y.byte(j)
-        if std.text.is_ascii_digit(p) && std.text.is_ascii_digit(q) {
-            while i < x.len() && x.byte(i) == '0' { i += 1 }
-            while j < y.len() && y.byte(j) == '0' { j += 1 }
-            let m = i
-            let n = j
-            while m < x.len() && std.text.is_ascii_digit(x.byte(m)) { m += 1 }
-            while n < y.len() && std.text.is_ascii_digit(y.byte(n)) { n += 1 }
-            if m - i != n - j { return if m - i < n - j { .Less } else { .Greater } }
-            while i < m {
-                if x.byte(i) != y.byte(j) { return if x.byte(i) < y.byte(j) { .Less } else { .Greater } }
-                i += 1
-                j += 1
-            }
-            continue
+    while i < small.len() {
+        let end = std.text.skip_bytes(small, i, { b => std.text.is_ascii_digit(b) })
+        if end > i {
+            i = std.text.skip_bytes(small, i, { b => b == '0' })
+            out.push("0")
+            std.text.push_scalar(mut out, std.text.Char(std.num.min(end - i, 0xd000).to_u32()))
+        } else {
+            end = std.text.skip_bytes(small, i, { b => !std.text.is_ascii_digit(b) })
         }
-        if p != q { return if p < q { .Less } else { .Greater } }
-        i += 1
-        j += 1
+        out.push(small[i..end])
+        i = end
     }
-    if x.len() - i != y.len() - j { return if x.len() - i < y.len() - j { .Less } else { .Greater } }
-    a.cmp(b)
+    (out, line.clone())
 }
 
 priv fn count(s: str) -> str {
-    let seen: u64 = 0
-    let at: u64 = 0
-    while at < s.len() {
-        at = std.text.next_grapheme(s, at)
-        seen += 1
-    }
     let words = std.text.split_whitespace(s).len()
-    let lines = if s.is_empty() { 0 } else { s.lines().len() }
     // Reading aloud runs at about 150 words a minute, reading silently at about 240.
     let minutes = (words + 239) / 240
-    "Characters  $seen\nWords       $words\nLines       $lines\nBytes       ${s.len()}\nReading     ${if words == 0 { "nothing to read" } else if minutes == 1 { "under a minute" } else { "about $minutes minutes" }}"
+    let reading = if words == 0 { "nothing to read" } else if minutes == 1 { "under a minute" } else { "about $minutes minutes" }
+    let lines = if s.is_empty() { 0 } else { s.lines().len() }
+    "Characters  ${std.text.grapheme_count(s)}\nWords       $words\nLines       $lines\nBytes       ${s.len()}\nReading     $reading"
 }
 
 // Generators. Every choice comes from the operating system's random source.
 
 priv fn below(n: u64) -> u64 needs { std.sys.Random } fails { Refused } {
-    try { std.rand.below(std.rand.Bound(n))? } catch { std.os.Errno { .. } => fail Refused { message: "The system would not give any random numbers" } }
+    (try std.rand.below(std.rand.Bound(n))).ok() ?? fail Refused { message: "The system would not give any random numbers" }
 }
 
 /// The first number in the input, or `usual`, which has to lie from `least` to `most`.
@@ -433,135 +333,107 @@ priv fn amount(input: str, usual: u64, least: u64, most: u64, what: str) -> u64 
     usual
 }
 
-priv fn uuids(input: str, now_ms: Option<u64>) -> str needs { std.sys.Random } fails { Refused } {
-    let n = amount(input, 1, 1, 1000, "UUIDs")?
+priv fn uuids(input: str, by_time: bool, now_ms: u64) -> str needs { std.sys.Random } fails { Refused } {
     let out: Vec<str> = []
-    let last = std.Uuid.nil()
-    for _i in 0..n {
-        let made = if now_ms is .Some(ms) {
-            // Later ones in a batch count on from the first, so the list is already sorted.
-            if last.version() == 7 { last.after() } else { std.Uuid.v7_from(ms & 0xffffffffffff, below(4096)?, below(1 << 62)?) }
+    // Later ones in a batch count on from the first, so the list is already sorted.
+    let next = std.Uuid.v7_from(now_ms & 0xffffffffffff, below(4096)?, below(1 << 62)?)
+    for _i in 0..amount(input, 1, 1, 1000, "UUIDs")? {
+        if by_time {
+            out.push(next.text())
+            next = next.after()
         } else {
-            try { std.Uuid.v4()? } catch { std.os.Errno { .. } => fail Refused { message: "The system would not give any random numbers" } }
+            let made = (try std.Uuid.v4()).ok() ?? fail Refused { message: "The system would not give any random numbers" }
+            out.push(made.text())
         }
-        out.push(made.text())
-        last = made
     }
     std.text.join(out, "\n")
 }
 
-priv const LOWER: str = "abcdefghijkmnpqrstuvwxyz"
-priv const UPPER: str = "ABCDEFGHJKLMNPQRSTUVWXYZ"
-priv const DIGITS: str = "23456789"
-priv const SYMBOLS: str = "!@#$%^&*-_=+?"
+/// Letters that look alike (l, I, O, 0, 1, o) are left out.
+priv const KINDS: [str; 4] = ["abcdefghijkmnpqrstuvwxyz", "ABCDEFGHJKLMNPQRSTUVWXYZ", "23456789", "!@#$$%^&*-_=+?"]
 
-/// Letters that look alike (l, I, O, 0, 1, o) are left out. Whole candidates are drawn until one
-/// holds every kind, which keeps all acceptable passwords equally likely.
+/// Whole candidates are drawn until one holds every kind, which keeps all acceptable passwords
+/// equally likely.
 priv fn password(input: str) -> str needs { std.sys.Random } fails { Refused } {
     let n = amount(input, 20, 8, 256, "characters")?
-    let kinds: Vec<str> = [LOWER, UPPER, DIGITS]
-    if !std.text.lower(input).contains("plain") { kinds.push(SYMBOLS.clone()) }
+    let kinds: Vec<str> = []
+    for kind in KINDS { kinds.push(kind.clone()) }
+    if std.text.lower(input).contains("plain") { kinds.truncate(3) }
     let all = std.text.join(kinds, "")
     loop {
-        let out: str = ""
-        for _i in 0..n { std.text.push_byte(mut out, all.byte(below(all.len())?) & 127) }
-        let whole = true
-        for kind in kinds {
-            let met = false
-            for i in 0..n {
-                let one = bloodshed.tools.part(out, i, i + 1)
-                if kind.contains(one) { met = true }
-            }
-            whole = whole && met
+        let out: Vec<str> = []
+        for _i in 0..n {
+            let at = below(all.len())?
+            out.push(bloodshed.tools.part(all, at, at + 1))
         }
-        if whole { return out }
+        if kinds.all({ kind => out.any({ c => kind.contains(c) }) }) { return std.text.join(out, "") }
     }
 }
 
 pub fn word_list() -> Vec<str> {
     let out: Vec<str> = Vec.with_capacity(2048)
-    for row in WORD_ROWS {
-        for w in row.split(" ") { out.push(w.clone()) }
-    }
+    for row in WORD_ROWS { out.append_move(row.split(" ")) }
     out
-}
-
-priv fn passphrase(input: str) -> str needs { std.sys.Random } fails { Refused } {
-    let n = amount(input, 6, 3, 32, "words")?
-    let words = word_list()
-    let out: Vec<str> = []
-    for _i in 0..n { out.push(words[below(words.len())?].clone()) }
-    std.text.join(out, "-")
 }
 
 priv const LOREM: str = "ad adipiscing aliqua aliquip amet anim aute cillum commodo consectetur consequat culpa cupidatat deserunt do dolor dolore duis ea eiusmod elit enim esse est et eu ex excepteur exercitation fugiat id in incididunt ipsum irure labore laboris laborum lorem magna minim mollit nisi non nostrud nulla occaecat officia pariatur proident qui quis reprehenderit sed sint sit sunt tempor ullamco ut velit veniam voluptate"
 
 priv fn lorem(input: str) -> str needs { std.sys.Random } fails { Refused } {
-    let n = amount(input, 1, 1, 50, "paragraphs")?
     let words = LOREM.split(" ")
     let out: Vec<str> = []
-    for p in 0..n {
-        let text: str = if p == 0 { "Lorem ipsum dolor sit amet, consectetur adipiscing elit." } else { "" }
+    for p in 0..amount(input, 1, 1, 50, "paragraphs")? {
+        let text: Vec<str> = []
+        if p == 0 { text.push("Lorem ipsum dolor sit amet, consectetur adipiscing elit.") }
         for _s in 0..4 + below(3)? {
-            if !text.is_empty() { text.push(" ") }
+            let line: Vec<str> = []
             let len = 6 + below(9)?
-            let comma = 2 + below(len)?
-            let last = words.len()
+            let comma = 1 + below(len)?
+            let last = below(words.len())?
             for i in 0..len {
-                let pick = below(words.len())?
-                if pick == last { pick = (pick + 1) % words.len() }
-                last = pick
-                text.push(if i == 0 { first_up(words[pick]) } else { words[pick].clone() })
-                text.push(if i + 1 == len { "." } else if i == comma { ", " } else { " " })
+                // A step of at least one never says a word twice in a row.
+                last = (last + 1 + below(words.len() - 1)?) % words.len()
+                line.push(if i == comma && i + 1 < len { "${words[last]}," } else { words[last].clone() })
             }
+            text.push("${capitalised(std.text.join(line, " "), false)}.")
         }
-        out.push(text)
+        out.push(std.text.join(text, " "))
     }
     std.text.join(out, "\n\n")
 }
 
-// Regular expressions.
-
 /// The first line is the pattern, bare or as `/pattern/i`; the rest is what to search.
 priv fn regex_test(input: str) -> str fails { Refused } {
     let cut = std.text.find(input, "\n") ?? input.len()
-    let pattern = bloodshed.tools.part(input, 0, cut)
-    let hay = if cut < input.len() { bloodshed.tools.part(input, cut + 1, input.len()) } else { "" }
-    if pattern.ends_with("\r") { pattern = bloodshed.tools.part(pattern, 0, pattern.len() - 1) }
+    let pattern = std.text.trim_matches(bloodshed.tools.part(input, 0, cut), "\r")
+    let hay = bloodshed.tools.part(input, std.num.min(cut + 1, input.len()), input.len())
     if pattern.is_empty() { fail Refused { message: "Put the pattern on the first line and the text below it" } }
     let end = std.text.rfind(pattern, "/") ?? 0
     if pattern.starts_with("/") && end > 0 {
-        let flags = bloodshed.tools.part(pattern, end + 1, pattern.len())
-        pattern = bloodshed.tools.part(pattern, 1, end)
-        let kept: str = ""
-        for i in 0..flags.len() {
-            let f = flags.byte(i)
-            // Every match is always shown and the pattern is always Unicode, so g and u change nothing.
-            if f == 'i' || f == 'm' || f == 's' { std.text.push_byte(mut kept, f & 127) } else if f != 'g' && f != 'u' { fail Refused { message: "The flags after the last / can be g, i, m, s and u" } }
+        // Every match is always shown and the pattern is always Unicode, so g and u change nothing.
+        let flags = bloodshed.tools.part(pattern, end + 1, pattern.len()).replace("g", "").replace("u", "")
+        if std.text.skip_bytes(flags, 0, { b => b == 'i' || b == 'm' || b == 's' }) < flags.len() {
+            fail Refused { message: "The flags after the last / can be g, i, m, s and u" }
         }
-        if !kept.is_empty() { pattern = "(?$kept)$pattern" }
+        pattern = "${if flags.is_empty() { "" } else { "(?$flags)" }}${bloodshed.tools.part(pattern, 1, end)}"
     }
     let m = try { regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { from, why, .. } => fail Refused { message: "At character ${from + 1} of the pattern: $why" } }
     let found = m.captures_all(hay)
     if found.is_empty() { return "No match" }
     let out = if found.len() == 1 { "1 match" } else { "${found.len()} matches" }
     let names = m.capture_names()
-    let shown = std.num.min(found.len(), 200)
     // Offsets are counted once, moving forward, in characters rather than bytes.
     let at: u64 = 0
-    let chars: u64 = 0
-    for i in 0..shown {
+    let chars: u64 = 1
+    for i in 0..std.num.min(found.len(), 200) {
         let .Some(whole) = found[i].get(0) else { continue }
-        while at < whole.lo {
-            at += 1
-            if hay.is_char_boundary(at) { chars += 1 }
-        }
-        out.push("\n\n${i + 1}. \"${hay[whole.lo..whole.hi]}\" at character ${chars + 1}")
+        chars += std.text.char_count(hay[at..whole.lo])
+        at = whole.lo
+        out.push("\n\n${i + 1}. \"${hay[whole.lo..whole.hi]}\" at character $chars")
         for g in 1..found[i].len() {
             let label = if g <= names.len() && !names[g - 1].is_empty() { names[g - 1].clone() } else { "$g" }
             if found[i].get(g) is .Some(span) { out.push("\n   $label: \"${hay[span.lo..span.hi]}\"") } else { out.push("\n   $label: no match") }
         }
     }
-    if shown < found.len() { out.push("\n\nThe first $shown are shown.") }
+    if found.len() > 200 { out.push("\n\nThe first 200 are shown.") }
     out
 }

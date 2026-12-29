@@ -4,15 +4,10 @@
 //! Every plate is lit once by a shader and then left alone, so weak machines get it too. Its
 //! painted twin, underneath, is what the software painter shows.
 
+use rune::live::Binding;
 use rune::{Color, El, ElementShader, Live, Shadow, Spring, el, row, text};
 
-use crate::shaders::Dressed;
-use crate::{Look, ink, motion, script, skins};
-
-pub(crate) fn plate_wgsl() -> &'static Dressed {
-    static SPECS: Dressed = Dressed::new(&[include_str!("wgsl/light.wgsl"), include_str!("wgsl/plate.wgsl")]);
-    &SPECS
-}
+use crate::{Look, ink, motion, script, shaders, skins};
 
 /// What a surface is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +64,14 @@ fn surface(plate: Plate, corner: f32, seed: f32, on: Option<&Live<f32>>) -> El {
     base.shader(s.uniform_f32(seed))
 }
 
+/// The level of a rail, a channel or a chain in its painted twin. A shader stands in for all that
+/// is inside its element, so this shows only where there is none.
+fn filled(base: El, level: impl Into<Binding<f32>>, inset: f32) -> El {
+    let m = skins::worn().matter();
+    let bar = el().pin(Some(inset), Some(inset), Some(inset), Some(inset)).radius(99.0).origin(0.0, 0.5);
+    base.child(bar.gradient(m.dyed(red(0.52)), m.dyed(red(0.24))).live_w_frac(level))
+}
+
 /// The painted twin, and a shader that still wants its level and its seed.
 fn dressed(plate: Plate, corner: f32) -> (El, ElementShader) {
     let base = over(el()).radius(if corner < 0.0 { 99.0 } else { corner * 0.6 });
@@ -86,9 +89,9 @@ fn dressed(plate: Plate, corner: f32) -> (El, ElementShader) {
         Plate::Socket => base.radius(99.0).fill(grey(0.0028)).border_gradient(3.0, grey(0.11), under),
         Plate::Stone => base.radius(99.0).gradient(red(0.05), red(0.30)),
         Plate::Channel | Plate::Rail => base.radius(99.0).fill(grey(0.006)).border_gradient(1.0, under, grey(0.075)),
-        Plate::Chain => base.radius(99.0).border(1.0, grey(0.05)),
+        Plate::Chain => base.radius(99.0).fill(grey(0.0028)).border_gradient(1.0, grey(0.16), grey(0.05)),
     };
-    let s = ElementShader::new(plate_wgsl().worn()).uniform_f32(f32::from(plate as u8)).uniform_f32(corner);
+    let s = ElementShader::new(shaders::PLATE.worn()).uniform_f32(f32::from(plate as u8)).uniform_f32(corner);
     (base, s)
 }
 
@@ -248,7 +251,10 @@ impl Slider {
             .inert()
             .child(plate(Plate::Socket, 0.0, 2.0))
             .child(plate(Plate::Stone, 0.0, 5.0));
-        let e = el().size(w, SOCKET).child(base.shader(s.live_f32(&self.level).uniform_f32(1.0))).child(knob);
+        let e = el()
+            .size(w, SOCKET)
+            .child(filled(base, &self.level, 8.0).shader(s.live_f32(&self.level).uniform_f32(1.0)))
+            .child(knob);
         focus(e).focus_ring_radius(12.0)
     }
 }
@@ -272,19 +278,20 @@ impl Channel {
     pub fn el(&self, look: Look, w: f32) -> El {
         let run = if look.reduced { Spring::NONE } else { motion::TAIL };
         let (base, s) = dressed(Plate::Channel, 0.0);
-        let level = self.level.smooth(run).rest_within(0.001);
-        el().size(w, Channel::HEIGHT).inert().child(base.shader(s.live_f32(level).uniform_f32(2.0)))
+        let level = || self.level.smooth(run).rest_within(0.001);
+        let shader = s.live_f32(level()).uniform_f32(2.0);
+        el().size(w, Channel::HEIGHT).inert().child(filled(base, level(), 3.0).shader(shader))
     }
 }
 
 /// Height of a chain, in points.
 pub const CHAIN: f32 = 12.0;
 
-/// Links as wide as the caller makes them, parting when the level nears 1. `level` hands the
-/// shader that level. See [`Fill::chain`](crate::Fill::chain).
-pub(crate) fn chain(level: impl FnOnce(ElementShader) -> ElementShader) -> El {
+/// Links as wide as the caller makes them, parting when the level nears 1. See
+/// [`Fill::chain`](crate::Fill::chain).
+pub(crate) fn chain(level: impl Fn() -> Binding<f32>) -> El {
     let (base, s) = dressed(Plate::Chain, 0.0);
-    el().h(CHAIN).inert().child(base.shader(level(s).uniform_f32(1.0)))
+    el().h(CHAIN).inert().child(filled(base, level(), 3.0).shader(s.live_f32(level()).uniform_f32(1.0)))
 }
 
 /// Holds [`tab`]s: add them as children.

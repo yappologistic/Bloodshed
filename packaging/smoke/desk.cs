@@ -36,7 +36,8 @@ public static class Desk {
   }
 
   static Bitmap Grab(Rectangle area) {
-    var picture = new Bitmap(area.Width, area.Height);
+    // Without transparency: the screen has none, and pure black would come out as a hole.
+    var picture = new Bitmap(area.Width, area.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
     using (var g = Graphics.FromImage(picture)) g.CopyFromScreen(area.Left, area.Top, 0, 0, area.Size);
     return picture;
   }

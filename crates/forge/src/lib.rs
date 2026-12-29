@@ -32,6 +32,7 @@ pub use frame::Frame;
 pub use heart::Heart;
 pub use omens::Omens;
 pub use picture::{rest, wake};
+pub use shaders::shaders;
 pub use skins::{Skin, ink, wear, worn};
 pub use sound::Sound;
 
@@ -62,15 +63,4 @@ impl Look {
     pub(crate) fn shaded(self) -> bool {
         self.quality == Quality::Full
     }
-}
-
-/// Every shader, for `App::prewarm_shaders`.
-pub fn shaders() -> Vec<rune::ShaderSpec> {
-    let mut all =
-        vec![blood::pool_wgsl().worn().clone(), blood::fill_wgsl().worn().clone(), blood::vein_wgsl().worn().clone()];
-    all.push(heart::heart_wgsl().clone());
-    all.push(skin::plate_wgsl().worn().clone());
-    all.extend(frame::shaders());
-    all.extend(omens::shaders());
-    all
 }

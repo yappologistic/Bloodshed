@@ -136,3 +136,20 @@ test "arbitrary phrases never trap" (seed: u64, mut t: std.Tape) {
     let shown = match answer(q, now, t.pick(2880).to_i64() - 1440) { .Some(a) => !a.title.is_empty() && !a.copy.is_empty(), .None => true }
     assert shown
 }
+
+/// Any day of years 1 to 9999, written any way, is read back as that day, and moving by days one way
+/// and then the other comes back to it.
+test "written dates read back and moves undo" (seed: u64, mut t: std.Tape) {
+    let day = FIRST_DAY + t.pick((LAST_DAY - FIRST_DAY + 1).to_u64()).to_i64()
+    let clock = t.pick(86400).to_i64()
+    for form in ["%F", "%A, %e %B %Y", "%B %e %Y", "%d.%m.%Y", "%d %b %Y"] {
+        let r = Reader { words: split_words(written(day * DAY, form)) }
+        let read = r.date(0, .Ahead)
+        if read != .Some(day) { std.test.fail_msg(written(day * DAY, form)) }
+        assert read == .Some(day) && r.done()
+    }
+    let a = answer("${written(day * DAY + clock, "%FT%TZ")} to unix", NOW, 0) ?? fail NotFound {}
+    assert a.title == "${day * DAY + clock}"
+    let l = Length { months: 0, days: t.pick(100000).to_i64(), seconds: 0 }
+    if moved(day, l, false) is .Some(later) { assert moved(later, l, true) == .Some(day) }
+}

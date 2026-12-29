@@ -1,454 +1,400 @@
 /// Everything `bs_call` reaches in the tools: JSON in, `{"ok":..}` or `{"err":{"code","message"}}` out.
 namespace bloodshed.tools
 
+@derive(std.Json)
 pub struct Refusal {
     pub code: str
     pub message: str
 }
 
+@derive(std.Json)
+priv struct Refused { err: Refusal }
+
+priv fn invalid(message: str) -> bloodshed.settings.Invalid { bloodshed.settings.Invalid { message: message.clone() } }
 priv fn bad(message: str) -> Refusal { Refusal { code: "bad_request", message: message.clone() } }
+priv fn missing(message: str) -> Refusal { Refusal { code: "not_found", message: message.clone() } }
 
 /// Longest request that is read. An import is the largest thing anybody sends.
 priv const LONGEST_REQUEST: u64 = 32 << 20
 
+/// What a request says. Fields it leaves out take their defaults.
+priv fn asked<T: std.Json>(json: str) -> T fails { Refusal } {
+    if json.len() > LONGEST_REQUEST { fail bad("That is too much at once") }
+    let text = if json.trim().is_empty() { "{}" } else { json.clone() }
+    (try std.json.decode<T>(text)).ok() ?? fail bad("The request is not JSON, or something in it is of the wrong kind")
+}
+
 /// Answers one call, or `.None` when `name` belongs to somebody else.
 pub fn call(mut s: State, name: str, json: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
-    let area = part(name, 0, std.text.find(name, ".") ?? name.len())
-    let mine = false
-    for a in ["settings", "snippet", "quicklink", "note", "clip", "text", "qr", "color", "rename", "layout", "hosts", "tools"] { mine = mine || a == area }
-    if !mine { return .None }
-    let w = std.json.Writer.new()
-    try {
-        if json.len() > LONGEST_REQUEST { fail bad("That is too much at once") }
-        let v = (try std.json.Value.parse(if json.trim().is_empty() { "{}" } else { json.clone() })).ok() ?? fail bad("The request is not JSON")
-        let known = answer_call(mut s, name, v, now_ms)?
-        let .Some(body) = known else { return .None }
+    let why = try {
+        let .Some(body) = answer_call(mut s, name, json, now_ms)? else { return .None }
+        let w = std.json.Writer.new()
         w.begin_object()
-        w.key("ok")
-        // Always whole: it came out of another writer.
-        if (try w.raw(body)) is .Err(_) { w.null() }
+        bloodshed.store.put_json(mut w, "ok", body)
         w.end_object()
-        .Some(w.finish())
+        return .Some(w.finish())
     } catch {
-        Refusal { code, message } => .Some(refused(code, message)),
-        bloodshed.store.Failed { message } => .Some(refused("disk", message)),
-        bloodshed.settings.Invalid { message } => .Some(refused("invalid", message)),
+        Refusal { code, message } => Refusal { code, message },
+        bloodshed.store.Failed { message } => Refusal { code: "disk", message },
+        bloodshed.settings.Invalid { message } => Refusal { code: "invalid", message },
     }
+    .Some(std.json.encode(Refused { err: why }))
 }
 
-priv fn refused(code: str, message: str) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.key("err")
-    w.begin_object()
-    w.field_str("code", code)
-    w.field_str("message", message)
-    w.end_object()
-    w.end_object()
-    w.finish()
+// What requests and answers carry where nothing else has that shape.
+
+@derive(std.Json)
+priv struct Text { text: str = "" }
+
+@derive(std.Json)
+priv struct Colour { hex: str = "" }
+
+@derive(std.Json)
+priv struct Run {
+    id: str = ""
+    input: str = ""
 }
 
-priv fn answer_call(mut s: State, name: str, v: std.json.Value, now_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
+@derive(std.Json)
+priv struct Ran {
+    output: str
+    @std.Json(omit_empty)
+    error: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Drawn {
+    size: u64
+    rows: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Naming {
+    names: Vec<str> = []
+    rules: bloodshed.rename.Rules = bloodshed.rename.Rules {}
+}
+
+@derive(std.Json)
+priv struct HostRows { rows: Vec<bloodshed.hosts.Row> = [] }
+
+priv fn answer_call(mut s: State, name: str, json: str, now_ms: u64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Random }
+    fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
     let body = match name {
         "settings.get" => bloodshed.settings.encode(s.settings, false),
         "settings.set" => {
-            s.keep_settings(bloodshed.settings.merged(s.settings, v)?)?
+            s.keep_settings(bloodshed.settings.merged(s.settings, asked<std.json.Value>(json)?)?)?
             bloodshed.settings.encode(s.settings, false)
         },
-        "settings.export" => {
-            let w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("json", exported(s))
-            w.end_object()
-            w.finish()
+        "settings.export" => std.json.encode(Held { json: .Some(std.json.encode_pretty(exported(s))) }),
+        "settings.import" => std.json.encode(imported(mut s, json, now_ms)?),
+        "tools.problems" => std.json.encode(std.mem.take(mut s.problems)),
+        "clip.get" => {
+            let key = asked<Entry>(json)?.key_among(bloodshed.wire.KIND_CLIP, s.clips.map({ c => c.key.clone() }))
+            std.json.encode(bloodshed.clip.find(s.clips, key) ?? fail missing("That is no longer in the history"))
         },
-        "settings.import" => imported(mut s, v, now_ms)?,
-        "tools.problems" => {
-            let out = std.json.encode(s.problems)
-            s.problems = []
-            out
-        },
-        "snippet.list" => listed(s, .Snippets),
-        "snippet.get" => one(s, .Snippets, v)?,
-        "snippet.save" => saved(mut s, .Snippets, v, now_ms)?,
-        "snippet.delete" => deleted(mut s, .Snippets, v)?,
-        "quicklink.list" => listed(s, .Quicklinks),
-        "quicklink.get" => one(s, .Quicklinks, v)?,
-        "quicklink.save" => saved(mut s, .Quicklinks, v, now_ms)?,
-        "quicklink.delete" => deleted(mut s, .Quicklinks, v)?,
-        "note.list" => listed(s, .Notes),
-        "note.get" => one(s, .Notes, v)?,
-        "note.save" => saved(mut s, .Notes, v, now_ms)?,
-        "note.delete" => deleted(mut s, .Notes, v)?,
-        "clip.get" => clip_json(s, v)?,
         "clip.clear" => {
             s.clear_clips()?
             "{}"
         },
-        "text.list" => text_list(),
-        "text.run" => text_run(s, v, now_ms),
-        "qr" => qr_json(v)?,
-        "color.formats" => formats_json(v)?,
-        "rename.plan" => rename_json(s, v, now_ms)?,
-        "layout.zones" => zones_json(s),
-        "layout.rect" => rect_json(s, v)?,
+        "text.list" => {
+            let all: Vec<bloodshed.text.Tool> = []
+            for t in bloodshed.text.TOOLS { all.push(t.clone()) }
+            std.json.encode(all)
+        },
+        "text.run" => {
+            let r = asked<Run>(json)?
+            std.json.encode(try { Ran { output: bloodshed.text.run(r.id, r.input, now_ms, s.tz_offset_min)? } } catch { bloodshed.text.Refused { message } => Ran { output: "", error: .Some(message) } })
+        },
+        "qr" => {
+            let code = bloodshed.qr.encode(asked<Text>(json)?.text)?
+            std.json.encode(Drawn { size: code.size, rows: code.rows() })
+        },
+        "color.formats" => {
+            let c = bloodshed.colour.parse(asked<Colour>(json)?.hex) ?? fail invalid("That is not a colour. Try #ff8800, rgb(255 136 0) or teal")
+            std.json.encode(bloodshed.colour.formats(c))
+        },
+        "rename.plan" => {
+            let r = asked<Naming>(json)?
+            r.rules.date = bloodshed.dates.written((now_ms / 1000).to_i64() + s.tz_offset_min * 60, "%F")
+            r.rules.windows = std.os.target() == .Windows
+            std.json.encode(bloodshed.rename.plan(r.names, r.rules)?)
+        },
+        "layout.zones" => std.json.encode(places(s)),
+        "layout.rect" => std.json.encode(placed(s, asked<Move>(json)?)?),
         "hosts.parse" => {
-            s.hosts = bloodshed.store.text_or(v, "text", "")
+            s.hosts = asked<Text>(json)?.text
             std.json.encode(bloodshed.hosts.parse(s.hosts))
         },
-        "hosts.write" => hosts_text(s, v.encode())?,
-        _ => return .None,
+        "hosts.write" => {
+            let r = asked<HostRows>(json)?
+            // Writing an empty file over the system's would cut it off from itself.
+            if r.rows.is_empty() { fail bad("There are no rows to write") }
+            std.json.encode(Text { text: bloodshed.hosts.write(r.rows, s.hosts)? })
+        },
+        _ => {
+            for k in SHELVES {
+                let area = "${k.one()}."
+                if name.starts_with(area) { return shelf_call(mut s, k, part(name, area.len(), name.len()), json, now_ms)? }
+            }
+            return .None
+        },
     }
     .Some(body)
 }
 
 // Snippets, quicklinks and notes.
 
-priv fn body_name(k: Shelf) -> str { if k == .Quicklinks { "url" } else { "text" } }
+/// An item as calls and exports carry it. Notes have no name, and a quicklink's text is its address.
+@derive(std.Json)
+pub struct Entry {
+    key: str = ""
+    /// The number a row has in the results, for a request that does not know the key.
+    @std.Json(omit_empty)
+    id: Option<str> = .None
+    @std.Json(omit_empty)
+    name: Option<str> = .None
+    @std.Json(omit_empty)
+    keyword: Option<str> = .None
+    @std.Json(omit_empty)
+    text: Option<str> = .None
+    @std.Json(omit_empty)
+    url: Option<str> = .None
+    stamp: u64 = 0
+}
 
-priv fn put_item(mut w: std.json.Writer, k: Shelf, item: bloodshed.snippets.Item) {
-    w.begin_object()
-    w.field_str("key", item.key)
+priv fn entry(k: Shelf, i: bloodshed.snippets.Item) -> Entry {
+    let e = Entry { key: i.key.clone(), stamp: i.stamp }
     if k != .Notes {
-        w.field_str("name", item.name)
-        w.field_str("keyword", item.keyword)
+        e.name = .Some(i.name.clone())
+        e.keyword = .Some(i.keyword.clone())
     }
-    w.field_str(body_name(k), item.body)
-    w.field_u64("stamp", item.stamp)
-    w.end_object()
+    if k == .Quicklinks { e.url = .Some(i.body.clone()) } else { e.text = .Some(i.body.clone()) }
+    e
 }
 
-priv fn listed(s: State, k: Shelf) -> str {
-    let w = std.json.Writer.new()
-    w.begin_array()
-    let items = if k == .Notes { bloodshed.notes.sorted(s.notes) } else { s.items(k) }
-    for item in items { put_item(mut w, k, item) }
-    w.end_array()
-    w.finish()
-}
-
-/// The key a request names, either as `key` or as the `id` a row has in the results.
-priv fn asked_key(v: std.json.Value, kind: u8, keys: Vec<str>) -> Option<str> {
-    if bloodshed.store.text_field(v, "key") is .Some(key) && !key.is_empty() {
-        let (plain, _argument) = bloodshed.snippets.unkeyed(key)
-        return .Some(plain)
-    }
-    let .Some(id) = bloodshed.store.text_field(v, "id") else { return .None }
-    let .Some(n) = (try std.text.parse_u64(id)).ok() else { return .None }
-    for k in keys { if bloodshed.wire.row_id(kind, k) == n { return .Some(k.clone()) } }
-    .None
-}
-
-priv fn item_asked(s: State, k: Shelf, v: std.json.Value) -> bloodshed.snippets.Item fails { Refusal } {
+/// Notes come newest first; equal times keep the order they were made in.
+priv fn listed(s: State, k: Shelf) -> Vec<Entry> {
     let items = s.items(k)
-    let keys: Vec<str> = []
-    for i in items { keys.push(i.key.clone()) }
-    let kind = if k == .Snippets { bloodshed.wire.KIND_SNIPPET } else if k == .Quicklinks { bloodshed.wire.KIND_QUICKLINK } else { 0 }
-    let key = asked_key(v, kind, keys) ?? ""
-    bloodshed.snippets.find(items, key) ?? fail Refusal { code: "not_found", message: match k { .Snippets => "That snippet is no longer there", .Quicklinks => "That quicklink is no longer there", .Notes => "That note is no longer there" } }
+    if k == .Notes { items.sort_by { a, b => b.stamp.cmp(a.stamp) } }
+    items.map({ i => entry(k, i) })
 }
 
-priv fn one(s: State, k: Shelf, v: std.json.Value) -> str fails { Refusal } {
-    let w = std.json.Writer.new()
-    put_item(mut w, k, item_asked(s, k, v)?)
-    w.finish()
+/// The key a request names, itself or by its row's `id`.
+pub fn Entry.key_among(e: Entry, kind: u8, keys: Vec<str>) -> str {
+    let (key, _argument) = bloodshed.snippets.unkeyed(e.key)
+    if !key.is_empty() { return key }
+    keys.find({ k => e.id == .Some("${bloodshed.wire.row_id(kind, k)}") }) ?? ""
 }
 
-priv fn deleted(mut s: State, k: Shelf, v: std.json.Value) -> str needs { std.sys.Fs } fails { Refusal, bloodshed.store.Failed } {
-    let item = item_asked(s, k, v)?
+priv fn shelf_call(mut s: State, k: Shelf, verb: str, json: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
+    if verb == "list" { return .Some(std.json.encode(listed(s, k))) }
+    if verb != "get" && verb != "save" && verb != "delete" { return .None }
+    let e = asked<Entry>(json)?
     let next = s.items(k)
-    let _was = bloodshed.snippets.remove(mut next, item.key)
-    s.keep_items(k, next)?
-    "{}"
-}
-
-/// Checks what was sent and turns it into an item. `next` is the list it would join.
-priv fn made_item(s: State, next: Vec<bloodshed.snippets.Item>, k: Shelf, v: std.json.Value, key: str, now_ms: u64) -> bloodshed.snippets.Item fails { Refusal } {
-    let body = bloodshed.store.text_field(v, body_name(k)) ?? fail bad("There is no ${body_name(k)} to save")
-    if body.len() > bloodshed.notes.LONGEST { fail Refusal { code: "invalid", message: "That is longer than a megabyte" } }
-    if k == .Notes { return bloodshed.snippets.Item { key: key.clone(), body, stamp: now_ms } }
-    if body.trim().is_empty() { fail Refusal { code: "invalid", message: if k == .Snippets { "A snippet needs some text" } else { "A quicklink needs an address" } } }
-    if k == .Quicklinks { body = try { bloodshed.quicklinks.checked(body)? } catch { bloodshed.quicklinks.BadAddress { message } => fail Refusal { code: "invalid", message } } }
-    let name = bloodshed.store.text_or(v, "name", "").trim()
-    if name.is_empty() { name = if k == .Snippets { bloodshed.snippets.first_line(body, 60) } else { bloodshed.quicklinks.site(body) } }
-    if name.contains("\n") || name.len() > 400 { fail Refusal { code: "invalid", message: "A name has to be one short line" } }
-    let keyword = bloodshed.store.text_or(v, "keyword", "").trim()
-    if std.text.split_whitespace(keyword).len() > 1 || keyword.len() > 64 { fail Refusal { code: "invalid", message: "A keyword has to be one short word" } }
-    if !keyword.is_empty() {
-        let other = if k == .Snippets { s.quicklinks.clone() } else { s.snippets.clone() }
-        for list in [next.clone(), other] { for i in list { if i.key != key && std.text.lower(i.keyword) == std.text.lower(keyword) { fail Refusal { code: "invalid", message: "${i.name} already uses the keyword $keyword" } } } }
+    if verb == "save" {
+        // Saving something that has since been deleted brings it back rather than losing the text.
+        let item = made_item(k, e, now_ms, keywords(s))?
+        bloodshed.snippets.upsert(mut next, item)
+        s.keep_items(k, next)?
+        return .Some(std.json.encode(entry(k, item)))
     }
-    bloodshed.snippets.Item { key: key.clone(), name, keyword, body, stamp: now_ms }
+    let kind = if k == .Quicklinks { bloodshed.wire.KIND_QUICKLINK } else { bloodshed.wire.KIND_SNIPPET }
+    let key = e.key_among(kind, next.map({ i => i.key.clone() }))
+    let item = next.find({ i => i.key == key }) ?? fail missing("That ${k.one()} is no longer there")
+    if verb == "get" { return .Some(std.json.encode(entry(k, item))) }
+    s.drop_item(k, key)?
+    .Some("{}")
 }
 
-priv fn new_key() -> str needs { std.sys.Random } fails { Refusal } { try { std.Uuid.v4()?.text() } catch { std.os.Errno { .. } => fail Refusal { code: "system", message: "The system would not give any random numbers" } } }
+/// Every keyword in use, in small letters, with what it belongs to and that thing's name.
+priv fn keywords(s: State) -> Map<str, (str, str)> {
+    let out: Map<str, (str, str)> = Map.new()
+    for k in SHELVES {
+        for i in s.items(k) { if !i.keyword.is_empty() { out.insert(std.text.lower(i.keyword), ("${k.one()} ${i.key}", i.name.clone())) } }
+    }
+    out
+}
 
-priv fn saved(mut s: State, k: Shelf, v: std.json.Value, now_ms: u64) -> str needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed } {
-    // Saving something that has since been deleted brings it back rather than losing the text.
-    let given = bloodshed.store.text_or(v, "key", "")
-    let key = if given.is_empty() || given.len() > 128 || given.contains("\u{1f}") { new_key()? } else { given }
-    let next = s.items(k)
-    let item = made_item(s, next, k, v, key, now_ms)?
-    bloodshed.snippets.upsert(mut next, item)
-    s.keep_items(k, next)?
-    let w = std.json.Writer.new()
-    put_item(mut w, k, item)
-    w.finish()
+/// Longer than any note, short enough that saving stays instant.
+priv const LONGEST_ITEM: u64 = 1 << 20
+
+/// Checks what was sent and turns it into an item.
+priv fn made_item(k: Shelf, e: Entry, stamp: u64, taken: Map<str, (str, str)>) -> bloodshed.snippets.Item needs { std.sys.Random } fails { Refusal, bloodshed.settings.Invalid } {
+    let key = e.key.clone()
+    if key.is_empty() || key.len() > 128 || key.contains("\u{1f}") {
+        let made = (try std.Uuid.v4()).ok() ?? fail Refusal { code: "system", message: "The system would not give any random numbers" }
+        key = made.text()
+    }
+    let body = (if k == .Quicklinks { e.url.clone() } else { e.text.clone() }) ?? fail bad("There is nothing to save")
+    if body.len() > LONGEST_ITEM { fail invalid("That is longer than a megabyte") }
+    if k == .Notes { return bloodshed.snippets.Item { key, body, stamp } }
+    if body.trim().is_empty() { fail invalid(if k == .Snippets { "A snippet needs some text" } else { "A quicklink needs an address" }) }
+    if k == .Quicklinks { body = bloodshed.quicklinks.checked(body)? }
+    let name = (e.name.clone() ?? "").trim()
+    if name.is_empty() { name = if k == .Snippets { bloodshed.snippets.first_line(body, 60) } else { bloodshed.quicklinks.site(body) } }
+    if name.contains("\n") || name.len() > 400 { fail invalid("A name has to be one short line") }
+    let keyword = (e.keyword.clone() ?? "").trim()
+    if std.text.split_whitespace(keyword).len() > 1 || keyword.len() > 64 { fail invalid("A keyword has to be one short word") }
+    if taken.lookup(std.text.lower(keyword)) is .Some(holder) {
+        let (owner, called) = holder
+        if owner != "${k.one()} $key" { fail invalid("$called already uses the keyword $keyword") }
+    }
+    bloodshed.snippets.Item { key, name, keyword, body, stamp }
 }
 
 // One file with everything a person has set up. The clipboard stays out of it.
 
-priv fn exported(s: State) -> str {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_u64("bloodshed", 1)
-    bloodshed.store.put_json(mut w, "settings", bloodshed.settings.encode(s.settings, false))
-    bloodshed.store.put_json(mut w, "snippets", listed(s, .Snippets))
-    bloodshed.store.put_json(mut w, "quicklinks", listed(s, .Quicklinks))
-    bloodshed.store.put_json(mut w, "notes", listed(s, .Notes))
-    w.end_object()
-    let text = w.finish()
-    (try std.json.format_pretty(text)).ok() ?? text.clone()
+/// A file's text, inside a call.
+@derive(std.Json)
+priv struct Held { json: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Export {
+    bloodshed: Option<u64> = .None
+    settings: Option<std.json.Value> = .None
+    /// Read one at a time, so that a bad entry costs only itself.
+    snippets: Vec<std.json.Value> = []
+    quicklinks: Vec<std.json.Value> = []
+    notes: Vec<std.json.Value> = []
 }
+
+@derive(std.Json)
+priv struct Imported {
+    settings: std.json.Value
+    snippets: u64 = 0
+    quicklinks: u64 = 0
+    notes: u64 = 0
+    /// What was left out, and why.
+    skipped: Vec<str> = []
+}
+
+priv fn as_value(json: str) -> std.json.Value { (try std.json.Value.parse(json)).ok() ?? .Null }
+
+priv fn exported(s: State) -> Export {
+    let out = Export { bloodshed: .Some(1), settings: .Some(as_value(bloodshed.settings.encode(s.settings, false))) }
+    out.snippets = listed(s, .Snippets).map({ e => as_value(std.json.encode(e)) })
+    out.quicklinks = listed(s, .Quicklinks).map({ e => as_value(std.json.encode(e)) })
+    out.notes = listed(s, .Notes).map({ e => as_value(std.json.encode(e)) })
+    out
+}
+
+priv fn content(i: bloodshed.snippets.Item) -> str { "${i.name}\0${i.keyword}\0${i.body}" }
 
 /// Adds what a file holds to what is here. The same key replaces, the same content is not repeated,
 /// and an entry that is not allowed is skipped and named.
-priv fn imported(mut s: State, v: std.json.Value, now_ms: u64) -> str needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
-    let doc = if bloodshed.store.text_field(v, "json") is .Some(text) { (try std.json.Value.parse(text)).ok() ?? fail Refusal { code: "invalid", message: "This file is not JSON" } } else { v.clone() }
-    if doc.get_view("bloodshed") is .None { fail Refusal { code: "invalid", message: "This is not a Bloodshed export" } }
+priv fn imported(mut s: State, json: str, now_ms: u64) -> Imported needs { std.sys.Fs, std.sys.Random } fails { Refusal, bloodshed.store.Failed, bloodshed.settings.Invalid } {
+    let doc = asked<Export>(asked<Held>(json)?.json ?? json.clone())?
+    if doc.bloodshed is .None { fail invalid("This is not a Bloodshed export") }
     // Everything is checked before anything is saved.
-    let settings = s.settings.clone()
-    if doc.get_view("settings") is .Some(given) { settings = bloodshed.settings.merged(settings, given)? }
-    let skipped: Vec<str> = []
-    let counts: Vec<u64> = []
+    let settings = bloodshed.settings.merged(s.settings, doc.settings ?? as_value("{}"))?
+    let out = Imported { settings: .Null }
+    let taken = keywords(s)
     let lists: Vec<Vec<bloodshed.snippets.Item>> = []
-    let shelves: [Shelf; 3] = [.Snippets, .Quicklinks, .Notes]
-    for k in shelves {
+    let counts: Vec<u64> = []
+    for (k, given) in [(Shelf.Snippets, doc.snippets), (.Quicklinks, doc.quicklinks), (.Notes, doc.notes)] {
         let next = s.items(k)
+        let here: Set<str> = Set.new()
+        let at: Map<str, u64> = Map.new()
+        for i in 0..next.len() {
+            let _new = here.insert(content(next[i]))
+            at.insert(next[i].key.clone(), i)
+        }
         let n: u64 = 0
-        if doc.get_view(match k { .Snippets => "snippets", .Quicklinks => "quicklinks", .Notes => "notes" }) is .Some(given) {
-            for i in 0..std.num.min(given.len(), 100000) {
-                let .Some(entry) = given.at_view(i) else { break }
-                let key = bloodshed.store.text_or(entry, "key", "")
-                if key.is_empty() || key.contains("\u{1f}") || key.len() > 128 { key = new_key()? }
-                try {
-                    let item = made_item(s, next, k, entry, key, bloodshed.store.number_or(entry, "stamp", now_ms))?
-                    let same = false
-                    for old in next { same = same || old.name == item.name && old.keyword == item.keyword && old.body == item.body }
-                    if !same {
-                        bloodshed.snippets.upsert(mut next, item)
-                        n += 1
-                    }
-                } catch { Refusal { message, .. } => skipped.push("${bloodshed.store.text_or(entry, "name", "An entry")}: $message") }
-            }
+        for v in given {
+            try {
+                let e = asked<Entry>(v.encode())?
+                let item = made_item(k, e, if e.stamp == 0 { now_ms } else { e.stamp }, taken)?
+                if !here.insert(content(item)) { continue }
+                let word = std.text.lower(item.keyword)
+                if at.lookup(item.key) is .Some(old) {
+                    let _word = taken.remove(std.text.lower(next[old].keyword))
+                    let _was = here.remove(content(next[old]))
+                    next[old] = item.clone()
+                } else {
+                    at.insert(item.key.clone(), next.len())
+                    next.push(item.clone())
+                }
+                if !word.is_empty() { taken.insert(word, ("${k.one()} ${item.key}", item.name.clone())) }
+                n += 1
+            } catch { Refusal { message, .. } | bloodshed.settings.Invalid { message } => out.skipped.push("${bloodshed.store.text_or(v, "name", "An entry")}: $message") }
         }
         lists.push(next)
         counts.push(n)
     }
     s.keep_settings(settings)?
-    for i in 0..3u64 { if counts[i] > 0 { s.keep_items(shelves[i], lists[i])? } }
-    let w = std.json.Writer.new()
-    w.begin_object()
-    bloodshed.store.put_json(mut w, "settings", bloodshed.settings.encode(s.settings, false))
-    w.field_u64("snippets", counts[0])
-    w.field_u64("quicklinks", counts[1])
-    w.field_u64("notes", counts[2])
-    w.field("skipped", skipped)
-    w.end_object()
-    w.finish()
-}
-
-// The clipboard, text tools, codes and colours.
-
-priv fn clip_json(s: State, v: std.json.Value) -> str fails { Refusal } {
-    let keys: Vec<str> = []
-    for c in s.clips { keys.push(c.key.clone()) }
-    let c = bloodshed.clip.find(s.clips, asked_key(v, bloodshed.wire.KIND_CLIP, keys) ?? "") ?? fail Refusal { code: "not_found", message: "That is no longer in the history" }
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("key", c.key)
-    w.field_str("kind", c.kind)
-    w.field_str("text", c.text)
-    w.field_str("path", c.path)
-    w.field_u64("width", c.width.to_u64())
-    w.field_u64("height", c.height.to_u64())
-    w.field_str("source", c.source)
-    w.field_u64("stamp", c.stamp)
-    w.field_bool("pinned", c.pinned)
-    w.end_object()
-    w.finish()
-}
-
-priv fn text_list() -> str {
-    let w = std.json.Writer.new()
-    w.begin_array()
-    for t in bloodshed.text.TOOLS {
-        w.begin_object()
-        w.field_str("id", t.id)
-        w.field_str("label", t.label)
-        w.field_str("hint", t.hint)
-        w.field_bool("live", t.live)
-        w.end_object()
-    }
-    w.end_array()
-    w.finish()
-}
-
-priv fn text_run(s: State, v: std.json.Value, now_ms: u64) -> str needs { std.sys.Random } {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    try { w.field_str("output", bloodshed.text.run(bloodshed.store.text_or(v, "id", ""), bloodshed.store.text_or(v, "input", ""), now_ms, s.tz_offset_min)?) } catch {
-        bloodshed.text.Refused { message } => {
-            w.field_str("output", "")
-            w.field_str("error", message)
-        },
-    }
-    w.end_object()
-    w.finish()
-}
-
-priv fn qr_json(v: std.json.Value) -> str fails { Refusal } {
-    let code = try { bloodshed.qr.encode(bloodshed.store.text_or(v, "text", ""))? } catch { bloodshed.qr.TooLong { message } => fail Refusal { code: "invalid", message } }
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_u64("size", code.size)
-    w.field("rows", code.rows())
-    w.end_object()
-    w.finish()
-}
-
-priv fn formats_json(v: std.json.Value) -> str fails { Refusal } {
-    let c = bloodshed.colour.parse(bloodshed.store.text_or(v, "hex", "")) ?? fail Refusal { code: "invalid", message: "That is not a colour. Try #ff8800, rgb(255 136 0) or teal" }
-    let w = std.json.Writer.new()
-    w.begin_array()
-    for f in bloodshed.colour.formats(c) {
-        w.begin_object()
-        w.field_str("label", f.label)
-        w.field_str("value", f.value)
-        w.end_object()
-    }
-    w.end_array()
-    w.finish()
-}
-
-// Renaming.
-
-priv fn texts(v: std.json.Value, name: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let .Some(list) = v.get_view(name) else { return out }
-    for i in 0..list.len() { if list.at_view(i) is .Some(x) && x.as_str() is .Some(t) { out.push(t) } }
-    out
-}
-
-/// What every name would become, and what is wrong with it.
-priv fn rename_json(s: State, v: std.json.Value, now_ms: u64) -> str fails { Refusal } {
-    let r = std.json.Value.Null
-    if v.get_view("rules") is .Some(given) { r = given.to_owned() }
-    let day = std.i64.div_floor((now_ms / 1000).to_i64() + s.tz_offset_min * 60, 86400)
-    let rules = bloodshed.rename.Rules {
-        find: bloodshed.store.text_or(r, "find", ""),
-        replace: bloodshed.store.text_or(r, "replace", ""),
-        regex: bloodshed.store.flag_or(r, "regex", false),
-        case: bloodshed.store.text_or(r, "case", ""),
-        prefix: bloodshed.store.text_or(r, "prefix", ""),
-        suffix: bloodshed.store.text_or(r, "suffix", ""),
-        number: bloodshed.store.flag_or(r, "number", false),
-        date: std.time.format_date(std.time.civil_from_days(day)),
-        windows: std.os.target() == .Windows,
-    }
-    std.json.encode(try { bloodshed.rename.plan(texts(v, "names"), rules)? } catch { bloodshed.rename.BadPattern { message } => fail Refusal { code: "invalid", message } })
+    for i in 0..3u64 { if counts[i] > 0 { s.keep_items(SHELVES[i], lists[i])? } }
+    Imported { settings: as_value(bloodshed.settings.encode(s.settings, false)), snippets: counts[0], quicklinks: counts[1], notes: counts[2], skipped: out.skipped }
 }
 
 // Windows.
 
-priv fn put_rect(mut w: std.json.Writer, r: bloodshed.layout.Rect) {
-    w.field_i64("x", r.x)
-    w.field_i64("y", r.y)
-    w.field_i64("w", r.w)
-    w.field_i64("h", r.h)
+/// A place for a window. Displays with fractional scaling can report halves.
+@derive(Copy, std.Json)
+priv struct Place {
+    x: f64
+    y: f64
+    w: f64
+    h: f64
 }
 
-/// Every place a window can go, in thousandths of the work area.
-priv fn zones_json(s: State) -> str {
-    let w = std.json.Writer.new()
-    let whole = bloodshed.layout.Rect { x: 0, y: 0, w: 1000, h: 1000 }
-    w.begin_array()
-    for t in bloodshed.layout.TILES {
-        let .Some(r) = bloodshed.layout.rect(t.name, whole, 0, .None, []) else { continue }
-        w.begin_object()
-        w.field_str("name", t.name)
-        w.field_str("label", t.label)
-        put_rect(mut w, r)
-        w.end_object()
-    }
-    for z in s.settings.zones {
-        w.begin_object()
-        w.field_str("name", "zone:${z.name}")
-        w.field_str("label", z.name)
-        put_rect(mut w, bloodshed.layout.Rect { x: z.x, y: z.y, w: z.w, h: z.h })
-        w.end_object()
-    }
-    w.end_array()
-    w.finish()
-}
+priv fn whole(v: f64) -> i64 { std.f64.round(std.num.min(std.num.max(v, -1.0e10), 1.0e10)).to_i64() }
 
-priv fn whole_field(v: std.json.Value, name: str) -> Option<i64> {
-    let .Some(x) = v.get_view(name) else { return .None }
-    // Displays with fractional scaling can report halves.
-    let f = x.as_f64() ?? std.f64.NAN
-    if f > -1.0e9 && f < 1.0e9 { .Some(std.f64.round(f).to_i64()) } else { .None }
-}
-
-priv fn read_rect(v: std.json.Value) -> Option<bloodshed.layout.Rect> {
-    let .Some(x) = whole_field(v, "x") else { return .None }
-    let .Some(y) = whole_field(v, "y") else { return .None }
-    let .Some(w) = whole_field(v, "w") else { return .None }
-    let .Some(h) = whole_field(v, "h") else { return .None }
-    let r = bloodshed.layout.Rect { x, y, w, h }
+/// `.None` for a place that nothing can be done with.
+priv fn sound(place: Option<Place>) -> Option<bloodshed.layout.Rect> {
+    let p = place?
+    let r = bloodshed.layout.Rect { x: whole(p.x), y: whole(p.y), w: whole(p.w), h: whole(p.h) }
     if r.sound() { .Some(r) } else { .None }
 }
 
-priv fn rect_field(v: std.json.Value, name: str) -> Option<bloodshed.layout.Rect> {
-    let .Some(x) = v.get_view(name) else { return .None }
-    read_rect(x)
+@derive(std.Json)
+priv struct Move {
+    name: str = ""
+    window: Option<Place> = .None
+    before: Option<Place> = .None
+    work: Option<Place> = .None
+    displays: Vec<Place> = []
+    gap: f64 = 0.0
 }
 
-priv fn rect_json(s: State, v: std.json.Value) -> str fails { Refusal } {
-    let name = bloodshed.store.text_or(v, "name", "")
-    let window = rect_field(v, "window")
-    let displays: Vec<bloodshed.layout.Rect> = []
-    if v.get_view("displays") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(d) && read_rect(d) is .Some(r) { displays.push(r) } } }
-    let found = if name == "next-display" || name == "previous-display" {
-        let from = window ?? fail bad("Moving between displays needs the window's place")
-        bloodshed.layout.to_display(from, displays, if name == "next-display" { 1 } else { -1 })
-    } else if name == "restore" {
-        bloodshed.layout.restored(rect_field(v, "before") ?? fail Refusal { code: "not_found", message: "This window has not been moved yet" }, displays)
-    } else {
-        let work = rect_field(v, "work") ?? fail bad("The work area is missing or empty")
-        let gap = whole_field(v, "gap") ?? 0
-        let step = if window is .Some(now) { bloodshed.layout.repeated(name, work, gap, now) } else { name.clone() }
-        bloodshed.layout.rect(step, work, gap, window, s.settings.zones)
+@derive(std.Json)
+priv struct Spot {
+    @std.Json(omit_empty)
+    name: Option<str> = .None
+    @std.Json(omit_empty)
+    label: Option<str> = .None
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+/// Every place a window can go, in thousandths of the work area.
+priv fn places(s: State) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let whole = bloodshed.layout.Rect { x: 0, y: 0, w: 1000, h: 1000 }
+    for t in bloodshed.layout.TILES {
+        if bloodshed.layout.rect(t.name, whole, 0, .None, []) is .Some(r) {
+            out.push(Spot { name: .Some(t.name.clone()), label: .Some(t.label.clone()), x: r.x, y: r.y, w: r.w, h: r.h })
+        }
     }
-    let r = found ?? fail Refusal { code: "not_found", message: "There is no place called \"$name\"" }
-    let w = std.json.Writer.new()
-    w.begin_object()
-    put_rect(mut w, r)
-    w.end_object()
-    w.finish()
+    for z in s.settings.zones { out.push(Spot { name: .Some("zone:${z.name}"), label: .Some(z.name.clone()), x: z.x, y: z.y, w: z.w, h: z.h }) }
+    out
 }
 
-// Hosts.
-
-@derive(std.Json)
-priv struct HostRows { rows: Vec<bloodshed.hosts.Row> }
-
-priv fn hosts_text(s: State, json: str) -> str fails { Refusal } {
-    let r = (try std.json.decode<HostRows>(json)).ok() ?? fail bad("There are no rows to write")
-    // Writing an empty file over the system's would cut it off from itself.
-    if r.rows.is_empty() { fail bad("There are no rows to write") }
-    let text = try { bloodshed.hosts.write(r.rows, s.hosts)? } catch { bloodshed.hosts.Invalid { message } => fail Refusal { code: "invalid", message } }
-    std.json.encode(HostText { text })
+priv fn placed(s: State, m: Move) -> Spot fails { Refusal } {
+    let window = sound(m.window)
+    let displays: Vec<bloodshed.layout.Rect> = []
+    for d in m.displays { if sound(.Some(d)) is .Some(r) { displays.push(r) } }
+    let found = match m.name {
+        "next-display" | "previous-display" => bloodshed.layout.to_display(window ?? fail bad("Moving between displays needs the window's place"), displays, if m.name == "next-display" { 1 } else { -1 }),
+        "restore" => bloodshed.layout.restored(sound(m.before) ?? fail missing("This window has not been moved yet"), displays),
+        _ => {
+            let work = sound(m.work) ?? fail bad("The work area is missing or empty")
+                        let step = if window is .Some(now) { bloodshed.layout.repeated(m.name, work, whole(m.gap), now) } else { m.name.clone() }
+            bloodshed.layout.rect(step, work, whole(m.gap), window, s.settings.zones)
+        },
+    }
+    let r = found ?? fail missing("There is no place called \"${m.name}\"")
+    Spot { x: r.x, y: r.y, w: r.w, h: r.h }
 }
-
-@derive(std.Json)
-priv struct HostText { text: str }

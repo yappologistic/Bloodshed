@@ -50,7 +50,7 @@ priv fn swapped(text: str, k: u64, with: str) -> str {
 }
 
 /// What is wrong with how a file is rewritten, or nothing.
-priv fn flaw(text: str) -> str fails { Invalid } {
+priv fn flaw(text: str) -> str fails { bloodshed.settings.Invalid } {
     let rows = parse(text)
     if write(rows, text)? != text { return "an untouched file changed" }
     let ending = if text.contains("\r\n") { "\r\n" } else { "\n" }
@@ -79,7 +79,7 @@ impl verify.Model<File, u8> for Files {
         .Some(next)
     }
     fn check(_m: Files, f: File, mut broken: Vec<verify.FailureId>) {
-        let why = try { flaw(text_of(f))? } catch { Invalid { message } => "refused: $message" }
+        let why = try { flaw(text_of(f))? } catch { bloodshed.settings.Invalid { message } => "refused: $message" }
         if !why.is_empty() { broken.push(verify.FailureId.invariant("hosts", .Custom(why))) }
     }
 }

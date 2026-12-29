@@ -39,9 +39,13 @@ fn the_program_starts_answers_and_quits() {
     let program = installed(&home);
     let command = |args: &[&str]| {
         let mut command = Command::new(&program);
-        command.args(args).env("HOME", &home).env("XDG_RUNTIME_DIR", &home).env_remove("WAYLAND_DISPLAY");
-        for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+        command.args(args).env("HOME", &home).env_remove("WAYLAND_DISPLAY");
+        for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"] {
             command.env_remove(name);
+        }
+        // Macs do not set it, and a socket in their folder for passing files has too long a name.
+        if !mac {
+            command.env("XDG_RUNTIME_DIR", &home);
         }
         command
     };

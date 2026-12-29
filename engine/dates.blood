@@ -8,25 +8,53 @@ priv const LAST_DAY: i64 = 2932896
 
 /// Now, and how far local clocks are ahead of UTC.
 @derive(Copy)
-pub struct Moment {
-    pub now: i64
-    pub offset: i64
+priv struct Moment {
+    now: i64
+    offset: i64
 }
 
-pub fn Moment.today(m: Moment) -> i64 { std.i64.div_floor(m.now + m.offset, DAY) }
+priv fn Moment.today(m: Moment) -> i64 { std.i64.div_floor(m.now + m.offset, DAY) }
+
+/// The words of a question, and how many of them are read.
+pub struct Reader {
+    words: Vec<str>
+    at: u64 = 0
+    /// The last date was said with a number, `next` or `last`, so it is clear on its own.
+    firm: bool = false
+}
+
+/// Whether `w` is in a list such as `to|in|as`.
+pub fn one_of(w: str, list: str) -> bool { !w.contains("|") && "|$list|".contains("|$w|") }
+
+pub fn Reader.done(r: Reader) -> bool { r.at >= r.words.len() }
+pub fn Reader.peek(r: Reader) -> str { if r.done() { "" } else { r.words[r.at].clone() } }
+pub fn Reader.rest(r: Reader) -> str { std.text.join(r.words.slice(r.at, r.words.len()), " ") }
+
+pub fn Reader.word(mut r: Reader) -> str {
+    let w = r.peek()
+    r.at += 1
+    w
+}
+
+/// Reads the next word if it is in the list.
+pub fn Reader.eat(mut r: Reader, list: str) -> bool {
+    let hit = !r.done() && one_of(r.peek(), list)
+    if hit { r.at += 1 }
+    hit
+}
 
 /// Answers a date or time question about `now_ms`, for someone `tz_offset_min` ahead of UTC.
 pub fn answer(q: str, now_ms: u64, tz_offset_min: i64) -> Option<bloodshed.tools.Answer> {
     if q.len() < 3 || q.len() > 80 || now_ms > 253402300799000 || tz_offset_min.abs() > 1440 { return .None }
     let m = Moment { now: (now_ms / 1000).to_i64(), offset: tz_offset_min * 60 }
-    let words = split_words(q)
-    let n = words.len()
+    let r = Reader { words: split_words(q) }
+    let n = r.words.len()
     if n == 0 || n > 14 { return .None }
-    if stamp(words, m) is .Some(a) { return .Some(a.clone()) }
+    if stamp(r.clone(), m) is .Some(a) { return .Some(a.clone()) }
     if n < 2 && !std.text.is_ascii_digit(q.byte(0)) { return .None }
-    if world(words, m) is .Some(a) { return .Some(a.clone()) }
-    if span(words, m) is .Some(a) { return .Some(a.clone()) }
-    calendar(words, m)
+    if world(r.clone(), m) is .Some(a) { return .Some(a.clone()) }
+    if span(r.clone(), m) is .Some(a) { return .Some(a.clone()) }
+    calendar(r, m)
 }
 
 /// `a` modulo `n`, never negative.
@@ -34,447 +62,328 @@ priv fn wrapped(a: i64, n: i64) -> i64 { a - std.i64.div_floor(a, n) * n }
 
 /// Lower-case words, without commas or a question mark. Digits part from letters: `3pm` is two.
 priv fn split_words(q: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let word: str = ""
-    let digits = false
+    let out: str = ""
     for i in 0..q.len() {
         let b = q.byte(i)
+        let digit = i > 0 && std.text.is_ascii_digit(q.byte(i - 1))
         // The `T` of `2025-01-01T12:30` only separates.
-        let joint = digits && (b == 'T' || b == 't') && i + 1 < q.len() && std.text.is_ascii_digit(q.byte(i + 1))
-        let plus = b == '+' && word != "utc" && word != "gmt"
-        if b == ' ' || b == ',' || b == '?' || plus || joint {
-            if !word.is_empty() { out.push(std.mem.take(mut word)) }
-            if plus { out.push("+") }
-            continue
+        let joint = digit && (b == 'T' || b == 't') && i + 1 < q.len() && std.text.is_ascii_digit(q.byte(i + 1))
+        if b == ',' || b == '?' || joint {
+            out.push(" ")
+        } else if b == '+' && !out.ends_with("utc") && !out.ends_with("gmt") {
+            out.push(" + ")
+        } else if q.is_char_boundary(i) {
+            if digit && std.text.is_ascii_alpha(b) { out.push(" ") }
+            out.push(std.text.lower(q[i..i + std.text.scalar_len(b)]))
         }
-        if b >= 128 {
-            // Names such as `são paulo` keep their letters; only whole scalars are pushed.
-            if q.is_char_boundary(i) { word.push(std.text.lower(q[i..i + std.text.scalar_len(b)])) }
-            digits = false
-            continue
-        }
-        if digits && std.text.is_ascii_alpha(b) && !word.is_empty() { out.push(std.mem.take(mut word)) }
-        std.text.push_byte(mut word, std.text.ascii_lower(b) & 127)
-        digits = std.text.is_ascii_digit(b)
     }
-    if !word.is_empty() { out.push(word) }
-    out
-}
-
-priv fn joined(words: [str], from: u64, to: u64) -> str {
-    let out: str = ""
-    for i in from..to {
-        if i > from { out.push(" ") }
-        out.push(words[i])
-    }
-    out
+    std.text.split_whitespace(out)
 }
 
 priv fn small_number(s: str) -> Option<i64> {
-    if s.len() == 0 || s.len() > 6 { return .None }
-    for i in 0..s.len() {
-        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
-    }
-    .Some((std.text.parse_u64(s) ?? 0).to_i64())
+    if s.is_empty() || s.len() > 6 || std.text.skip_bytes(s, 0, { b => std.text.is_ascii_digit(b) }) < s.len() { return .None }
+    (try std.text.parse_i64(s)).ok()
+}
+
+/// A moment of local time as `std.time.format_civil` writes it. A day of the month has no padding.
+pub fn written(local: i64, form: str) -> str {
+    let clock = wrapped(local, DAY)
+    let time = std.time.TimeOfDay { hour: std.time.Hour((clock / 3600).to_u8()), minute: std.time.Minute((clock / 60 % 60).to_u8()), second: std.time.Second((clock % 60).to_u8()), nano: std.time.Nano(0) }
+    std.time.format_civil(std.time.DateTime { date: std.time.civil_from_days(std.i64.div_floor(local, DAY)), time }, form).replace("  ", " ")
 }
 
 /// `Tuesday, 29 December 2026`.
-priv fn day_text(day: i64, year: bool) -> str {
-    let d = std.time.civil_from_days(day)
-    let out = "${std.time.weekday_long(std.time.weekday(d))}, ${d.day.to_u64()} ${std.time.month_long(d.month)}"
-    if year { out.push(" ${d.year}") }
-    out
-}
+priv fn day_text(day: i64) -> str { written(day * DAY, "%A, %e %B %Y") }
 
 /// Which way to look for a date said without a year.
 @derive(Copy, Eq)
-priv enum Lean { Ahead, Behind }
+pub enum Lean { Ahead, Behind }
 
-@derive(Copy)
-priv struct Found {
-    day: i64
-    next: u64
-    /// Said with a number or a year, so clear on its own.
-    firm: bool
-}
-
-priv const MONTHS: str = "janfebmaraprmayjunjulaugsepoctnovdec"
+priv const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 priv const WEEKDAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
+/// January is 1.
 priv fn month_named(w: str) -> Option<i64> {
-    if w.len() < 3 || w.len() > 9 { return .None }
-    for i in 0..12u64 {
-        if !w.starts_with(MONTHS[i * 3..i * 3 + 3]) { continue }
-        let long = std.text.ascii_lower_str(std.time.month_long(std.time.Month((i + 1).to_u8())))
-        if w.len() == 3 || w == long || w == "sept" { return .Some((i + 1).to_i64()) }
-    }
-    .None
+    for i in 0..12u64 { if w == MONTHS[i] || w.len() == 3 && MONTHS[i].starts_with(w) { return .Some((i + 1).to_i64()) } }
+    if w == "sept" { .Some(9) } else { .None }
 }
 
 /// Monday is 0.
 priv fn weekday_named(w: str) -> Option<i64> {
-    for i in 0..7u64 {
-        if w == WEEKDAYS[i] || w.len() >= 3 && w.len() <= 5 && WEEKDAYS[i].starts_with(w) { return .Some(i.to_i64()) }
-    }
+    for i in 0..7u64 { if w == WEEKDAYS[i] || w.len() >= 3 && w.len() <= 5 && WEEKDAYS[i].starts_with(w) { return .Some(i.to_i64()) } }
     .None
 }
 
 priv fn civil(year: i64, month: i64, day: i64) -> Option<i64> {
     if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return .None }
-    let made = try std.time.date(year.to_i32(), std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))
-    let .Some(d) = made.ok() else { return .None }
-    .Some(std.time.days_from_civil(d))
+    .Some(std.time.days_from_civil((try std.time.date(year.to_i32(), std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))).ok()?))
 }
 
-/// The nearest such day on the leaning side of today, today included. 29 February may be up to
-/// eight years away.
-priv fn yearless(month: i64, day: i64, today: i64, lean: Lean) -> Option<i64> {
-    let year = std.time.civil_from_days(today).year.to_i64()
+priv fn day_number(w: str) -> Option<i64> {
+    let n = small_number(w)?
+    if w.len() <= 2 && n >= 1 && n <= 31 { .Some(n) } else { .None }
+}
+
+/// Reads a date, looking for one without a year on the leaning side of today.
+pub fn Reader.date(mut r: Reader, today: i64, lean: Lean) -> Option<i64> {
+    r.firm = false
+    let w = r.word()
+    if one_of(w, "today|now") { return .Some(today) }
+    if w == "tomorrow" { return .Some(today + 1) }
+    if w == "yesterday" { return .Some(today - 1) }
+    if weekday_named(w) is .Some(k) {
+        // `friday 25 december` names the date twice; the date wins.
+        let next = r.at
+        if r.date(today, lean) is .Some(d) && r.firm { return .Some(d) }
+        r.at = next
+        r.firm = false
+        // 1970-01-01 was a Thursday, which is 3 counting from Monday.
+        let ahead = wrapped(k - (today + 3), 7)
+        return .Some(if lean == .Behind { today - (7 - ahead) } else if ahead == 0 { today + 7 } else { today + ahead })
+    }
+    if one_of(w, "next|this|last|on|the") {
+        let day = r.date(today, if w == "last" { .Behind } else { lean })?
+        r.firm = r.firm || one_of(w, "next|last")
+        return .Some(day)
+    }
+    let month: i64 = 12
+    let day: i64 = 31
+    if one_of(w, "christmas|xmas") {
+        day = if r.eat("eve") { 24 } else { 25 }
+        let _ = r.eat("day")
+    } else if w == "halloween" {
+        month = 10
+    } else if w == "new" && r.eat("year|years|year's|years'") {
+        if !r.eat("eve") {
+            let _ = r.eat("day")
+            month = 1
+            day = 1
+        }
+    } else if day_number(w) is .Some(d) {
+        // `25 dec`, `25th of december 2026`
+        let _ = r.eat("st|nd|rd|th")
+        let _ = r.eat("of")
+        month = month_named(r.word())?
+        day = d
+        r.firm = true
+    } else if month_named(w) is .Some(named) {
+        // `dec 25 2026`. A month alone could be a name or an ordinary word.
+        month = named
+        day = day_number(r.word())?
+        let _ = r.eat("st|nd|rd|th")
+        r.firm = true
+    } else {
+        r.firm = true
+        return numeric_date(w)
+    }
+    if r.peek().len() == 4 && small_number(r.peek()) is .Some(year) {
+        r.at += 1
+        return civil(year, month, day)
+    }
+    // The nearest such day, today included. 29 February may be up to eight years away.
+    let this_year = std.time.civil_from_days(today).year.to_i64()
     for step in 0..9i64 {
-        let y = if lean == .Ahead { year + step } else { year - step }
-        if civil(y, month, day) is .Some(d) {
-            if lean == .Ahead && d >= today || lean == .Behind && d <= today { return .Some(d) }
+        if civil(if lean == .Ahead { this_year + step } else { this_year - step }, month, day) is .Some(d) && (if lean == .Ahead { d >= today } else { d <= today }) {
+            return .Some(d)
         }
     }
     .None
 }
 
-priv fn day_number(w: str) -> Option<i64> {
-    if w.len() > 2 { return .None }
-    let .Some(n) = small_number(w) else { return .None }
-    if n >= 1 && n <= 31 { .Some(n) } else { .None }
-}
-
-priv fn skip_ordinal(words: [str], at: u64) -> u64 {
-    if at < words.len() && (words[at] == "st" || words[at] == "nd" || words[at] == "rd" || words[at] == "th") { at + 1 } else { at }
-}
-
-priv fn with_year(words: [str], at: u64, month: i64, day: i64, today: i64, lean: Lean, firm: bool) -> Option<Found> {
-    if at < words.len() && words[at].len() == 4 && small_number(words[at]) is .Some(y) {
-        let .Some(d) = civil(y, month, day) else { return .None }
-        return .Some(Found { day: d, next: at + 1, firm })
-    }
-    let .Some(d) = yearless(month, day, today, lean) else { return .None }
-    .Some(Found { day: d, next: at, firm })
-}
-
-/// Reads a date starting at word `at`.
-priv fn date_at(words: [str], at: u64, today: i64, lean: Lean) -> Option<Found> {
-    let n = words.len()
-    if at >= n { return .None }
-    let w = words[at]
-    let next = at + 1
-    if w == "today" || w == "now" { return .Some(Found { day: today, next, firm: false }) }
-    if w == "tomorrow" { return .Some(Found { day: today + 1, next, firm: false }) }
-    if w == "yesterday" { return .Some(Found { day: today - 1, next, firm: false }) }
-    if weekday_named(w) is .Some(k) {
-        // `friday 25 december` names the date twice; the date wins.
-        if date_at(words, next, today, lean) is .Some(d) && d.firm { return .Some(d) }
-        // 1970-01-01 was a Thursday, which is 3 counting from Monday.
-        let ahead = wrapped(k - (today + 3), 7)
-        let day = if lean == .Ahead { today + (if ahead == 0 { 7 } else { ahead }) } else { today - (7 - ahead) }
-        return .Some(Found { day, next, firm: false })
-    }
-    if w == "next" || w == "this" || w == "last" || w == "on" || w == "the" {
-        let side: Lean = if w == "last" { .Behind } else { lean }
-        let .Some(found) = date_at(words, next, today, side) else { return .None }
-        return .Some(Found { firm: found.firm || w == "next" || w == "last", ..found })
-    }
-    if w == "christmas" || w == "xmas" {
-        let eve = next < n && words[next] == "eve"
-        let past = if next < n && (eve || words[next] == "day") { next + 1 } else { next }
-        return with_year(words, past, 12, if eve { 24 } else { 25 }, today, lean, false)
-    }
-    if w == "halloween" { return with_year(words, next, 10, 31, today, lean, false) }
-    if w == "new" && next < n && words[next].starts_with("year") {
-        let eve = next + 1 < n && words[next + 1] == "eve"
-        let past = if next + 1 < n && (eve || words[next + 1] == "day") { next + 2 } else { next + 1 }
-        return with_year(words, past, if eve { 12 } else { 1 }, if eve { 31 } else { 1 }, today, lean, false)
-    }
-    if day_number(w) is .Some(d) {
-        // `25 dec`, `25th of december 2026`
-        let i = skip_ordinal(words, next)
-        if i < n && words[i] == "of" { i += 1 }
-        if i < n && month_named(words[i]) is .Some(month) { return with_year(words, i + 1, month, d, today, lean, true) }
-        return .None
-    }
-    if month_named(w) is .Some(month) {
-        // `dec 25 2026`. A month alone could be a name or an ordinary word.
-        if next < n && day_number(words[next]) is .Some(d) { return with_year(words, skip_ordinal(words, next + 1), month, d, today, lean, true) }
-        return .None
-    }
-    let .Some(day) = numeric_date(w) else { return .None }
-    .Some(Found { day, next, firm: true })
-}
-
 /// `2026-12-25`, `25/12/2026`, `25.12.2026`. 04/05/2026 is two different days depending on who
 /// reads it, so it is refused.
 priv fn numeric_date(w: str) -> Option<i64> {
-    let sep: str = if w.contains("-") { "-" } else if w.contains("/") { "/" } else { "." }
-    let parts = w.split(sep)
+    let parts = w.split(if w.contains("-") { "-" } else if w.contains("/") { "/" } else { "." })
     if parts.len() != 3 { return .None }
-    let .Some(a) = small_number(parts[0]) else { return .None }
-    let .Some(b) = small_number(parts[1]) else { return .None }
-    let .Some(c) = small_number(parts[2]) else { return .None }
+    let a = small_number(parts[0])?
+    let b = small_number(parts[1])?
+    let c = small_number(parts[2])?
     if parts[0].len() == 4 { return civil(a, b, c) }
     if parts[2].len() != 4 { return .None }
-    if a > 12 || sep == "." || a == b { return civil(c, b, a) }
+    if a > 12 || w.contains(".") || a == b { return civil(c, b, a) }
     if b > 12 { civil(c, a, b) } else { .None }
 }
 
 /// A length of calendar time.
 @derive(Copy)
-priv struct Length {
+pub struct Length {
     months: i64
     days: i64
     seconds: i64
-    next: u64
 }
 
+priv const LENGTHS: [(str, Length); 7] = [
+    ("year|years|yr|yrs", Length { months: 12, days: 0, seconds: 0 }), ("month|months", Length { months: 1, days: 0, seconds: 0 }), ("week|weeks|wk|wks", Length { months: 0, days: 7, seconds: 0 }),
+    ("fortnight|fortnights", Length { months: 0, days: 14, seconds: 0 }), ("day|days", Length { months: 0, days: 1, seconds: 0 }), ("hour|hours|hr|hrs", Length { months: 0, days: 0, seconds: 3600 }),
+    ("minute|minutes|min|mins", Length { months: 0, days: 0, seconds: 60 }),
+]
+
 /// Reads `3 weeks`, `1 year 2 months`, `a week`.
-priv fn length_at(words: [str], at: u64) -> Option<Length> {
-    let out = Length { months: 0, days: 0, seconds: 0, next: at }
-    let i = at
-    while i + 1 < words.len() {
-        let w = words[i]
-        if w == "and" && i > at {
-            i += 1
-            continue
+pub fn Reader.length(mut r: Reader) -> Option<Length> {
+    let out = Length { months: 0, days: 0, seconds: 0 }
+    let start = r.at
+    loop {
+        let before = r.at
+        if before > start { let _ = r.eat("and") }
+        let w = r.word()
+        let unit = r.word()
+        let count: i64 = if one_of(w, "a|an|one") { 1 } else { small_number(w) ?? -1 }
+        let known = count >= 0 && !unit.is_empty()
+        if known {
+            known = false
+            for (names, l) in LENGTHS {
+                if !one_of(unit, names) { continue }
+                out = Length { months: out.months + count * l.months, days: out.days + count * l.days, seconds: out.seconds + count * l.seconds }
+                known = true
+            }
         }
-        let count: i64 = if w == "a" || w == "an" || w == "one" { 1 } else { small_number(w) ?? -1 }
-        if count < 0 { break }
-        match words[i + 1] {
-            "year" | "years" | "yr" | "yrs" => out.months += count * 12,
-            "month" | "months" => out.months += count,
-            "week" | "weeks" | "wk" | "wks" => out.days += count * 7,
-            "fortnight" | "fortnights" => out.days += count * 14,
-            "day" | "days" => out.days += count,
-            "hour" | "hours" | "hr" | "hrs" => out.seconds += count * 3600,
-            "minute" | "minutes" | "min" | "mins" => out.seconds += count * 60,
-            _ => break,
+        if !known {
+            r.at = before
+            return if before == start { .None } else { .Some(out) }
         }
-        i += 2
-        out.next = i
     }
-    if out.next == at { .None } else { .Some(out) }
 }
 
 /// Moves by whole months first, then days, staying inside years 1 to 9999.
 priv fn moved(day: i64, l: Length, back: bool) -> Option<i64> {
     let sign: i64 = if back { -1 } else { 1 }
     if l.months > 120000 { return .None }
-    let .Some(d) = std.time.add_months_checked(std.time.civil_from_days(day), sign * l.months) else { return .None }
-    let out = std.time.days_from_civil(d) + sign * l.days
+    let out = std.time.days_from_civil(std.time.add_months_checked(std.time.civil_from_days(day), sign * l.months)?) + sign * l.days
     if out < FIRST_DAY || out > LAST_DAY { .None } else { .Some(out) }
 }
 
-priv fn counted(n: i64, one: str) -> str {
-    if n == 1 { return "1 $one" }
-    "${bloodshed.calc.Num.from_u64(n.to_u64()).text()} ${one}s"
-}
+priv fn counted(n: i64, one: str) -> str { "${bloodshed.calc.Num.from_u64(n.to_u64()).text()} $one${if n == 1 { "" } else { "s" }}" }
+
+/// `3 weeks, 2 days`.
+priv fn in_weeks(days: i64) -> str { "${counted(days / 7, "week")}${if days % 7 == 0 { "" } else { ", ${counted(days % 7, "day")}" }}" }
 
 /// `In 21 days (3 weeks)`, `5 days ago`, `Today`.
-priv fn relative(day: i64, today: i64) -> str {
-    let gap = day - today
-    if gap == 0 { return "Today" }
-    if gap == 1 { return "Tomorrow" }
-    if gap == -1 { return "Yesterday" }
+priv fn relative(gap: i64) -> str {
     let size = gap.abs()
-    let text = counted(size, "day")
-    if size >= 14 {
-        text.push(" (${counted(size / 7, "week")}")
-        if size % 7 != 0 { text.push(", ${counted(size % 7, "day")}") }
-        text.push(")")
-    }
+    if size == 0 { return "Today" }
+    if size == 1 { return if gap > 0 { "Tomorrow" } else { "Yesterday" } }
+    let text = "${counted(size, "day")}${if size < 14 { "" } else { " (${in_weeks(size)})" }}"
     if gap > 0 { "In $text" } else { "$text ago" }
 }
 
-priv fn iso(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
-
-priv fn day_answer(day: i64, today: i64) -> bloodshed.tools.Answer {
-    bloodshed.tools.Answer { title: day_text(day, true), subtitle: relative(day, today), copy: iso(day) }
+priv fn day_answer(day: i64, m: Moment) -> bloodshed.tools.Answer {
+    bloodshed.tools.Answer { title: day_text(day), subtitle: relative(day - m.today()), copy: written(day * DAY, "%F") }
 }
 
 /// `in 3 weeks`, `3 weeks ago`, `5 days after 10 may`, `10 may + 5 days`, `25 dec 2027`.
-priv fn calendar(words: [str], m: Moment) -> Option<bloodshed.tools.Answer> {
-    let n = words.len()
+priv fn calendar(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
     let today = m.today()
-    let lead: u64 = if words[0] == "in" { 1 } else { 0 }
-    if length_at(words, lead) is .Some(l) { return shifted(words, lead, l, m) }
-    let .Some(found) = date_at(words, 0, today, .Ahead) else { return .None }
-    if found.next == n { return if found.firm { .Some(day_answer(found.day, today)) } else { .None } }
-    let sign = words[found.next]
-    let back = sign == "-" || sign == "minus"
-    if !back && sign != "+" && sign != "plus" { return .None }
-    let .Some(l) = length_at(words, found.next + 1) else { return .None }
-    if l.next != n || l.seconds != 0 { return .None }
-    let .Some(day) = moved(found.day, l, back) else { return .None }
-    .Some(day_answer(day, today))
-}
-
-/// A length first: `in 3 weeks`, `3 weeks ago`, `5 days before 10 may`.
-priv fn shifted(words: [str], lead: u64, l: Length, m: Moment) -> Option<bloodshed.tools.Answer> {
-    let n = words.len()
-    let today = m.today()
-    let rest = joined(words, l.next, n)
-    let back = lead == 0 && (rest == "ago" || rest == "earlier")
-    let ahead = lead == 1 && rest.is_empty() || lead == 0 && (rest == "from now" || rest == "from today" || rest == "later")
-    if back || ahead {
-        let .Some(day) = moved(today, l, back) else { return .None }
-        if l.seconds == 0 { return .Some(day_answer(day, today)) }
-        let clock = wrapped(m.now + m.offset, DAY)
-        let local = day * DAY + clock + (if back { -l.seconds } else { l.seconds })
-        let landed = std.i64.div_floor(local, DAY)
-        if landed < FIRST_DAY || landed > LAST_DAY { return .None }
-        let title = clock_text(local, false)
-        return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: "${clock_text(local, true)}, ${day_text(landed, true)}" })
+    let lead = r.eat("in")
+    if r.length() is .Some(l) {
+        let back = !lead && one_of(r.rest(), "ago|earlier")
+        if back || (if lead { r.done() } else { one_of(r.rest(), "from now|from today|later") }) {
+            let day = moved(today, l, back)?
+            if l.seconds == 0 { return .Some(day_answer(day, m)) }
+            let local = day * DAY + wrapped(m.now + m.offset, DAY) + (if back { -l.seconds } else { l.seconds })
+            if local < FIRST_DAY * DAY || local >= (LAST_DAY + 1) * DAY { return .None }
+            return .Some(bloodshed.tools.Answer.of(clock_text(local, false), "${clock_text(local, true)}, ${day_text(std.i64.div_floor(local, DAY))}"))
+        }
+        let before = r.eat("before")
+        if lead || l.seconds != 0 || !before && !r.eat("after|from") { return .None }
+        let day = r.date(today, .Ahead)?
+        return if r.done() { .Some(day_answer(moved(day, l, before)?, m)) } else { .None }
     }
-    if lead == 1 || l.seconds != 0 || l.next >= n { return .None }
-    let link = words[l.next]
-    if link != "after" && link != "before" && link != "from" { return .None }
-    let .Some(found) = date_at(words, l.next + 1, today, .Ahead) else { return .None }
-    if found.next != n { return .None }
-    let .Some(day) = moved(found.day, l, link == "before") else { return .None }
-    .Some(day_answer(day, today))
+    if lead { return .None }
+    let day = r.date(today, .Ahead)?
+    if r.done() { return if r.firm { .Some(day_answer(day, m)) } else { .None } }
+    let back = r.eat("-|minus")
+    if !back && !r.eat("+|plus") { return .None }
+    let l = r.length()?
+    if r.done() && l.seconds == 0 { .Some(day_answer(moved(day, l, back)?, m)) } else { .None }
 }
 
 /// `days until 25 dec`, `how many weeks since 1 jan 2020`, `days between 1 may and 9 jun`.
-priv fn span(words: [str], m: Moment) -> Option<bloodshed.tools.Answer> {
-    let n = words.len()
+priv fn span(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
     let today = m.today()
-    let at: u64 = if n > 2 && words[0] == "how" && words[1] == "many" { 2 } else { 0 }
-    let unit = words[at]
-    if unit != "days" && unit != "weeks" && unit != "months" && unit != "years" && unit != "hours" { return .None }
-    at += 1
-    while at < n && (words[at] == "left" || words[at] == "are" || words[at] == "there" || words[at] == "is" || words[at] == "it") { at += 1 }
-    if at >= n { return .None }
-    let verb = words[at]
-    at += 1
-    if verb == "between" || verb == "from" {
-        let .Some(first) = date_at(words, at, today, .Ahead) else { return .None }
-        if first.next >= n { return .None }
-        let link = words[first.next]
-        if link != "and" && link != "to" && link != "until" { return .None }
-        let .Some(second) = date_at(words, first.next + 1, first.day, .Ahead) else { return .None }
-        if second.next != n { return .None }
-        return .Some(gap_answer(unit, first.day, second.day, 0, "From ${day_text(first.day, true)} to ${day_text(second.day, true)}"))
+    if r.eat("how") && !r.eat("many") { return .None }
+    let unit = r.word()
+    if !one_of(unit, "days|weeks|months|years|hours") { return .None }
+    while r.eat("left|are|there|is|it") {}
+    if r.eat("between|from") {
+        let a = r.date(today, .Ahead)?
+        if !r.eat("and|to|until") { return .None }
+        let b = r.date(a, .Ahead)?
+        return if r.done() { .Some(gap_answer(unit, a, b, 0, "From ${day_text(a)} to ${day_text(b)}")) } else { .None }
     }
-    let since = verb == "since"
-    if !since && verb != "until" && verb != "till" && verb != "til" && verb != "to" && verb != "before" { return .None }
-    let .Some(found) = date_at(words, at, today, if since { .Behind } else { .Ahead }) else { return .None }
-    if found.next != n || since && found.day > today || !since && found.day < today { return .None }
+    let since = r.eat("since")
+    if !since && !r.eat("until|till|til|to|before") { return .None }
+    let day = r.date(today, if since { .Behind } else { .Ahead })?
+    if !r.done() || since && day > today || !since && day < today { return .None }
     // Hours run from midnight at the start of the named day to the hour it is now.
     let spent = wrapped(m.now + m.offset, DAY) / 3600
-    let note = day_text(found.day, true)
-    .Some(if since { gap_answer(unit, found.day, today, spent, "Since $note") } else { gap_answer(unit, today, found.day, -spent, "Until $note") })
+    .Some(gap_answer(unit, day, today, if since { spent } else { -spent }, "${if since { "Since" } else { "Until" }} ${day_text(day)}"))
 }
 
 priv fn gap_answer(unit: str, a: i64, b: i64, extra_hours: i64, note: str) -> bloodshed.tools.Answer {
-    let first = std.num.min(a, b)
-    let last = std.num.max(a, b)
-    let days = last - first
-    let title: str = ""
-    let count = days
-    if unit == "weeks" {
-        count = days / 7
-        title = counted(count, "week")
-        if days % 7 != 0 { title.push(", ${counted(days % 7, "day")}") }
-    } else if unit == "hours" {
-        count = std.num.max(days * 24 + extra_hours, 0)
-        title = counted(count, "hour")
-    } else if unit == "days" {
-        title = counted(count, "day")
-    } else {
-        let p = std.time.civil_from_days(first)
-        let q = std.time.civil_from_days(last)
-        let whole = (q.year.to_i64() - p.year.to_i64()) * 12 + q.month.to_i64() - p.month.to_i64()
-        if std.time.days_from_civil(std.time.add_months(p, whole)) > last { whole -= 1 }
-        let rest = last - std.time.days_from_civil(std.time.add_months(p, whole))
-        let years = if unit == "years" { whole / 12 } else { 0 }
-        let months = whole - years * 12
-        let parts: Vec<str> = []
-        if years > 0 { parts.push(counted(years, "year")) }
-        if months > 0 { parts.push(counted(months, "month")) }
-        if rest > 0 || parts.is_empty() { parts.push(counted(rest, "day")) }
-        title = std.text.join(parts, ", ")
-        count = if unit == "years" { years } else { whole }
+    let days = (b - a).abs()
+    let (count, title) = match unit {
+        "days" => (days, counted(days, "day")),
+        "weeks" => (days / 7, in_weeks(days)),
+        "hours" => {
+            let hours = std.num.max(days * 24 + extra_hours, 0)
+            (hours, counted(hours, "hour"))
+        },
+        _ => {
+            let p = std.time.civil_from_days(std.num.min(a, b))
+            let q = std.time.civil_from_days(std.num.max(a, b))
+            let whole = (q.year.to_i64() - p.year.to_i64()) * 12 + q.month.to_i64() - p.month.to_i64()
+            if std.time.days_from_civil(std.time.add_months(p, whole)) > std.num.max(a, b) { whole -= 1 }
+            let rest = std.num.max(a, b) - std.time.days_from_civil(std.time.add_months(p, whole))
+            let years = if unit == "years" { whole / 12 } else { 0 }
+            let parts: Vec<str> = []
+            for (n, one) in [(years, "year"), (whole - years * 12, "month"), (rest, "day")] {
+                if n > 0 || one == "day" && parts.is_empty() { parts.push(counted(n, one)) }
+            }
+            (if unit == "years" { years } else { whole }, std.text.join(parts, ", "))
+        },
     }
     bloodshed.tools.Answer { title, subtitle: note.clone(), copy: "$count" }
 }
 
 // Unix time.
 
-priv fn now_stamp(m: Moment) -> bloodshed.tools.Answer {
-    bloodshed.tools.Answer { title: "${m.now}", subtitle: "Seconds since 1 January 1970 UTC, now", copy: "${m.now}" }
-}
-
-priv fn stamp(words: [str], m: Moment) -> Option<bloodshed.tools.Answer> {
-    let n = words.len()
-    let first = words[0]
-    let last = words[n - 1]
-    let named = first == "unix" || first == "epoch" || first == "timestamp"
-    if n == 1 && first == "timestamp" { return .Some(now_stamp(m)) }
-    if n == 2 && named && (last == "now" || first != "timestamp" && (last == "time" || last == "timestamp")) { return .Some(now_stamp(m)) }
-    let at: u64 = if !named { 0 } else if n > 2 && (words[1] == "time" || words[1] == "timestamp") { 2 } else { 1 }
-    if at >= n { return .None }
-    if from_stamp(words[at], joined(words, at + 1, n), named, m) is .Some(a) { return .Some(a.clone()) }
+priv fn stamp(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
+    let bare = r.peek() == "timestamp"
+    let named = r.eat("unix|epoch|timestamp")
+    let time = named && !bare && r.eat("time|timestamp")
+    if r.done() && !bare && !time { return .None }
+    if !r.done() && from_stamp(r, named, m) is .Some(a) { return .Some(a.clone()) }
     // `2025-01-01 to unix`, `unix 25 dec 2026 15:00`, `now in unix`
-    let link = if n > 2 { words[n - 2].clone() } else { "" }
-    let asks = (last == "unix" || last == "epoch" || last == "timestamp") && (link == "to" || link == "in" || link == "as")
+    let n = r.words.len()
+    let asks = n > 2 && one_of(r.words[n - 1], "unix|epoch|timestamp") && one_of(r.words[n - 2], "to|in|as")
     if !asks && !named { return .None }
-    let asked: Vec<str> = []
-    for i in at..(if asks { n - 2 } else { n }) { asked.push(words[i].clone()) }
-    if asked.len() == 1 && asked[0] == "now" { return .Some(now_stamp(m)) }
-    to_stamp(asked, m)
+    if asks { r.words.truncate(n - 2) }
+    if r.done() || r.rest() == "now" {
+        return .Some(bloodshed.tools.Answer.of("${m.now}", "Seconds since 1 January 1970 UTC, now"))
+    }
+    let day = r.date(m.today(), .Ahead)?
+    let _ = r.eat("at|t")
+    let clock = if r.done() { Clock { seconds: 0, twelve: false } } else { r.clock()? }
+    let zone = if r.done() { here(m) } else { place(r.rest(), false)? }
+    let local = day * DAY + clock.seconds
+    let utc = to_utc(zone.zone, local)
+    .Some(bloodshed.tools.Answer.of("$utc", "${day_text(day)}, ${clock_text(local, clock.twelve)} ${described(zone.zone.offset_at(utc), zone)}"))
 }
 
 /// `1735689600`, or thirteen digits for milliseconds.
-priv fn from_stamp(digits: str, tail: str, named: bool, m: Moment) -> Option<bloodshed.tools.Answer> {
-    if digits.len() > 13 { return .None }
-    for i in 0..digits.len() {
-        if !std.text.is_ascii_digit(digits.byte(i)) { return .None }
-    }
-    let asks = tail == "to date" || tail == "in utc" || tail == "to utc" || tail == "as date"
-    if !tail.is_empty() && !asks { return .None }
-    let value = std.text.parse_u64(digits) ?? 0
+priv fn from_stamp(r: Reader, named: bool, m: Moment) -> Option<bloodshed.tools.Answer> {
+    let digits = r.peek()
+    if digits.len() > 13 || std.text.skip_bytes(digits, 0, { b => std.text.is_ascii_digit(b) }) < digits.len() { return .None }
+    let tail = r.rest()
+    let asks = one_of(tail, "$digits to date|$digits in utc|$digits to utc|$digits as date")
+    if tail != digits && !asks { return .None }
     let millis = digits.len() > 11
-    let secs = (if millis { value / 1000 } else { value }).to_i64()
+    let secs = (std.text.parse_i64(digits) ?? 0) / (if millis { 1000 } else { 1 })
     // Ten digits could be a phone number, so keep to 2001 through 2100 unless asked by name.
     if !named && !asks && (digits.len() != 10 && digits.len() != 13 || secs < 1000000000 || secs > 4102444800) { return .None }
-    let local = secs + m.offset
-    let day = iso(std.i64.div_floor(secs, DAY))
-    let clock = clock_seconds(secs)
-    let zone = if m.offset == 0 { "UTC" } else { "your time" }
-    let note = if millis { ", from milliseconds" } else { "" }
     .Some(bloodshed.tools.Answer {
-        title: "${day_text(std.i64.div_floor(local, DAY), true)}, ${clock_seconds(local)}",
-        subtitle: "In $zone  ·  $day $clock UTC$note",
-        copy: "${day}T${clock}Z",
-    })
-}
-
-priv fn to_stamp(asked: [str], m: Moment) -> Option<bloodshed.tools.Answer> {
-    let .Some(found) = date_at(asked, 0, m.today(), .Ahead) else { return .None }
-    let next = found.next
-    if next < asked.len() && (asked[next] == "at" || asked[next] == "t") { next += 1 }
-    let seconds: i64 = 0
-    let twelve = false
-    if next < asked.len() {
-        let .Some(clock) = clock_at(asked, next) else { return .None }
-        seconds = clock.seconds
-        twelve = clock.twelve
-        next = clock.next
-    }
-    let zone = here(m)
-    if next < asked.len() {
-        let .Some(named) = place(asked, next, asked.len(), false) else { return .None }
-        zone = named.clone()
-    }
-    let local = found.day * DAY + seconds
-    let utc = to_utc(zone.zone, local)
-    .Some(bloodshed.tools.Answer {
-        title: "$utc",
-        subtitle: "${day_text(found.day, true)}, ${clock_text(local, twelve)} ${described(zone.zone.offset_at(utc), zone)}",
-        copy: "$utc",
+        title: written(secs + m.offset, "%A, %e %B %Y, %T"),
+        subtitle: "In ${if m.offset == 0 { "UTC" } else { "your time" }}  ·  ${written(secs, "%F %T UTC")}${if millis { ", from milliseconds" } else { "" }}",
+        copy: written(secs, "%FT%TZ"),
     })
 }

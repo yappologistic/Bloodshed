@@ -390,9 +390,9 @@ pub fn ask(q: str) -> bloodshed.rank.Query {
     bloodshed.rank.compile(std.text.from_utf8_lossy(out))
 }
 
-/// The best files for `q`. `serial` names this set of files for the memo.
-pub fn search(f: Files, serial: u64, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut memo: bloodshed.index.Memo) {
-    bloodshed.index.search(f.ix, serial, q, boosts, mut top, mut memo)
+/// The best files for `q`.
+pub fn search(f: Files, q: bloodshed.rank.Query, boosts: [bloodshed.index.Boost], mut top: bloodshed.index.Top, mut later: bloodshed.index.Later) {
+    bloodshed.index.search(f.ix, q, boosts, mut top, mut later)
     if q.terms.len() > 1 { by_place(f, q, boosts, mut top) }
 }
 

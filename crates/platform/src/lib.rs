@@ -5,7 +5,6 @@ use bloodshed_engine::{Record, Rect};
 use std::path::PathBuf;
 
 pub mod secret;
-#[cfg(unix)]
 mod shared;
 
 #[cfg(target_os = "linux")]
@@ -43,6 +42,13 @@ pub type Result<T> = std::result::Result<T, Failure>;
 /// processor loads no graphics driver. Whatever the platform starts is kept from inheriting it.
 pub const NO_DRIVER: &str = "/nonexistent/bloodshed-draws-on-the-processor.json";
 pub const DRIVER_VARIABLES: [&str; 2] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"];
+
+/// Gives a program we are about to start the user's own environment, without what our start put in.
+pub fn clean(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(target_os = "linux")]
+    linux::env::clean(command);
+    command
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {

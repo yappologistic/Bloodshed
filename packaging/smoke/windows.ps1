@@ -32,6 +32,20 @@ function Ctl([string[]]$Words) {
   if (-not $p.WaitForExit(20000)) { $p.Kill(); throw "bloodshed $Words did not return" }
   [pscustomobject]@{ Code = $p.ExitCode; Text = $text.Result.Trim(); Problem = $problem.Result.Trim() }
 }
+# Asks for the window and says what the command answered and when the window and its picture came. Looks
+# on after the limit, because a slow window and one that never comes have different causes.
+function Back {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $answer = Ctl 'ctl', 'show'
+  $offset = $clock.ElapsedMilliseconds
+  Write-Host "ctl show: exit code $($answer.Code) after $offset ms. $($answer.Text) $($answer.Problem)"
+  $shown, $drawn = [Desk]::Appear($process.Id, 24, 40000)
+  if ($shown -lt 0) { throw 'the window never came back' }
+  if ($drawn -lt 0) { throw "the window came back after $($shown + $offset) ms and stayed blank" }
+  Write-Host "back after $($shown + $offset) ms, its picture $($drawn - $shown) ms later"
+  if ($answer.Code -ne 0) { throw 'ctl show failed' }
+  if ($drawn + $offset -gt 5000) { throw "the window took $($drawn + $offset) ms to come back; 5000 is the most" }
+}
 function Window { [Desk]::Window($script:process.Id) }
 
 $process = $null; $video = $null
@@ -51,6 +65,7 @@ try {
 
   Say 'start'
   $clock = [Diagnostics.Stopwatch]::StartNew()
+  $env:RUNE_GPU_LOG = '1' # Which adapter draws goes into the app's log.
   $process = Start-Process $App -PassThru -RedirectStandardError "$Out\app.log" -RedirectStandardOutput "$Out\app.out.log"
   $null = $process.Handle # Without this, PowerShell forgets the exit code.
   $offset = $clock.ElapsedMilliseconds
@@ -72,7 +87,7 @@ try {
   $answer = Ctl 'ctl', 'query', '2+2'
   $answer.Text | Tee-Object "$Out\query.txt"
   if ($answer.Code -ne 0 -or $answer.Text -notmatch '4') { throw "2+2 has no answer. $($answer.Problem)" }
-  (New-Object -ComObject WScript.Shell).SendKeys('12*12')
+  (New-Object -ComObject WScript.Shell).SendKeys('^a{BACKSPACE}12*12')
   Start-Sleep 1
   [Desk]::Shot("$Out\typed.png")
 
@@ -84,10 +99,19 @@ try {
   Start-Sleep 4
   $process.Refresh(); $used = [math]::Round(($process.TotalProcessorTime - $before).TotalMilliseconds)
   Write-Host "hidden: $memory MB in memory, $used ms of CPU in 4 s"
-  $null = Ctl 'ctl', 'show'
-  WaitFor -Seconds 5 -What 'the window returns' -Done { -not (Window).IsEmpty }
+  Back
   Start-Sleep 1
   [Desk]::Shot("$Out\again.png")
+
+  Say 'show and hide in a hurry'
+  foreach ($word in 'hide', 'show', 'hide', 'show', 'hide', 'show', 'hide') { $null = Ctl 'ctl', $word }
+  WaitFor -Seconds 5 -What 'the window stays hidden' -Done { (Window).IsEmpty }
+  Start-Sleep 1
+  if (-not (Window).IsEmpty) { throw 'hide was asked last, and the window is there' }
+  foreach ($word in 'show', 'hide', 'show', 'hide') { $null = Ctl 'ctl', $word }
+  Back
+  Start-Sleep 1
+  if ((Window).IsEmpty) { throw 'show was asked last, and the window is gone' }
 
   Say 'quit'
   $clock.Restart()

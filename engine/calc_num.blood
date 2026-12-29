@@ -30,7 +30,9 @@ pub fn Num.is_neg(n: Num) -> bool { match n { .Exact(r) => r.is_neg(), .Real(x) 
 pub fn Num.neg(n: Num) -> Num { match n { .Exact(r) => .Exact(r.neg()), .Real(x) => .Real(-x) } }
 
 /// Keeps `r` exact while it is small enough to stay fast.
-priv fn settle(move r: rational.Rational) -> Num { if r.num().bit_len() > MAX_BITS || r.den().bit_len() > MAX_BITS { .Real(r.to_f64()) } else { .Exact(r) } }
+priv fn settle(move r: rational.Rational) -> Num {
+    if r.num().bit_len() > MAX_BITS || r.den().bit_len() > MAX_BITS { .Real(r.to_f64()) } else { .Exact(r) }
+}
 
 pub fn Num.add(a: Num, b: Num) -> Num {
     if a is .Exact(x) && b is .Exact(y) { return settle(x.add(y)) }

@@ -3,13 +3,17 @@
 //! Each call opens its own connection, which takes well under a millisecond on a local socket and
 //! leaves nothing behind that could wake the hidden app.
 
-use crate::shared::{meet, outside};
+use super::limit::{Alarm, hang_up, reach};
+use crate::shared::{Edges, beside_panels, meet, outside};
 use crate::{Bitmap, Display, Failure, Record, Rect, Result, flag};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{self, Atom, AtomEnum, ConnectionExt, Window};
 use x11rb::protocol::{randr, screensaver, xtest};
-use x11rb::rust_connection::RustConnection;
+use x11rb::reexports::x11rb_protocol::parse_display::{ConnectAddress, parse_display};
+use x11rb::reexports::x11rb_protocol::xauth::get_auth;
+use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -33,30 +37,44 @@ struct X {
     conn: RustConnection,
     root: Window,
     atoms: Atoms,
+    _alarm: Alarm,
 }
 
-/// The edges a frame or a shadow adds around the client area.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Edges {
-    left: i64,
-    right: i64,
-    top: i64,
-    bottom: i64,
-}
-impl Edges {
-    fn from(v: &[u32]) -> Option<Self> {
-        let [left, right, top, bottom] = *v else { return None };
-        Some(Self { left: left.into(), right: right.into(), top: top.into(), bottom: bottom.into() })
+/// As `x11rb::connect` does it, but no server can keep us waiting.
+fn dial() -> std::result::Result<(RustConnection, Window, Alarm), Box<dyn std::error::Error>> {
+    let display = parse_display(None)?;
+    let mut failed = None;
+    for address in display.connect_instruction() {
+        let reached = match &address {
+            ConnectAddress::Socket(path) => {
+                reach(Path::new(path)).and_then(|(stream, alarm)| Ok((DefaultStream::from_unix_stream(stream)?, alarm)))
+            }
+            // Here the network gives up by itself.
+            _ => DefaultStream::connect(&address).and_then(|found| {
+                let alarm = hang_up(&found.0)?;
+                Ok((found, alarm))
+            }),
+        };
+        match reached {
+            Ok(((stream, (family, address)), alarm)) => {
+                let (name, data) = get_auth(family, &address, display.display).ok().flatten().unwrap_or_default();
+                let screen = display.screen.into();
+                let conn = RustConnection::connect_to_stream_with_auth_info(stream, screen, name, data)?;
+                let root = conn.setup().roots[screen].root;
+                return Ok((conn, root, alarm));
+            }
+            // The first way is the usual one, so its reason is the useful one.
+            Err(e) => _ = failed.get_or_insert(e),
+        }
     }
+    Err(failed.map_or("DISPLAY names no server".into(), Into::into))
 }
 
 impl X {
     fn open() -> Result<Self> {
-        let (conn, screen) =
-            x11rb::connect(None).map_err(|e| Failure::Failed(format!("Could not reach the X server: {e}")))?;
-        let root = conn.setup().roots[screen].root;
+        let (conn, root, alarm) = dial().map_err(|e| Failure::Failed(format!("Could not reach the X server: {e}")))?;
         let atoms = Atoms::new(&conn).map_err(broken)?.reply().map_err(broken)?;
-        Ok(Self { conn, root, atoms })
+        Ok(Self { conn, root, atoms, _alarm: alarm })
     }
 
     fn numbers(&self, window: Window, property: Atom) -> Vec<u32> {
@@ -172,19 +190,18 @@ impl X {
 
     /// What the frame adds outside the client area, and what an invisible shadow takes up inside it.
     fn edges(&self, window: Window) -> (Edges, Edges) {
-        let of = |atom| Edges::from(&self.numbers(window, atom)).unwrap_or_default();
+        let of = |atom| match self.numbers(window, atom)[..] {
+            [left, right, top, bottom] => {
+                Edges { left: left.into(), right: right.into(), top: top.into(), bottom: bottom.into() }
+            }
+            _ => Edges::default(),
+        };
         (of(self.atoms._NET_FRAME_EXTENTS), of(self.atoms._GTK_FRAME_EXTENTS))
     }
 
     fn frame(&self, window: Window) -> Result<Rect> {
-        let c = self.client(window)?;
-        let (f, s) = self.edges(window);
-        Ok(Rect {
-            x: c.x - f.left + s.left,
-            y: c.y - f.top + s.top,
-            w: c.w + f.left + f.right - s.left - s.right,
-            h: c.h + f.top + f.bottom - s.top - s.bottom,
-        })
+        let (frame, shadow) = self.edges(window);
+        Ok(shadow.within(frame.around(self.client(window)?)))
     }
 
     fn until(&self, limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -358,9 +375,6 @@ pub fn displays() -> Result<Vec<Display>> {
     if out.is_empty() {
         out = old();
     }
-    if !out.iter().any(|d| d.primary) {
-        out[0].primary = true;
-    }
 
     // GNOME says it outright, per monitor.
     let current = x.numbers(x.root, x.atoms._NET_CURRENT_DESKTOP).first().copied().unwrap_or(0) as usize;
@@ -382,9 +396,7 @@ pub fn displays() -> Result<Vec<Display>> {
             display.work_area = area;
             continue;
         }
-        for strut in &struts {
-            display.work_area = without(display.work_area, display.frame, strut, whole);
-        }
+        display.work_area = beside_panels(display.frame, whole, &struts);
         // One rectangle for all monitors together is only exact when there is one.
         if let (true, Some(area)) = (single, areas.get(current).or(areas.first())) {
             display.work_area = meet(*area, display.work_area).unwrap_or(display.work_area);
@@ -400,36 +412,6 @@ fn strut(x: &X, window: Window, whole: Rect) -> Option<[i64; 12]> {
     }
     let [l, r, t, b] = <[u32; 4]>::try_from(x.numbers(window, x.atoms._NET_WM_STRUT)).ok()?.map(i64::from);
     Some([l, r, t, b, 0, whole.h - 1, 0, whole.h - 1, 0, whole.w - 1, 0, whole.w - 1])
-}
-
-/// Cuts a panel's reserved strip out of `area`. Strips are measured from the edges of the whole
-/// screen, so one counts for a monitor only where it reaches into it from that monitor's side.
-fn without(area: Rect, monitor: Rect, s: &[i64; 12], whole: Rect) -> Rect {
-    let strips = [
-        Rect { x: 0, y: s[4], w: s[0], h: s[5] - s[4] + 1 },
-        Rect { x: whole.w - s[1], y: s[6], w: s[1], h: s[7] - s[6] + 1 },
-        Rect { x: s[8], y: 0, w: s[9] - s[8] + 1, h: s[2] },
-        Rect { x: s[10], y: whole.h - s[3], w: s[11] - s[10] + 1, h: s[3] },
-    ];
-    let mut out = area;
-    for (side, strip) in strips.into_iter().enumerate() {
-        let Some(cut) = meet(strip, monitor) else { continue };
-        let (right, bottom) = (out.x + out.w, out.y + out.h);
-        match side {
-            0 if cut.w < monitor.w => {
-                out.x = out.x.max(cut.x + cut.w);
-                out.w = right - out.x;
-            }
-            1 if cut.w < monitor.w => out.w = right.min(cut.x) - out.x,
-            2 if cut.h < monitor.h => {
-                out.y = out.y.max(cut.y + cut.h);
-                out.h = bottom - out.y;
-            }
-            3 if cut.h < monitor.h => out.h = bottom.min(cut.y) - out.y,
-            _ => {}
-        }
-    }
-    out
 }
 
 /// Desktops publish the scale people chose as a font density: 192 means twice the size.
@@ -589,7 +571,7 @@ pub fn paste() -> Result<()> {
     Ok(())
 }
 
-/// Keeps a bare X server from blanking. It lasts as long as this connection.
+/// Keeps a bare X server from blanking. It lasts as long as this connection, which has no alarm.
 pub struct NoBlanking {
     _conn: RustConnection,
 }
@@ -620,13 +602,13 @@ mod tests {
         let (left, right, whole) = (r(0, 0, 1920, 1080), r(1920, 0, 1280, 1024), r(0, 0, 3200, 1080));
         let bar = [0, 0, 0, 40, 0, 0, 0, 0, 0, 0, 0, 1919];
         let dock = [0, 64, 0, 0, 0, 0, 0, 1023, 0, 0, 0, 0];
-        assert_eq!(without(left, left, &bar, whole), r(0, 0, 1920, 1040));
-        assert_eq!(without(right, right, &bar, whole), right);
-        assert_eq!(without(right, right, &dock, whole), r(1920, 0, 1216, 1024));
-        assert_eq!(without(left, left, &dock, whole), left);
+        assert_eq!(beside_panels(left, whole, &[bar]), r(0, 0, 1920, 1040));
+        assert_eq!(beside_panels(right, whole, &[bar]), right);
+        assert_eq!(beside_panels(right, whole, &[dock]), r(1920, 0, 1216, 1024));
+        assert_eq!(beside_panels(left, whole, &[dock]), left);
         // A bar under the shorter monitor is measured from the bottom of the whole screen.
         let low = [0, 0, 0, 56 + 30, 0, 0, 0, 0, 0, 0, 1920, 3199];
-        assert_eq!(without(right, right, &low, whole), r(1920, 0, 1280, 994));
+        assert_eq!(beside_panels(right, whole, &[low]), r(1920, 0, 1280, 994));
     }
 
     #[test]

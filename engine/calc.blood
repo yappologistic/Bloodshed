@@ -56,8 +56,12 @@ pub fn read(src: str) -> Reading fails { Fault } {
     Reading { value, steps: p.steps, bitwise: p.bitwise, sign: p.sign }
 }
 
-priv fn unexpected(src: str, at: u64) -> Fault { Fault { at, why: if at >= src.len() { "The expression ends early" } else { "Did not expect “${src[at..std.text.next_grapheme(src, at)]}”" } } }
-priv fn unclosed(src: str, at: u64, opened: u64) -> Fault { if at >= src.len() { Fault { at: opened, why: "This bracket is never closed" } } else { unexpected(src, at) } }
+priv fn unexpected(src: str, at: u64) -> Fault {
+    Fault { at, why: if at >= src.len() { "The expression ends early" } else { "Did not expect “${src[at..std.text.next_grapheme(src, at)]}”" } }
+}
+priv fn unclosed(src: str, at: u64, opened: u64) -> Fault {
+    if at >= src.len() { Fault { at: opened, why: "This bracket is never closed" } } else { unexpected(src, at) }
+}
 
 /// The byte at `i`, or zero past the end.
 priv fn peek(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
@@ -130,7 +134,9 @@ priv fn binary(mut p: Parser, s: str, level: u64) -> Num fails { Fault } {
         if level == TIGHTEST && share && eat(mut p, s, "of") { found = .Some(.Of) }
         for (l, token, op) in OPERATORS { if found is .None && l == level && eat(mut p, s, token) { found = .Some(op) } }
         // `2pi`, `3(4 + 5)`, `(1 + 2)(3 + 4)`.
-        if found is .None && level == TIGHTEST && !share && (peek(s, at) == '(' || peek_name(s, at) || std.text.matches_at(s, at, "√")) { found = .Some(.Implied) }
+        if found is .None && level == TIGHTEST && !share && (peek(s, at) == '(' || peek_name(s, at) || std.text.matches_at(s, at, "√")) {
+            found = .Some(.Implied)
+        }
         let .Some(op) = found else { return left }
         let right = if op == .Implied { power(mut p, s)? } else { binary(mut p, s, level + 1)? }
         // `120 + 8%` means 8% of the 120; `5% + 3%` is still a percentage, and so is half of a half.

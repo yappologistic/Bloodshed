@@ -1,13 +1,12 @@
 //! Short, blocking D-Bus conversations. Nothing stays connected between calls, so nothing wakes
 //! the process while it is hidden.
 
+use super::limit::{LIMIT, within};
 use crate::{Failure, Result};
 use futures_core::Stream;
 use serde::ser::Serialize;
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex};
-use std::task::{Poll, Waker};
 use std::time::Duration;
 use zbus::{Connection, DynamicType, Message, Variant, block_on, connection::Builder};
 
@@ -20,19 +19,16 @@ pub enum Bus {
 pub type Options<'a> = HashMap<&'a str, Variant<'a>>;
 
 pub async fn connect(bus: Bus, patience: Duration) -> Result<Connection> {
-    let builder = match bus {
-        Bus::Session => Builder::session(),
-        Bus::System => Builder::system(),
+    let (builder, name) = match bus {
+        Bus::Session => (Builder::session(), "session"),
+        Bus::System => (Builder::system(), "system"),
     };
-    builder.method_timeout(patience).build().await.map_err(|e| {
-        Failure::Failed(format!(
-            "Could not reach the {} bus: {e}",
-            match bus {
-                Bus::Session => "session",
-                Bus::System => "system",
-            }
-        ))
-    })
+    let failed = |why: String| Failure::Failed(format!("Could not reach the {name} bus: {why}"));
+    // The time limit for calls does not cover the greeting.
+    match within(LIMIT, builder.method_timeout(patience).build()).await {
+        Some(bus) => bus.map_err(|e| failed(e.to_string())),
+        None => Err(failed("it does not answer.".into())),
+    }
 }
 
 /// Who to call: service, object, interface, method.
@@ -82,47 +78,5 @@ fn explain(error: zbus::Error) -> Failure {
 
 /// The next message, or `None` after `limit` without one.
 pub async fn next_within(stream: &mut zbus::MessageStream, limit: Duration) -> Option<Message> {
-    let alarm = Alarm::new(limit);
-    std::future::poll_fn(|cx| {
-        if let Poll::Ready(message) = Pin::new(&mut *stream).poll_next(cx) {
-            return Poll::Ready(message.and_then(std::result::Result::ok));
-        }
-        let mut state = alarm.0.0.lock().unwrap();
-        if state.rung {
-            return Poll::Ready(None);
-        }
-        state.waker = Some(cx.waker().clone());
-        Poll::Pending
-    })
-    .await
-}
-
-#[derive(Default)]
-struct Bell {
-    rung: bool,
-    waker: Option<Waker>,
-}
-/// Wakes a future once. The thread behind it ends as soon as the alarm is dropped.
-struct Alarm(Arc<(Mutex<Bell>, Condvar)>);
-impl Alarm {
-    fn new(limit: Duration) -> Self {
-        let shared: Arc<(Mutex<Bell>, Condvar)> = Arc::default();
-        let bell = shared.clone();
-        std::thread::spawn(move || {
-            let (state, stop) = &*bell;
-            let (mut state, _) = stop.wait_timeout_while(state.lock().unwrap(), limit, |s| !s.rung).unwrap();
-            state.rung = true;
-            if let Some(waker) = state.waker.take() {
-                waker.wake();
-            }
-        });
-        Self(shared)
-    }
-}
-impl Drop for Alarm {
-    fn drop(&mut self) {
-        let mut state = self.0.0.lock().unwrap();
-        (state.rung, state.waker) = (true, None);
-        self.0.1.notify_one();
-    }
+    within(limit, std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx))).await??.ok()
 }

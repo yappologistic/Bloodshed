@@ -221,7 +221,7 @@ fn elevated_copy(from: &Path, to: &Path) -> Result<(), String> {
         c.args(["/usr/bin/install", "-m", "644", &from, &to]);
         c
     };
-    match crate::thrift::clean(&mut command).output() {
+    match bloodshed_platform::clean(&mut command).output() {
         Ok(out) if out.status.success() => Ok(()),
         // 126 and 127 from pkexec: the prompt was dismissed, or the user may not.
         Ok(out) if cfg!(target_os = "linux") && matches!(out.status.code(), Some(126 | 127)) => Err("Admin rights were not given, so nothing changed.".into()),

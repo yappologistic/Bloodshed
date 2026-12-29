@@ -1,6 +1,6 @@
 namespace bloodshed.quicklinks
 
-priv fn tried(url: str) -> str { try { checked(url)? } catch { BadAddress { message } => "refused: $message" } }
+priv fn tried(url: str) -> str { try { checked(url)? } catch { bloodshed.settings.Invalid { message } => "refused: $message" } }
 
 test "addresses are completed and checked" {
     for (url, want) in [
@@ -17,13 +17,13 @@ test "addresses are completed and checked" {
 
 test "what is typed cannot break out of its place" {
     let c = bloodshed.snippets.Context { now_ms: 0, tz_offset_min: 0, clipboard: "", argument: "a&b=c#d/../é \"", uuid: "" }
-    assert filled("https://x.test/?q={query}&k=1", c) == "https://x.test/?q=a%26b%3Dc%23d%2F..%2F%C3%A9%20%22&k=1"
+    assert bloodshed.snippets.expand("https://x.test/?q={query}&k=1", c, true).text == "https://x.test/?q=a%26b%3Dc%23d%2F..%2F%C3%A9%20%22&k=1"
 }
 
 test "rows say what to do next" {
     let items: Vec<bloodshed.snippets.Item> = [bloodshed.snippets.Item { key: "1", name: "Example", keyword: "ex", body: "https://www.example.com/s?q={query}" }, bloodshed.snippets.Item { key: "2", name: "Home", body: "https://home.test/x" }]
-    assert rows(items, "ex")[0].subtitle == "Type ex and what to look for"
-    let typed = rows(items, "ex blood moon")
+    assert bloodshed.snippets.rows(items, "ex", bloodshed.wire.KIND_QUICKLINK)[0].subtitle == "Type ex and what to look for"
+    let typed = bloodshed.snippets.rows(items, "ex blood moon", bloodshed.wire.KIND_QUICKLINK)
     assert typed.len() == 1 && typed[0].title == "Example: blood moon" && typed[0].subtitle == "example.com"
-    assert rows(items, "home.test").len() == 1
+    assert bloodshed.snippets.rows(items, "home.test", bloodshed.wire.KIND_QUICKLINK).len() == 1
 }
