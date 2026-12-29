@@ -3,7 +3,7 @@
 use crate::api::{self, MotionChoice, QualityChoice, Settings};
 use crate::desk::{News, Slot};
 use crate::look::{self, Press, ink};
-use crate::state::{Page, State, field};
+use crate::state::{Page, State, field, refill};
 use crate::ui;
 use bloodshed_forge::Skin;
 use rune::{El, FileDialogOptions, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
@@ -787,7 +787,7 @@ fn exclude(s: &mut State, tx: &mut Tx) {
     if app.is_empty() {
         return;
     }
-    p.exclude = field("");
+    refill(&mut p.exclude, "");
     s.change(tx, |set| {
         if !set.clip_excluded.iter().any(|e| e.eq_ignore_ascii_case(&app)) {
             set.clip_excluded.push(app);

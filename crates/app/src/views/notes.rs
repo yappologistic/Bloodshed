@@ -4,7 +4,7 @@ use crate::api::{self, Note};
 use crate::desk::{News, Slot};
 use crate::host::Ask;
 use crate::look::{self, ink};
-use crate::state::{Page, State, field};
+use crate::state::{Page, State, field, refill};
 use crate::ui;
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, text};
 use serde_json::{Value, json};
@@ -169,7 +169,7 @@ fn listed(s: &mut State, mut notes: Vec<Note>) {
     if p.notes.is_empty() {
         put_blank(s);
     } else if open.is_none() {
-        p.body = field(&p.notes[0].text);
+        refill(&mut p.body, &p.notes[0].text);
     }
 }
 
@@ -258,7 +258,7 @@ fn open(s: &mut State, to: usize, tx: &mut Tx) {
         return;
     }
     p.sel = to;
-    p.body = field(&p.notes[to].text);
+    refill(&mut p.body, &p.notes[to].text);
     tx.scroll_into_view_in("notes-list", format!("note-{to}"));
     tx.focus("note-body", false);
 }
@@ -273,7 +273,7 @@ fn put_first(s: &mut State, note: Note) {
     p.notes.insert(0, note);
     p.sel = 0;
     if p.body.text != text {
-        p.body = field(&text);
+        refill(&mut p.body, &text);
     }
 }
 
@@ -299,7 +299,7 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let Some(p) = page(s) else { return true };
             let gone = p.notes.remove(sel);
             p.sel = sel.min(p.notes.len().saturating_sub(1));
-            p.body = field(p.notes.get(p.sel).map_or("", |n| &n.text));
+            refill(&mut p.body, p.notes.get(p.sel).map_or("", |n| &n.text));
             let key = gone.key.clone();
             p.gone = Some(gone);
             if p.notes.is_empty() {

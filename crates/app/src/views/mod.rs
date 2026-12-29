@@ -125,11 +125,11 @@ pub fn escape(s: &mut State, tx: &mut Tx) -> bool {
             true
         }),
         Page::Timers(q) if !q.text.is_empty() => {
-            **q = crate::state::field("");
+            crate::state::refill(q, "");
             true
         }
         Page::Color(p) if !p.query.text.is_empty() => {
-            p.query = crate::state::field("");
+            crate::state::refill(&mut p.query, "");
             color::ask(s);
             true
         }

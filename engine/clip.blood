@@ -217,20 +217,43 @@ priv fn actions(c: Clip) -> Vec<bloodshed.wire.Action> {
     out
 }
 
-/// Pinned first, then newest first. A search looks at the first line, the app, and the whole text.
-pub fn rows(clips: Vec<Clip>, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row> {
+/// The texts of `clips` as a search compares them, in the same order, and empty for one that is plain
+/// ASCII and needs no folding. Folding a full history takes too long to do at every letter, so what
+/// `was` has for a clip is kept.
+pub fn folded(clips: Vec<Clip>, before: Vec<Clip>, was: Vec<str>) -> Vec<str> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..before.len() { at.insert(before[i].key.clone(), i) }
+    clips.map({ c =>
+        let bytes: [u8] = c.text
+        if bytes.is_ascii() { "" }
+        else if at.lookup(c.key) is .Some(i) && before[i].text == c.text { was[i].clone() }
+        else { bloodshed.fold.text(c.text).text.to_str() ?? "" }
+    })
+}
+
+/// Whether `words`, which are folded, stand anywhere in the text, with or without accents.
+priv fn holds(text: str, folded: str, words: str) -> bool {
+    if words.is_empty() { return false }
+    if folded.is_empty() { (try std.text.find_fold_from(text, words, 0)) is .Ok(_) } else { (try std.text.find(folded, words)) is .Ok(_) }
+}
+
+/// Pinned first, then newest first. A search looks at the first line, the app, and the whole text,
+/// which `texts` has [[folded]].
+pub fn rows(clips: Vec<Clip>, texts: Vec<str>, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row> {
     let f = read_filter(q)
     let query = bloodshed.rank.compile(f.rest)
+    let words = bloodshed.fold.text(f.rest).text.to_str() ?? ""
     let out: Vec<bloodshed.wire.Row> = []
     for pinned in [true, false] {
-        for c in clips {
+        for k in 0..clips.len() {
+            let c = clips[k]
             if c.pinned != pinned || f.pinned && !c.pinned || !f.kind.is_empty() && c.kind != f.kind || !f.app.is_empty() && !std.text.lower(c.source).contains(f.app) { continue }
             let name = title(c)
             let score: i32 = 0
             if !query.is_empty() {
                 score = query.score(name, "${c.source} ${c.kind}")
                 // Letters scattered through a long text mean nothing; the words themselves do.
-                if score < 330 { score = if (try std.text.find_fold_from(c.text, f.rest, 0)) is .Ok(_) { 330 } else { 0 } }
+                if score < 330 { score = if holds(c.text, texts[k], words) { 330 } else { 0 } }
                 if score == 0 { continue }
             }
             out.push(bloodshed.wire.Row {

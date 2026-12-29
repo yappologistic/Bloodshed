@@ -201,7 +201,8 @@ pub fn suggest(q: str) -> Option<Converted> {
     // `5 in` is on its way to being `5 in cm`; `4k`, `3d` and `5 m` are not questions. `72f` is.
     let warm = (last == 'f' || last == 'F') && s.len() > 2
     if before == ' ' || !warm && std.text.is_ascii_digit(before) && last != '"' && last != '\'' { return .None }
-    if s.ends_with(" in") { return .None }
+    // `1st` and `21st` are places in a row; nobody weighs that in stones without a space.
+    if s.ends_with(" in") || s.ends_with("1st") && !s.ends_with("11st") { return .None }
     let .Some(have) = chain(s) else { return .None }
     for (from, to) in PAIRS { if from == UNITS[have.unit].label { for i in 0..UNITS.len() { if UNITS[i].label == to { return into(have, i) } } } }
     .None

@@ -1,7 +1,7 @@
 //! Disk work behind the file tools: renaming in bulk, resizing images, and the hosts file.
 //! Everything here runs off the UI thread and leaves the originals whole if it fails half way.
 
-use image::{ImageEncoder, ImageFormat, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, imageops::FilterType};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -101,8 +101,14 @@ fn quoted(path: &Path) -> String {
     format!("“{}”", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
+/// The size is the one it is seen in: cameras write a picture lying down and note which way is up.
 pub fn picture(path: &Path) -> Option<Picture> {
-    let (width, height) = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
+    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    let mut file = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (mut width, mut height) = file.dimensions();
+    if let Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) = file.orientation() {
+        (width, height) = (height, width);
+    }
     Some(Picture { path: path.into(), width, height })
 }
 
@@ -133,7 +139,11 @@ pub fn resize(picture: &Picture, width: u32, height: u32, save: SaveAs) -> Resul
     let reader =
         image::ImageReader::open(&picture.path).map_err(|e| fail(&e))?.with_guessed_format().map_err(|e| fail(&e))?;
     let format = reader.format();
-    let source = reader.decode().map_err(|e| fail(&e))?;
+    let mut file = reader.into_decoder().map_err(|e| fail(&e))?;
+    let upright = file.orientation().map_err(|e| fail(&e))?;
+    let mut source = DynamicImage::from_decoder(file).map_err(|e| fail(&e))?;
+    // The copy has no such note.
+    source.apply_orientation(upright);
     let (w, h) = fit((source.width(), source.height()), width, height);
     if u64::from(w) * u64::from(h) > 200_000_000 {
         return Err(format!("{name}: {w} × {h} is too large."));
@@ -153,7 +163,10 @@ pub fn resize(picture: &Picture, width: u32, height: u32, save: SaveAs) -> Resul
     let path = free(&picture.path.with_file_name(format!("{stem} {w}x{h}.{ext}")));
     let mut bytes = Vec::new();
     if format == ImageFormat::Jpeg {
-        let rgb = out.to_rgb8();
+        // It knows no transparency, and what is under that is black more often than not.
+        let mut page = image::RgbaImage::from_pixel(w, h, image::Rgba([255; 4]));
+        image::imageops::overlay(&mut page, &out.to_rgba8(), 0, 0);
+        let rgb = DynamicImage::from(page).to_rgb8();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
             .write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
             .map_err(|e| fail(&e))?;
@@ -539,6 +552,42 @@ mod tests {
         let third = resize(&picture, 20, 0, SaveAs::Same).unwrap();
         assert_eq!(third.file_name().unwrap(), "Größe 20x10 (2).png");
         assert_eq!(super::picture(&second).unwrap().width, 20);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Phones write a picture down as the sensor saw it and note beside it which way is up.
+    #[test]
+    fn a_photo_taken_upright_stays_upright() {
+        let dir = folder("upright");
+        let path = dir.join("photo.jpg");
+        let (red, blue) = (image::Rgb([220, 0, 0]), image::Rgb([0, 0, 220]));
+        let seen = image::RgbImage::from_fn(80, 40, |x, _| if x < 40 { red } else { blue });
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+        // One entry: orientation, "turn it right to see it".
+        let note = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        encoder.set_exif_metadata(note.to_vec()).unwrap();
+        encoder.write_image(&seen, 80, 40, image::ExtendedColorType::Rgb8).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let photo = picture(&path).unwrap();
+        assert_eq!((photo.width, photo.height), (40, 80), "as every viewer shows it");
+        for save in [SaveAs::Same, SaveAs::Png] {
+            let small = image::open(resize(&photo, 20, 0, save).unwrap()).unwrap().to_rgb8();
+            assert_eq!(small.dimensions(), (20, 40));
+            assert!(small.get_pixel(10, 5)[0] > 150 && small.get_pixel(10, 35)[2] > 150, "red on top, blue below");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_transparent_is_white_where_a_format_has_no_transparency() {
+        let dir = folder("clear");
+        let path = dir.join("logo.png");
+        let ink = image::Rgba([0, 0, 0, 255]);
+        let logo = image::RgbaImage::from_fn(80, 40, |x, _| if x < 40 { ink } else { image::Rgba([0; 4]) });
+        logo.save(&path).unwrap();
+        let small = image::open(resize(&picture(&path).unwrap(), 40, 0, SaveAs::Jpeg).unwrap()).unwrap().to_rgb8();
+        assert!(small.get_pixel(5, 10)[0] < 40 && small.get_pixel(35, 10)[0] > 215, "a black logo can still be seen");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

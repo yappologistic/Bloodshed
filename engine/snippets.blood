@@ -76,9 +76,11 @@ priv struct Slot {
 
 /// The placeholder that opens at `at`.
 priv fn slot_at(s: str, at: u64) -> Option<Slot> {
-    if s.byte(at) != '{' || at > 0 && s.byte(at - 1) == '{' { return .None }
+    if s.byte(at) != '{' { return .None }
     let end = std.text.skip_bytes(s, at + 1, { b => b != '}' && b != '{' && b != '\n' })
-    if end >= s.len() || s.byte(end) != '}' || end + 1 < s.len() && s.byte(end + 1) == '}' { return .None }
+    if end >= s.len() || s.byte(end) != '}' { return .None }
+    // A brace on one side only belongs to the text around it, as in `{"day":{date}}`.
+    if at > 0 && s.byte(at - 1) == '{' && end + 1 < s.len() && s.byte(end + 1) == '}' { return .None }
     let inside = std.text.splitn(bloodshed.tools.part(s, at + 1, end), ":", 2)
     let name = std.text.ascii_lower_str(inside[0].trim())
     if !bloodshed.dates.one_of(name, "date|time|datetime|day|clipboard|uuid|argument|query|cursor") { return .None }

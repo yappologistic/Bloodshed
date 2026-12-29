@@ -4,7 +4,7 @@ use crate::api::{self, RenameRules, Renamed};
 use crate::desk::{News, Slot};
 use crate::files::{self, Outcome};
 use crate::look::{self, ink};
-use crate::state::{Page, State};
+use crate::state::{Page, State, refill};
 use crate::ui;
 use rune::{El, FileDialogOptions, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use serde_json::json;
@@ -61,7 +61,8 @@ impl RenamePage {
 }
 
 fn page(s: &mut State) -> Option<&mut RenamePage> {
-    if let Page::Rename(p) = s.page_mut() { Some(p) } else { None }
+    // Also with another page over it, or what comes in meanwhile is lost.
+    s.stack.iter_mut().rev().find_map(|p| if let Page::Rename(p) = p { Some(&mut **p) } else { None })
 }
 fn name(p: &std::path::Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -78,7 +79,8 @@ pub fn ask(s: &mut State) {
         suffix: p.suffix.text.clone(),
         number: p.number,
     };
-    let names: Vec<String> = p.files.iter().map(|f| name(f)).collect();
+    // With their folders: two files of one name in different ones do not get in each other's way.
+    let names: Vec<String> = p.files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     let seq = s.call(Slot::RenamePlan, api::name::RENAME_PLAN, json!({ "names": names, "rules": rules }));
     if let Some(p) = page(s) {
         p.asked = seq;
@@ -89,7 +91,17 @@ pub fn answer(s: &mut State, seq: u64, value: Result<Vec<Renamed>, String>) {
     let Some(p) = page(s).filter(|p| p.asked == seq) else { return };
     p.answered = seq;
     match value {
-        Ok(plan) => (p.plan, p.trouble) = (plan, None),
+        Ok(mut plan) => {
+            for (r, f) in plan.iter_mut().zip(&p.files) {
+                let folder = f.to_string_lossy().len() - name(f).len();
+                for path in [&mut r.from, &mut r.to] {
+                    if let Some(name) = path.get(folder..) {
+                        *path = name.to_owned();
+                    }
+                }
+            }
+            (p.plan, p.trouble) = (plan, None);
+        }
         Err(why) => p.trouble = Some(why),
     }
 }
@@ -150,9 +162,11 @@ pub fn done(s: &mut State, pairs: Vec<(PathBuf, PathBuf)>, undone: bool, result:
             }
             p.undo = if undone { vec![] } else { pairs.into_iter().map(|(a, b)| (b, a)).collect() };
             for e in [&mut p.find, &mut p.replace, &mut p.prefix, &mut p.suffix] {
-                *e = TextEdit::default();
+                refill(e, "");
             }
             (p.case, p.number) = ("", false);
+        } else if undone {
+            p.undo = pairs;
         }
     }
     match result {
@@ -237,7 +251,7 @@ pub fn draw(p: &RenamePage) -> El {
         }))
         .child(small_switch("rename-number", "Number them", p.number, |p| &mut p.number))
         .child(small_switch("rename-regex", "Find is a pattern", p.regex, |p| &mut p.regex));
-    let (plan, keys, n) = (p.plan.clone(), p.plan.clone(), p.plan.len());
+    let (plan, keys, n) = (p.plan.clone(), p.files.clone(), p.plan.len());
     let list = match &p.trouble {
         Some(why) => ui::notice("warning", "That pattern does not work", why),
         None => col()
@@ -251,7 +265,7 @@ pub fn draw(p: &RenamePage) -> El {
             .child(col().w_full().key("plan-rows").virtual_rows(
                 n,
                 LINE,
-                move |_: &State, i| keys.get(i).map_or(String::new(), |r| r.from.clone()).into(),
+                move |_: &State, i| keys.get(i).map_or(String::new(), |f| f.display().to_string()).into(),
                 move |_: &State, i| {
                     let Some(r) = plan.get(i) else { return el() };
                     let same = r.from == r.to;

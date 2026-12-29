@@ -123,3 +123,7 @@ test "arbitrary phrases never trap" (seed: u64, mut t: std.Tape) {
         assert shown
     }
 }
+
+test "a result rounded up to the next power of ten says that power" {
+    assert (convert("0.0000099999999 mm in m") ?? fail NotFound {}).text == "1e-8 m"
+}

@@ -45,4 +45,8 @@ fn the_volume_keys_work() {
     assert_eq!(ask("get-sink-mute").trim(), "Mute: yes");
     platform.system(System::Mute).unwrap();
     assert_eq!(ask("get-sink-mute").trim(), "Mute: no");
+    for (what, muted) in [(System::Mute, "yes"), (System::VolumeDown, "yes"), (System::VolumeUp, "no")] {
+        platform.system(what).unwrap();
+        assert_eq!(ask("get-sink-mute").trim(), format!("Mute: {muted}"), "louder is meant to be heard");
+    }
 }

@@ -98,12 +98,22 @@ priv fn grouped(plain: str) -> str {
     out
 }
 
-/// `x` to so many significant digits, without idle zeros: `12.5`, `0.00025` or `1.5e30`.
-priv fn figures(x: f64, digits: u64) -> str {
+/// `n` to so many significant digits, without idle zeros: `12.5`, `0.00025` or `1.5e30`.
+priv fn Num.figures(n: Num, digits: u64) -> str {
+    // An exact value can lie far outside what an `f64` holds, so it is brought near 1 first.
+    let shift: i64 = 0
+    let x = n.to_f64()
+    if n is .Exact(r) && !r.is_zero() && (std.f64.is_infinite(x) || x.abs() < 1.0e-300) {
+        shift = (r.num().bit_len().to_i64() - r.den().bit_len().to_i64()) * 30103 / 100000
+        let ten = std.bigint.BigInt.from_u64(10).pow(shift.abs().to_u32())
+        let scale = rational.Rational.from_bigint(ten)
+        x = (if shift < 0 { r.mul(scale) } else { r.div(scale) ?? r.clone() }).to_f64()
+    }
     let sci = std.text.fmt_f64_sci(x, digits - 1)
-    let power = power_of_ten(x)
+    let mark = std.text.find(sci, "e") ?? sci.len()
+    let power = shift + (if mark < sci.len() { std.text.parse_i64(sci[mark + 1..]) ?? 0 } else { 0 })
     if power >= -7 && power <= 20 { return Num.from_table(sci).written() ?? "0" }
-    let end = std.text.rskip_bytes(sci, std.text.find(sci, "e") ?? sci.len(), { b => b == '0' })
+    let end = std.text.rskip_bytes(sci, mark, { b => b == '0' })
     "${sci[0..if sci.byte(end - 1) == '.' { end - 1 } else { end }]}e$power"
 }
 
@@ -125,10 +135,10 @@ priv fn Num.written(n: Num) -> Option<str> {
 
 /// The value without separators, ready to paste. Exact whole numbers keep every digit; an `f64`
 /// holds 15 faithfully.
-pub fn Num.plain(n: Num) -> str { n.written() ?? figures(n.to_f64(), 15) }
+pub fn Num.plain(n: Num) -> str { n.written() ?? n.figures(15) }
 
 /// The value as people read it: grouped thousands, scientific when very large.
-pub fn Num.text(n: Num) -> str { grouped(if n.plain().len() > MAX_PLAIN { figures(n.to_f64(), 15) } else { n.plain() }) }
+pub fn Num.text(n: Num) -> str { grouped(if n.plain().len() > MAX_PLAIN { n.figures(15) } else { n.plain() }) }
 
 /// Exactly `places` decimals, rounded half away from zero, grouped.
 pub fn Num.fixed(n: Num, places: u64) -> str {
@@ -145,7 +155,7 @@ pub fn Num.brief(n: Num) -> str {
     let power = power_of_ten(n.to_f64())
     // An `f64` would make up the last digits of a long whole part, so a fraction rounds itself.
     if n is .Exact(r) && power >= 5 && power <= 20 { return r.to_decimal_str(0) }
-    figures(n.to_f64(), std.num.clamp(power + 1, 6, 15).to_u64())
+    n.figures(std.num.clamp(power + 1, 6, 15).to_u64())
 }
 
 /// `brief`, with separators.

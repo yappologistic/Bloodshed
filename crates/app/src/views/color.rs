@@ -98,6 +98,8 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Down if plain => p.sel = (sel + 1) % n,
         Key::Up if plain => p.sel = (sel + n - 1) % n,
+        // On a colour from before it chooses that.
+        Key::Enter if tx.focused().is_some_and(|k| k.contains("kept-")) => return false,
         Key::Enter if plain && !tx.key_repeat() => copy(s, sel, tx),
         Key::Command('e') => {
             s.open_view("pick-color", "", tx);
@@ -127,7 +129,7 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
             .child(el().w_full().h_full().radius(3.0).fill(ui::parse_color(&p.hex).unwrap_or(ink().iron))),
     );
     if !s.colors.is_empty() {
-        let mut kept = row().key("kept").role("listbox").label("Colours picked before").w_full().gap(6.0).wrap();
+        let mut kept = row().key("kept").role("listbox").label("Colours picked before").w_full().gap(6.0).flex_wrap();
         for hex in &s.colors {
             let pick = hex.clone();
             kept = kept.child(
@@ -135,6 +137,7 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
                     .role("button")
                     .label(hex.clone())
                     .focusable(true)
+                    .press_on_return()
                     .size(26.0, 26.0)
                     .radius(6.0)
                     .fill(ui::parse_color(hex).unwrap_or(ink().iron))

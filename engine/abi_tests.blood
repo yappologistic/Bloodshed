@@ -418,3 +418,25 @@ test "a skin command changes the skin, tells the app, and lasts" {
         bloodshed.state.close(again)
     }? }
 }
+
+/// A clock on Berlin time: an hour ahead of UTC, two from the end of March to the end of October.
+priv layer Berlin: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        let month: u8 = std.time.utc(t).date.month
+        if month > 3 && month < 11 { 7200 } else { 3600 }
+    }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "a moment in the other half of the year is told by the clocks of that half" {
+    // `NOW` is a January.
+    provide { std.sys.Host } { with_engine("berlin") { h, _dir => provide { Berlin } {
+        assert ask(h, 0, "2026-07-01 12:00 to unix")?[0].title == "1782900000"
+        assert ask(h, 0, "1782900000")?[0].title == "Wednesday, 1 July 2026, 12:00:00"
+        assert ask(h, 0, "2026-12-01 12:00 to unix")?[0].title == "1796122800"
+        assert say(h, "text.run", "{\"id\":\"timestamp\",\"input\":\"1782900000\"}").contains("Your time     2026-07-01 12:00:00")
+        assert say(h, "text.run", "{\"id\":\"timestamp\",\"input\":\"2026-07-01 12:00\"}").contains("Seconds       1782900000")
+    } }? }
+}

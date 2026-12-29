@@ -2,7 +2,7 @@
 
 use crate::api::Zone;
 use crate::look::{self, Press, ink};
-use crate::state::{Page, State, field};
+use crate::state::{Page, State, field, refill};
 use crate::ui;
 use bloodshed_engine::{Effect, Rect};
 use rune::{El, Key, KeyEvent, Phase, TextEdit, Tx, col, el, row, text};
@@ -37,7 +37,7 @@ impl ZonesPage {
     }
     fn pick(&mut self, to: usize) {
         self.sel = to.min(self.zones.len() - 1);
-        self.name = field(&self.zones[self.sel].name);
+        refill(&mut self.name, &self.zones[self.sel].name);
     }
 }
 
@@ -148,6 +148,8 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 keep(s, tx);
             }
         }
+        // On a button it presses that.
+        (Key::Enter, _) if tx.focused().is_some_and(|k| k.contains("preset-")) => return false,
         (Key::Enter, _) if !tx.key_repeat() => apply(s, tx),
         _ => return false,
     }

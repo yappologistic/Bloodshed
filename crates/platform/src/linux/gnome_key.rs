@@ -129,6 +129,8 @@ fn our_command() -> Result<String> {
     let image = std::env::var_os("APPIMAGE").filter(|_| std::env::var_os("APPDIR").is_some()).map(Into::into);
     let me = image.map_or_else(std::env::current_exe, Ok).map_err(|e| Failure::Failed(e.to_string()))?;
     let me = me.to_str().ok_or_else(|| Failure::Failed(format!("{} is not a readable path.", me.display())))?;
+    // After an update the system says this of the running file. The new one has the name without it.
+    let me = me.strip_suffix(" (deleted)").unwrap_or(me);
     Ok(format!("'{}' ctl toggle", me.replace('\'', r"'\''")))
 }
 

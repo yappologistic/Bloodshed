@@ -23,7 +23,7 @@ test "times between zones in winter" {
     check_all(NOW, 60, [
         ("3pm pst in est", "6:00 PM"), ("3pm PST to EST", "6:00 PM"), ("3 pm pst", "12:00 AM the next day"), ("15:00 london to new york", "10:00"),
         ("9:30 am new york in tokyo", "11:30 PM"), ("10pm new york in tokyo", "12:00 PM the next day"), ("3pm in tokyo", "11:00 PM"), ("8am tokyo in la", "3:00 PM the day before"),
-        ("noon utc in delhi", "5:30 PM"), ("14:00 utc+5:30 in gmt", "08:30"), ("9:00 kathmandu to utc", "03:15"), ("3pm sydney time in local", "5:00 AM"), ("midnight berlin in nyc", "6:00 PM the day before"),
+        ("noon utc in delhi", "5:30 PM"), ("11pm pago pago in kiritimati", "12:00 AM two days later"), ("0:30 kiritimati in pago pago", "23:30 two days before"), ("14:00 utc+5:30 in gmt", "08:30"), ("9:00 kathmandu to utc", "03:15"), ("3pm sydney time in local", "5:00 AM"), ("midnight berlin in nyc", "6:00 PM the day before"),
         ("time in tokyo", "21:00"), ("what time is it in new york?", "07:00"), ("tokyo time", "21:00"), ("time in são paulo", "09:00"), ("time in tok", "21:00"), ("current time in vancouver", "05:00"),
     ])
     let a = answer("3pm pst in est", NOW, 60) ?? fail NotFound {}
@@ -152,4 +152,41 @@ test "written dates read back and moves undo" (seed: u64, mut t: std.Tape) {
     assert a.title == "${day * DAY + clock}"
     let l = Length { months: 0, days: t.pick(100000).to_i64(), seconds: 0 }
     if moved(day, l, false) is .Some(later) { assert moved(later, l, true) == .Some(day) }
+}
+
+test "a date less a date is days, and never a sum of its numbers" {
+    check_all(NOW, 0, [
+        ("2026-12-24 - 2026-01-01", "357 days"), ("24/12/2026 - 1/1/2026", "357 days"), ("24.12.2026-1.1.2026", "357 days"), ("2026-12-24 – 2026-01-01", "357 days"),
+        ("25 dec 2026 minus 1 jan 2026", "358 days"), ("today - 2026-01-01", "362 days"), ("25 dec - today", "361 days"), ("5 may - 8 june", "34 days"),
+        ("2026-12-24 + 5", "Tuesday, 29 December 2026"), ("24/12/2026 - 5", "Saturday, 19 December 2026"), ("2026-12-24 – 5 days", "Saturday, 19 December 2026"),
+        ("may 5 - 8", "none"), ("friday - monday", "none"), ("1200/12/4 + 10", "none"),
+    ])
+    for q in ["2026-02-30 - 2026-01-01", "04/05/2026 - 01/01/2026", "04/05/2026 + 1", "2026-13-01 minus 5"] {
+        if !bloodshed.tools.answers(q, NOW, 0).is_empty() { std.test.fail_msg("$q -> ${bloodshed.tools.answers(q, NOW, 0)[0].title}") }
+        assert bloodshed.tools.answers(q, NOW, 0).is_empty()
+    }
+    assert bloodshed.tools.answers("1200/12/4 + 10", NOW, 0)[0].title == "35"
+}
+
+test "days between a day and today count to the real today" {
+    check_all(NOW, 0, [
+        ("days between 25 dec and today", "4 days"), ("days from 25 dec to today", "4 days"), ("days between today and 25 dec", "361 days"),
+        ("days from 2026-12-24 to tomorrow", "6 days"), ("days between 1 may and 9 jun", "39 days"),
+    ])
+}
+
+test "two dates in any written form are as far apart as their days" (seed: u64, mut t: std.Tape) {
+    let days: Vec<i64> = []
+    let written_as: Vec<str> = []
+    for _i in 0..2u64 {
+        let day = FIRST_DAY + 366 * 1000 + t.pick(3000000).to_i64()
+        if day > LAST_DAY { return }
+        days.push(day)
+        written_as.push(written(day * DAY, ["%F", "%d.%m.%Y", "%d %b %Y", "%B %e %Y"][t.pick(4)]))
+    }
+    let q = "${written_as[0]}${[" - ", " – ", " − ", " minus "][t.pick(4)]}${written_as[1]}"
+    let want = "${(days[0] - days[1]).abs()}"
+    let got = answer(q, NOW, 0) ?? fail NotFound {}
+    if got.copy != want { std.test.fail_msg("$q -> ${got.copy}, not $want") }
+    assert got.copy == want
 }

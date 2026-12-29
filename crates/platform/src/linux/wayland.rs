@@ -45,6 +45,7 @@ struct Output {
     size: (i32, i32),
     mode: (i32, i32),
     scale: i32,
+    turn: wl_output::Transform,
 }
 struct Window {
     handle: ZwlrForeignToplevelHandleV1,
@@ -107,6 +108,7 @@ impl Session {
                 size: (0, 0),
                 mode: (0, 0),
                 scale: 1,
+                turn: wl_output::Transform::Normal,
             });
         }
         self.round_trip()?;
@@ -357,7 +359,8 @@ pub fn capture(area: Option<Rect>) -> Result<Option<Bitmap>> {
                 n => read += n,
             }
         }
-        parts.push((cut, convert(&raw, format, width, height, stride, s.state.copy.flipped)?));
+        let picture = convert(&raw, format, width, height, stride, s.state.copy.flipped)?;
+        parts.push((cut, upright(picture, s.state.outputs[i].turn)));
         buffer.destroy();
         pool.destroy();
         copy.destroy();
@@ -393,6 +396,32 @@ fn convert(raw: &[u8], format: wl_shm::Format, width: u32, height: u32, stride: 
     Ok(Bitmap { width, height, rgba })
 }
 
+/// A copy comes the way the panel is mounted. This turns it the way the person sees it.
+fn upright(from: Bitmap, turn: wl_output::Transform) -> Bitmap {
+    use wl_output::Transform as T;
+    let (w, h) = (from.width, from.height);
+    let sideways = matches!(turn, T::_90 | T::_270 | T::Flipped90 | T::Flipped270);
+    let (width, height) = if sideways { (h, w) } else { (w, h) };
+    let mut rgba = Vec::with_capacity(from.rgba.len());
+    for y in 0..height {
+        for x in 0..width {
+            let (x, y) = match turn {
+                T::_90 => (y, h - 1 - x),
+                T::_180 => (w - 1 - x, h - 1 - y),
+                T::_270 => (w - 1 - y, x),
+                T::Flipped => (w - 1 - x, y),
+                T::Flipped90 => (y, x),
+                T::Flipped180 => (x, h - 1 - y),
+                T::Flipped270 => (w - 1 - y, h - 1 - x),
+                _ => return from,
+            };
+            let at = (y as usize * w as usize + x as usize) * 4;
+            rgba.extend_from_slice(&from.rgba[at..at + 4]);
+        }
+    }
+    Bitmap { width, height, rgba }
+}
+
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(
         _: &mut Self,
@@ -421,7 +450,12 @@ impl Dispatch<WlOutput, usize> for State {
             {
                 o.mode = (width, height)
             }
-            wl_output::Event::Geometry { x, y, .. } if o.size == (0, 0) => o.position = (x, y),
+            wl_output::Event::Geometry { x, y, transform, .. } => {
+                if o.size == (0, 0) {
+                    o.position = (x, y);
+                }
+                o.turn = transform.into_result().unwrap_or(wl_output::Transform::Normal);
+            }
             wl_output::Event::Scale { factor } => o.scale = factor,
             wl_output::Event::Name { name } => o.name = name,
             _ => {}

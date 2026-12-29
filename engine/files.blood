@@ -16,9 +16,13 @@ const OPEN: u8 = 2
 /// A link directly under a root, such as a Documents folder that was moved to another disk.
 const LINK: u8 = 4
 
+/// Instead of when a folder last changed: it was there and could not be read. Being allowed to read it
+/// does not count as a change, so it has to be tried again.
+const UNREAD: i64 = 1
+
 const MAGIC: u32 = 0x31465342
 /// Raise this when the format or the rules below change; old files are then read as nothing.
-const VERSION: u32 = 2
+const VERSION: u32 = 3
 
 /// A folder and the run of items directly inside it.
 priv struct Folder {
@@ -26,7 +30,7 @@ priv struct Folder {
     /// The folder it is in, and its own item there.
     parent: u32
     spot: u32
-    /// When it last changed. 0 is "look again".
+    /// When it last changed. 0 is "look again", and there is [[UNREAD]].
     changed: i64
     from: u32
     to: u32
@@ -242,6 +246,10 @@ pub fn still(f: Files, roots: Vec<str>, now_ms: u64) -> bool needs { std.sys.Fs 
     if n + inside != f.folders.len() { return false }
     for d in 0..f.folders.len() {
         let folder = f.folders[d]
+        if folder.changed == UNREAD {
+            if (try std.sys.Fs.list(folder.path)) is .Ok(_) { return false }
+            continue
+        }
         if d >= n && folder.parent == NONE || folder.changed == 0 || look(folder.path, false, windows, now_ms) != .Some(folder.changed) { return false }
         if d >= n { continue }
         for i in folder.from.to_u64()..folder.to.to_u64() {
@@ -306,8 +314,9 @@ priv fn leads_out(path: str, windows: bool, mut real: Vec<str>) -> bool needs { 
 }
 
 priv fn read_folder(mut f: Files, path: str, parent: u32, spot: u32, changed: i64, depth: u8) -> u64 needs { std.sys.Fs } {
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => [] }
-    let d = begin(mut f, path, parent, spot, changed, depth)
+    let read = try std.sys.Fs.list(path)
+    let d = begin(mut f, path, parent, spot, if read is .Ok(_) { changed } else { UNREAD }, depth)
+    let entries: Vec<std.sys.DirEntry> = read.ok() ?? []
     let made = makes_things(entries)
     let drive = is_drive(path)
     let n: u64 = 0

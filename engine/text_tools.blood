@@ -171,8 +171,11 @@ priv fn minify_json(input: str) -> str fails { Refused } {
 
 /// Reads either alphabet, with or without its padding.
 priv fn decode_base64(input: str) -> str fails { Refused } {
-    let clean = std.text.join(std.text.split_whitespace(input), "").replace("=", "").replace("-", "+").replace("_", "/")
-    let bytes = (try std.enc.base64_decode_vec_with(std.bytes.of_str(clean), .StandardNoPad, .Lenient)).ok()
+    let clean = std.text.join(std.text.split_whitespace(input), "").replace("-", "+").replace("_", "/")
+    // Padding ends a text. In the middle it means two of them, which do not read as one.
+    let body = clean[0..std.text.rskip_bytes(clean, clean.len(), { b => b == '=' })]
+    if body.contains("=") { fail Refused { message: "This is more than one piece of Base64. Decode each piece on its own" } }
+    let bytes = (try std.enc.base64_decode_vec_with(std.bytes.of_str(body), .StandardNoPad, .Lenient)).ok()
     readable(bytes ?? fail Refused { message: "This is not Base64: a letter is wrong or one is missing" })?
 }
 
@@ -213,7 +216,7 @@ priv fn timestamp(q: str, now_ms: u64, tz_offset_min: i64) -> str fails { Refuse
     let found = bloodshed.dates.answer("unix $asked", now_ms, tz_offset_min) ?? fail Refused { message: "Type a date such as 2026-12-29 15:00, or a Unix time" }
     let given = (try std.num.parse_i64(q)).ok() ?? 0
     let secs = (try std.num.parse_i64(found.copy)).ok() ?? (if q.len() > 11 { given / 1000 } else { given })
-    let millis = if q.is_empty() { now_ms.to_i64() } else { secs * 1000 }
+    let millis = if q.is_empty() { now_ms.to_i64() } else if q.len() > 11 && given > 0 { given } else { secs * 1000 }
     let near = bloodshed.dates.written(secs + tz_offset_min * 60, "%F %T")
     "Seconds       $secs\nMilliseconds  $millis\nUTC           ${bloodshed.dates.written(secs, "%FT%TZ")}\nYour time     $near"
 }
@@ -262,6 +265,11 @@ pub fn capitalised(s: str, every_word: bool) -> str {
     let due = true
     let ended = false
     for c in s.chars() {
+        if c >= 0x300 && c < 0x370 {
+            // An accent of its own belongs to the letter before it.
+            std.text.push_scalar(mut out, c)
+            continue
+        }
         let letter = std.text.is_alphanumeric(c)
         let space = std.text.is_whitespace(c)
         std.text.push_scalar(mut out, if !letter { c } else if due { std.text.upper_char(c) } else { std.text.lower_char(c) })

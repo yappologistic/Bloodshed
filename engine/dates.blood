@@ -50,11 +50,19 @@ pub fn answer(q: str, now_ms: u64, tz_offset_min: i64) -> Option<bloodshed.tools
     let r = Reader { words: split_words(q) }
     let n = r.words.len()
     if n == 0 || n > 14 { return .None }
-    if stamp(r.clone(), m) is .Some(a) { return .Some(a.clone()) }
+    if stamp(r.clone(), m) is .Some((_, a)) { return .Some(a.clone()) }
     if n < 2 && !std.text.is_ascii_digit(q.byte(0)) { return .None }
     if world(r.clone(), m) is .Some(a) { return .Some(a.clone()) }
     if span(r.clone(), m) is .Some(a) { return .Some(a.clone()) }
     calendar(r, m)
+}
+
+/// The second of Unix time that `q` asks about. Local clocks may have been elsewhere then than now, so
+/// [[answer]] wants how far ahead they were at that moment.
+pub fn asked_second(q: str, now_ms: u64, tz_offset_min: i64) -> Option<i64> {
+    if q.len() < 3 || q.len() > 80 || now_ms > 253402300799000 { return .None }
+    let (at, _) = stamp(Reader { words: split_words(q) }, Moment { now: (now_ms / 1000).to_i64(), offset: tz_offset_min * 60 })?
+    .Some(at)
 }
 
 /// `a` modulo `n`, never negative.
@@ -77,7 +85,35 @@ priv fn split_words(q: str) -> Vec<str> {
             out.push(std.text.lower(q[i..i + std.text.scalar_len(b)]))
         }
     }
-    std.text.split_whitespace(out)
+    let words: Vec<str> = []
+    for w in std.text.split_whitespace(out) { words.append_move(parted(w)) }
+    words
+}
+
+priv const DASHES: str = "-|–|−"
+
+/// `2026-12-24-2026-01-01` is two dates and the dash between them; any other word stays whole.
+priv fn parted(w: str) -> Vec<str> {
+    if w.len() < 17 { return [w.clone()] }
+    for dash in DASHES.split("|") {
+        for i in 0..w.len() - dash.len() {
+            if !std.text.matches_at(w, i, dash) { continue }
+            let from = bloodshed.tools.part(w, 0, i)
+            let to = bloodshed.tools.part(w, i + dash.len(), w.len())
+            if numeric_date(from) is .Some(_) && numeric_date(to) is .Some(_) { return [from, "-", to] }
+        }
+    }
+    [w.clone()]
+}
+
+/// Whether `q` starts with a date in numbers, real or not, and then adds or takes away. That is
+/// never a sum of its parts: `2026-02-30 - 1`.
+pub fn is_date_sum(q: str) -> bool {
+    let words = split_words(q)
+    if words.len() < 3 || !one_of(words[1], "+|plus|minus|$DASHES") { return false }
+    let parts = words[0].split(if words[0].contains("-") { "-" } else { "/" })
+    if parts.len() != 3 || !parts.all({ x => small_number(x) is .Some(_) }) { return false }
+    parts[0].len() == 4 && words[0].contains("-") || parts[2].len() == 4 && parts[0].len() <= 2 && parts[1].len() <= 2
 }
 
 priv fn small_number(s: str) -> Option<i64> {
@@ -190,6 +226,11 @@ pub fn Reader.date(mut r: Reader, today: i64, lean: Lean) -> Option<i64> {
     .None
 }
 
+/// Reads the second of two dates: the first such day from `first` on, except that `today` is today.
+priv fn Reader.date_after(mut r: Reader, first: i64, today: i64) -> Option<i64> {
+    r.date(if one_of(r.peek(), "today|now|tomorrow|yesterday") { today } else { first }, .Ahead)
+}
+
 /// `2026-12-25`, `25/12/2026`, `25.12.2026`. 04/05/2026 is two different days depending on who
 /// reads it, so it is refused.
 priv fn numeric_date(w: str) -> Option<i64> {
@@ -289,10 +330,21 @@ priv fn calendar(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
         return if r.done() { .Some(day_answer(moved(day, l, before)?, m)) } else { .None }
     }
     if lead { return .None }
+    // `1200/12/4 + 5` is a sum: only the other written forms take a number without `days`.
+    let numbered = numeric_date(r.peek()) is .Some(_) && (r.peek().find("/") ?? 0) != 4
     let day = r.date(today, .Ahead)?
-    if r.done() { return if r.firm { .Some(day_answer(day, m)) } else { .None } }
-    let back = r.eat("-|minus")
+    let firm = r.firm
+    if r.done() { return if firm { .Some(day_answer(day, m)) } else { .None } }
+    let back = r.eat("minus|$DASHES")
     if !back && !r.eat("+|plus") { return .None }
+    if numbered && r.at + 1 == r.words.len() && small_number(r.peek()) is .Some(days) {
+        return .Some(day_answer(moved(day, Length { months: 0, days, seconds: 0 }, back)?, m))
+    }
+    let from = r.at
+    if back && r.date_after(day, today) is .Some(other) && r.done() && (firm || r.firm) {
+        return .Some(gap_answer("days", day, other, 0, "From ${day_text(std.num.min(day, other))} to ${day_text(std.num.max(day, other))}"))
+    }
+    r.at = from
     let l = r.length()?
     if r.done() && l.seconds == 0 { .Some(day_answer(moved(day, l, back)?, m)) } else { .None }
 }
@@ -305,9 +357,10 @@ priv fn span(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
     if !one_of(unit, "days|weeks|months|years|hours") { return .None }
     while r.eat("left|are|there|is|it") {}
     if r.eat("between|from") {
-        let a = r.date(today, .Ahead)?
+        // `from 25 dec to today` means the last one.
+        let a = r.date(today, if one_of(r.words[r.words.len() - 1], "today|now") { .Behind } else { .Ahead })?
         if !r.eat("and|to|until") { return .None }
-        let b = r.date(a, .Ahead)?
+        let b = r.date_after(a, today)?
         return if r.done() { .Some(gap_answer(unit, a, b, 0, "From ${day_text(a)} to ${day_text(b)}")) } else { .None }
     }
     let since = r.eat("since")
@@ -347,19 +400,20 @@ priv fn gap_answer(unit: str, a: i64, b: i64, extra_hours: i64, note: str) -> bl
 
 // Unix time.
 
-priv fn stamp(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
+/// The second it is about, and the answer.
+priv fn stamp(move r: Reader, m: Moment) -> Option<(i64, bloodshed.tools.Answer)> {
     let bare = r.peek() == "timestamp"
     let named = r.eat("unix|epoch|timestamp")
     let time = named && !bare && r.eat("time|timestamp")
     if r.done() && !bare && !time { return .None }
-    if !r.done() && from_stamp(r, named, m) is .Some(a) { return .Some(a.clone()) }
+    if !r.done() && from_stamp(r, named, m) is .Some(found) { return .Some(found.clone()) }
     // `2025-01-01 to unix`, `unix 25 dec 2026 15:00`, `now in unix`
     let n = r.words.len()
     let asks = n > 2 && one_of(r.words[n - 1], "unix|epoch|timestamp") && one_of(r.words[n - 2], "to|in|as")
     if !asks && !named { return .None }
     if asks { r.words.truncate(n - 2) }
     if r.done() || r.rest() == "now" {
-        return .Some(bloodshed.tools.Answer.of("${m.now}", "Seconds since 1 January 1970 UTC, now"))
+        return .Some((m.now, bloodshed.tools.Answer.of("${m.now}", "Seconds since 1 January 1970 UTC, now")))
     }
     let day = r.date(m.today(), .Ahead)?
     let _ = r.eat("at|t")
@@ -367,11 +421,11 @@ priv fn stamp(move r: Reader, m: Moment) -> Option<bloodshed.tools.Answer> {
     let zone = if r.done() { here(m) } else { place(r.rest(), false)? }
     let local = day * DAY + clock.seconds
     let utc = to_utc(zone.zone, local)
-    .Some(bloodshed.tools.Answer.of("$utc", "${day_text(day)}, ${clock_text(local, clock.twelve)} ${described(zone.zone.offset_at(utc), zone)}"))
+    .Some((utc, bloodshed.tools.Answer.of("$utc", "${day_text(day)}, ${clock_text(local, clock.twelve)} ${described(zone.zone.offset_at(utc), zone)}")))
 }
 
 /// `1735689600`, or thirteen digits for milliseconds.
-priv fn from_stamp(r: Reader, named: bool, m: Moment) -> Option<bloodshed.tools.Answer> {
+priv fn from_stamp(r: Reader, named: bool, m: Moment) -> Option<(i64, bloodshed.tools.Answer)> {
     let digits = r.peek()
     if digits.len() > 13 || std.text.skip_bytes(digits, 0, { b => std.text.is_ascii_digit(b) }) < digits.len() { return .None }
     let tail = r.rest()
@@ -381,9 +435,9 @@ priv fn from_stamp(r: Reader, named: bool, m: Moment) -> Option<bloodshed.tools.
     let secs = (std.text.parse_i64(digits) ?? 0) / (if millis { 1000 } else { 1 })
     // Ten digits could be a phone number, so keep to 2001 through 2100 unless asked by name.
     if !named && !asks && (digits.len() != 10 && digits.len() != 13 || secs < 1000000000 || secs > 4102444800) { return .None }
-    .Some(bloodshed.tools.Answer {
+    .Some((secs, bloodshed.tools.Answer {
         title: written(secs + m.offset, "%A, %e %B %Y, %T"),
         subtitle: "In ${if m.offset == 0 { "UTC" } else { "your time" }}  ·  ${written(secs, "%F %T UTC")}${if millis { ", from milliseconds" } else { "" }}",
         copy: written(secs, "%FT%TZ"),
-    })
+    }))
 }

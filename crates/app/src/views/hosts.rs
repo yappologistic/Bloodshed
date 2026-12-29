@@ -18,7 +18,8 @@ pub struct HostsPage {
     pub loaded: bool,
     changed: bool,
     warned: bool,
-    saving: bool,
+    /// The entries on their way to disk.
+    saving: Option<Vec<HostRow>>,
 }
 
 impl HostsPage {
@@ -32,7 +33,7 @@ impl HostsPage {
             loaded: false,
             changed: false,
             warned: false,
-            saving: false,
+            saving: None,
         }
     }
     /// The entries, by their place in the file. Comment lines and blanks stay in the file unseen.
@@ -40,7 +41,7 @@ impl HostsPage {
         (0..self.rows.len()).filter(|&i| self.rows[i].raw.is_none()).collect()
     }
     pub fn status(&self) -> String {
-        if self.saving {
+        if self.saving.is_some() {
             "Waiting for admin rights".into()
         } else if self.changed {
             "Not saved yet. Saving asks for admin rights.".into()
@@ -50,6 +51,13 @@ impl HostsPage {
     }
     pub fn escape(&mut self) -> Option<(&'static str, &'static str)> {
         if self.edit.take().is_some() {
+            // A new entry without a name is none, and would keep the others from being saved.
+            if let Some(&i) = self.shown().get(self.sel)
+                && self.rows[i].names.is_empty()
+            {
+                self.rows.remove(i);
+                self.sel = self.shown().len().saturating_sub(1);
+            }
             return Some(("Edit left out", ""));
         }
         if !self.changed || self.warned {
@@ -61,7 +69,8 @@ impl HostsPage {
 }
 
 fn page(s: &mut State) -> Option<&mut HostsPage> {
-    if let Page::Hosts(p) = s.page_mut() { Some(p) } else { None }
+    // Also with another page over it, or what comes in meanwhile is lost.
+    s.stack.iter_mut().rev().find_map(|p| if let Page::Hosts(p) = p { Some(&mut **p) } else { None })
 }
 
 pub fn loaded(s: &mut State, text: Result<String, String>) {
@@ -92,7 +101,7 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
             // An empty file would cut the machine off from itself. Something went wrong upstream.
             if text.trim().is_empty() {
                 if let Some(p) = page(s) {
-                    p.saving = false;
+                    p.saving = None;
                 }
                 return s.complain("Nothing was saved", "The new file came out empty.", tx);
             }
@@ -104,7 +113,7 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
         }
         (_, Err(why)) => {
             if let Some(p) = page(s) {
-                p.saving = false;
+                p.saving = None;
             }
             s.complain("Nothing was saved", why, tx);
         }
@@ -113,9 +122,10 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
 
 pub fn saved(s: &mut State, done: Result<String, String>, tx: &mut Tx) {
     if let Some(p) = page(s) {
-        p.saving = false;
+        let sent = p.saving.take();
         if done.is_ok() {
-            p.changed = false;
+            // The prompt for admin rights may have stood there for a while.
+            p.changed = sent.is_some_and(|rows| rows != p.rows);
         }
     }
     match done {
@@ -128,9 +138,9 @@ fn save(s: &mut State, tx: &mut Tx) {
     if !close_edit(s, tx) {
         return;
     }
-    let Some(p) = page(s).filter(|p| p.changed && !p.saving) else { return };
-    p.saving = true;
+    let Some(p) = page(s).filter(|p| p.changed && p.saving.is_none()) else { return };
     let rows = p.rows.clone();
+    p.saving = Some(rows.clone());
     s.call(Slot::HostsText, api::name::HOSTS_WRITE, json!({ "rows": rows }));
 }
 
@@ -184,7 +194,6 @@ fn add(s: &mut State, tx: &mut Tx) {
     let Some(p) = page(s).filter(|p| p.loaded) else { return };
     p.rows.push(HostRow { on: true, ip: "127.0.0.1".into(), ..HostRow::default() });
     p.sel = p.shown().len() - 1;
-    (p.changed, p.warned) = (true, false);
     open_edit(s, tx);
     tx.focus_when_shown("host-names", false);
 }
@@ -321,12 +330,12 @@ pub fn draw(p: &HostsPage) -> El {
             .a11y_selected(on)
             .label(format!("{} at {}, {}", r.names, r.ip, if r.on { "on" } else { "off" }))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                if let Some(p) = page(s) {
-                    if p.sel == at && p.edit.is_none() {
-                        open_edit(s, tx);
-                    } else {
-                        p.sel = at;
-                    }
+                if page(s).is_some_and(|p| p.sel == at && p.edit.is_none()) {
+                    open_edit(s, tx);
+                } else if close_edit(s, tx)
+                    && let Some(p) = page(s)
+                {
+                    p.sel = at;
                 }
             }),
         );

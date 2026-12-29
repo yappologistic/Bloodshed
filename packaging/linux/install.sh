@@ -11,6 +11,8 @@ while [ $# -gt 0 ]; do
     *) echo "usage: install.sh [--prefix DIR] [--remove]" >&2; exit 2 ;;
   esac
 done
+# The menu entry is read from anywhere.
+case $prefix in /*) ;; *) prefix=$PWD/$prefix ;; esac
 (cd "$here" && find bin share -type f) | while read -r file; do
   # Removing first matters: a running copy keeps its old file, while writing over it would fail.
   rm -f "${prefix:?}/${file:?}"
@@ -21,7 +23,7 @@ done
   chmod "$mode" "$prefix/$file"
 done
 if [ -n "$remove" ]; then
-  echo "Removed Bloodshed from $prefix. Your settings are still in ~/.config/bloodshed."
+  echo "Removed Bloodshed from $prefix. Your settings are still in ~/.config/bloodshed, the clipboard history and notes in ~/.local/share/bloodshed."
   exit 0
 fi
 # ~/.local/bin is not on every desktop's path, so the menu entry names the file in full.

@@ -2,7 +2,7 @@
 
 use crate::clock::{self, read_timer, span, unix_ms};
 use crate::look::{self, ink};
-use crate::state::{Page, State, field};
+use crate::state::{Page, State, refill};
 use crate::ui;
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
 use std::time::Duration;
@@ -40,6 +40,10 @@ fn start(s: &mut State, ms: u64, label: String) {
     let now = unix_ms();
     s.timers.list.push(Timer { label, total: ms, ends: Some(now + ms), left: ms });
     s.timers.sel = s.timers.list.len() - 1;
+}
+
+fn in_sight(s: &State, tx: &mut Tx) {
+    tx.scroll_into_view_in("timers", format!("timer-{}", s.timers.sel));
 }
 
 fn pause(s: &mut State, at: usize) {
@@ -91,14 +95,17 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter => match read_timer(&typed) {
             Some((ms, label)) => {
                 start(s, ms, label);
+                in_sight(s, tx);
                 if let Page::Timers(q) = s.page_mut() {
-                    **q = field("");
+                    refill(q, "");
                 }
             }
             None => s.complain("That is not a time", "Try “25 min”, “1h30” or “90s tea”.", tx),
         },
-        Key::Down if n > 0 => s.timers.sel = (sel + 1) % n,
-        Key::Up if n > 0 => s.timers.sel = (sel + n - 1) % n,
+        Key::Down | Key::Up if n > 0 => {
+            s.timers.sel = (sel + if ev.key == Key::Down { 1 } else { n - 1 }) % n;
+            in_sight(s, tx);
+        }
         Key::Command('d') => {
             if sel < n {
                 s.timers.list.remove(sel);

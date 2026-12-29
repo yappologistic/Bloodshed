@@ -12,6 +12,7 @@ use rune::{App, Env, Ime, Key, KeyEvent, Mods, Runtime};
 
 mod late;
 mod notes;
+mod pages;
 
 /// The skin worn is one for the whole program: tests that change it take turns.
 fn dressing_room() -> std::sync::MutexGuard<'static, ()> {

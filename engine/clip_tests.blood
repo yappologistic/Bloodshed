@@ -69,17 +69,33 @@ test "search, filters and order" {
     c.pinned = true
     add(mut clips, c)
     add(mut clips, made(record("d", "plain")))
-    assert keys(rows(clips, "", NOW)) == "cdba"
-    let all = rows(clips, "", NOW)
+    assert keys(rows(clips, folded(clips, [], []), "", NOW)) == "cdba"
+    let all = rows(clips, folded(clips, [], []), "", NOW)
     assert all[0].section == 11 && all[1].section == 12 && all[3].section == 13 && all[3].accessory == "3 days ago"
-    assert keys(rows(clips, "badger", NOW)) == "ba"
-    assert keys(rows(clips, "BADGER", NOW)) == "ba"
-    assert keys(rows(clips, "type:link", NOW)) == "b"
-    assert keys(rows(clips, "type:colour", NOW)) == "c"
-    assert keys(rows(clips, "app:paint", NOW)) == "c"
-    assert keys(rows(clips, "is:pinned", NOW)) == "c"
-    assert keys(rows(clips, "type:text invoice", NOW)) == "a"
-    assert rows(clips, "zebra", NOW).is_empty()
+    assert keys(rows(clips, folded(clips, [], []), "badger", NOW)) == "ba"
+    assert keys(rows(clips, folded(clips, [], []), "BADGER", NOW)) == "ba"
+    assert keys(rows(clips, folded(clips, [], []), "type:link", NOW)) == "b"
+    assert keys(rows(clips, folded(clips, [], []), "type:colour", NOW)) == "c"
+    assert keys(rows(clips, folded(clips, [], []), "app:paint", NOW)) == "c"
+    assert keys(rows(clips, folded(clips, [], []), "is:pinned", NOW)) == "c"
+    assert keys(rows(clips, folded(clips, [], []), "type:text invoice", NOW)) == "a"
+    assert rows(clips, folded(clips, [], []), "zebra", NOW).is_empty()
+}
+
+test "accents and capitals do not hide what stands further down" {
+    let clips: Vec<Clip> = []
+    add(mut clips, made(record("a", "Dear Sam,\nthe café on Hauptstraße opens, it’s ÜBER")))
+    add(mut clips, made(record("b", "Dear Sam,\nthe cafe is shut")))
+    for (q, want) in [("cafe", "ba"), ("CAFÉ", "ba"), ("hauptstrasse", "a"), ("it's über", "a"), ("sam badger", "")] { assert keys(rows(clips, folded(clips, [], []), q, NOW)) == want }
+    // What was folded before is kept only for the same clip with the same text.
+    let was = folded(clips, [], [])
+    let next = clips.clone()
+    next[0].text = "Dear Sam,\nthe thé is hot"
+    add(mut next, made(record("c", "Dear Eve,\nnaïve")))
+    add(mut next, made(record("a", clips[1].text)))
+    let texts = folded(next, clips, was)
+    assert texts == folded(next, [], []) && was[0].is_empty() && !was[1].is_empty()
+    for (q, want) in [("the", "ab"), ("naive", "c"), ("cafe", "a")] { assert keys(rows(next, texts, q, NOW)) == want }
 }
 
 test "titles are one readable line" {
@@ -137,7 +153,7 @@ test "no time on a clip or on the clock can stop the history" {
 test "no action of a clip has a key that moves through the list" {
     for kind in ["text", "link", "files", "image", "color"] {
         for pinned in [false, true] {
-            let rows = rows([Clip { key: "a", kind: kind.clone(), text: "x", pinned }], "", NOW)
+            let rows = rows([Clip { key: "a", kind: kind.clone(), text: "x", pinned }], [""], "", NOW)
             for a in rows[0].actions { assert a.shortcut != "mod+n" && a.shortcut != "mod+p" }
         }
     }

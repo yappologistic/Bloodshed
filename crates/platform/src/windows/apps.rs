@@ -223,7 +223,8 @@ fn store(cache: &Path, seen: &mut HashSet<String>, out: &mut Vec<Record>) {
             let Some(id) = take(id).to_str().filter(|id| is_store_id(id)).map(str::to_owned) else { continue };
             let title = item.GetDisplayName(SIGDN_NORMALDISPLAY).map(|n| take(n).to_string_lossy().into_owned());
             let Ok(title) = title else { continue };
-            if title.is_empty() || title.starts_with("ms-resource:") || is_noise(&title, "", "") {
+            // No `is_noise` here: Windows has an app that is called "Get Help".
+            if title.is_empty() || title.starts_with("ms-resource:") {
                 continue;
             }
             if !seen.insert(id.to_lowercase()) {
@@ -260,7 +261,7 @@ pub fn launch(key: &str) -> Result<()> {
         if !Path::new(key).is_absolute() {
             return Err(Failure::Failed("That app is not known.".into()));
         }
-        return execute(key);
+        return execute(key, "");
     };
     let id = Wide::new(id)?;
     // SAFETY: the id outlives the call.
@@ -286,7 +287,8 @@ pub fn open_path(path: &str) -> Result<()> {
         });
     }
     let _com = Com::enter();
-    execute(&short(path))
+    // As from Explorer: scripts and portable apps look for their files beside themselves.
+    execute(&short(path), &Path::new(path).parent().map_or(String::new(), |p| short(&p.to_string_lossy())))
 }
 
 pub fn open_url(url: &str) -> Result<()> {
@@ -301,7 +303,7 @@ pub fn open_url(url: &str) -> Result<()> {
         return Err(Failure::Failed("That is not a link.".into()));
     }
     let _com = Com::enter();
-    execute(url)
+    execute(url, "")
 }
 
 /// Programs still limited to 260 characters get the 8.3 name of a longer path, where the volume has one.
@@ -320,17 +322,19 @@ fn short(path: &str) -> String {
     text(&buffer).trim_start_matches(r"\\?\").to_owned()
 }
 
-fn execute(file: &str) -> Result<()> {
-    let name = Wide::new(file)?;
+/// `folder` is where a program starts; an empty one leaves that to the shell.
+fn execute(file: &str, folder: &str) -> Result<()> {
+    let (name, folder_name) = (Wide::new(file)?, Wide::new(folder)?);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The calling thread may end right after this, so the shell must finish before returning.
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpFile: name.ptr(),
+        lpDirectory: if folder.is_empty() { PCWSTR::null() } else { folder_name.ptr() },
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: `info` is fully initialised and `name` outlives the call. Granting the foreground
+    // SAFETY: `info` is fully initialised and both names outlive the call. Granting the foreground
     // only lets the new app come to the front, and fails harmlessly when it is not ours to give.
     let result = unsafe {
         _ = AllowSetForegroundWindow(ASFW_ANY);

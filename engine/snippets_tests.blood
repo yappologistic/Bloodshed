@@ -9,7 +9,8 @@ test "placeholders are filled in" {
     for (s, want) in [
         ("On {date} at {time}", "On 2026-12-29 at 13:05"), ("{datetime} {day}", "2026-12-29 13:05 Tuesday"), ("{date:+3d} {date:-1w} {date:+2m} {date:+1y}", "2027-01-01 2026-12-22 2027-02-28 2027-12-29"),
         ("{clipboard}/{uuid}", "a b&c/id"), ("Hi {argument}, {Argument:name}", "Hi Anna, Anna"), ("{ date }", "2026-12-29"),
-        ("if (x) { return {}; } {unknown}", "if (x) { return {}; } {unknown}"), ("{{date}} {{ date }}", "{{date}} {{ date }}"), ("{date", "{date"), ("{date:+99999999d}", "2026-12-29"), ("", ""), ("é{time}é", "é13:05é"),
+        ("if (x) { return {}; } {unknown}", "if (x) { return {}; } {unknown}"), ("{{date}} {{ date }}", "{{date}} {{ date }}"), ("{date", "{date"),
+        ("{\"day\":{date}}", "{\"day\":2026-12-29}"), ("\\textbf{On {date}}", "\\textbf{On 2026-12-29}"), ("{{date} is it}", "{2026-12-29 is it}"), ("{date:+99999999d}", "2026-12-29"), ("", ""), ("é{time}é", "é13:05é"),
     ] {
         if text(s) != want { std.test.fail_msg("$s -> ${text(s)}") }
         assert text(s) == want
