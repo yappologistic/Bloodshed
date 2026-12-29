@@ -149,7 +149,10 @@ test "the clipboard keeps, limits, leaves out and forgets" {
         let _set = ask(mut s, "settings.set", "{\"clip_excluded\":[\"Vault\"],\"clip_limit\":10}")
         ingest(mut s, 1, [copied("d", "secret", "My Vault", 0)])
         assert s.clips.len() == 1
-        for i in 0..20u64 { ingest(mut s, 1, [copied("k$i", "text $i", "", 0)]) }
+        // Where the desktop does not tell where a copy came from, it could be from there.
+        ingest(mut s, 1, [copied("e", "secret", "", 0)])
+        assert s.clips.len() == 1
+        for i in 0..20u64 { ingest(mut s, 1, [copied("k$i", "text $i", "Editor", 0)]) }
         assert s.clips.len() <= 11 && bloodshed.clip.find(s.clips, "a") is .Some(_) && bloodshed.clip.find(s.clips, "k19") is .Some(_)
         ingest(mut s, 2, [copied("k19", "", "", 0)])
         assert bloodshed.clip.find(s.clips, "k19") is .None

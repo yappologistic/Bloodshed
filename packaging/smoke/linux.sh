@@ -81,7 +81,7 @@ picture() {
   [ -z "$bare" ] || blank=$((look - bare))
   before=$((shown - asked))
   echo "window after $before ms, its picture $late ms later, a blank window on screen for $blank ms"
-  [ "$blank" -le 250 ] || die "a blank window was on screen for $blank ms; 250 is the most"
+  [ "$blank" -le 100 ] || die "a blank window was on screen for $blank ms; 100 is the most"
   [ "$late" -le 500 ] || die "the picture came $late ms after the window; 500 is the most"
 }
 
@@ -175,7 +175,8 @@ if [ -n "$portals" ] && command -v dbus-daemon >/dev/null; then
     for _ in $(seq "$1"); do xdotool key Tab; sleep 0.2; done
     xdotool key Return
     wait_for 30 "the file window $2 opens" asking "$2"
-    sleep 1; xdotool key ctrl+a; xdotool type --delay 20 "$3"; sleep 0.5; shot "$4"
+    # The first slash opens a line for paths, which swallows what is typed until it is there.
+    sleep 1; xdotool type /; sleep 1; xdotool key ctrl+a; xdotool type --delay 20 "$3"; sleep 0.5; shot "$4"
     xdotool key Return
     wait_for 15 "the file window $2 closes" closed "$2"
   }

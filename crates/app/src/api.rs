@@ -141,6 +141,9 @@ pub struct Quicklink {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Note {
+    /// Tells notes apart while this program runs, also before they have a key.
+    #[serde(skip)]
+    pub id: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
     pub text: String,

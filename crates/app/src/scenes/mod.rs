@@ -23,7 +23,7 @@ pub fn state() -> State {
 pub fn over(desk: crate::desk::Desk) -> State {
     let mut s = State::new(desk, crate::host::Host::default());
     s.visible = true;
-    s.settings.first_run_done = true;
+    (s.settings.first_run_done, s.read) = (true, true);
     s.colors = ["#C4122B", "#1E6F5C", "#F2C14E", "#2D3142", "#EDE6DA", "#7A4988"].map(str::to_owned).to_vec();
     s.requery();
     s.call(crate::desk::Slot::Commands, crate::api::name::COMMAND_LIST, serde_json::json!({}));
@@ -77,6 +77,13 @@ fn open(s: &mut State, view: &str, tx: &mut Tx) {
 fn pick(s: &mut State, n: usize, tx: &mut Tx) {
     views::list::select(s, n, tx);
     settle(s, tx);
+}
+
+/// Sets a scene by its name.
+#[cfg(test)]
+pub fn stage(name: &str, s: &mut State, tx: &mut Tx) {
+    SCENES.iter().find(|(n, _)| *n == name).expect("a scene").1(s);
+    PLAY.take().expect("a scene to play")(s, tx);
 }
 
 macro_rules! scenes {
@@ -169,6 +176,7 @@ scenes! {
     "welcome-by-hand" => |s, tx| { s.hotkey_trouble = Some("This desktop does not let apps set global hotkeys.".into()); welcome(s, 1, tx); },
     "welcome-gnome" => |s, tx| { gnome(s, None, None); welcome(s, 1, tx); },
     "welcome-gnome-set" => |s, tx| { gnome(s, Some("ctrl+space"), None); welcome(s, 1, tx); },
+    "welcome-gnome-refused" => |s, tx| { gnome(s, None, Some("GNOME did not take the key.")); welcome(s, 1, tx); },
     "welcome-ready" => |s, tx| welcome(s, 2, tx),
     "about" => |s, tx| open(s, "about", tx),
     "stage-loupe" => |s, _| overlay(s, stage::Tool::Loupe),

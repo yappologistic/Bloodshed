@@ -44,7 +44,6 @@ jobs:
 
   wayland:
     name: Linux on Wayland
-    continue-on-error: true # It is new, and a start now and then takes seconds. Drop this once that is understood.
     if: github.repository == 'yappologistic/Bloodshed'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

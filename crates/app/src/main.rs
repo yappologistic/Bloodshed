@@ -29,7 +29,7 @@ mod views;
 
 use bloodshed_platform::Platform;
 use desk::{Desk, Slot};
-use rune::{App, AppSpec, CpuFirst, RendererKind, Tx, WindowOptions};
+use rune::{App, AppSpec, CpuFirst, QuitResponse, RendererKind, Tx, WindowOptions};
 use serde_json::json;
 use state::State;
 use std::sync::Arc;
@@ -77,7 +77,7 @@ fn main() {
     // Another copy is running: it has the arguments now and does the rest. What a copy that quits
     // starts in its place waits for that one instead, which Rune does.
     #[cfg(unix)]
-    if !cli::handed_on() && cli::offer(ID, cli::PATIENCE) == cli::Offer::Taken {
+    if !cli::replaces() && cli::offer(ID, cli::PATIENCE) == cli::Offer::Taken {
         return;
     }
     // A Mac would leave this to its own ways of opening apps, which never deliver a `ctl`.
@@ -122,7 +122,6 @@ fn main() {
         trace::mark("our.ready");
         tray::start(handle.clone(), tx);
         trace::mark("our.tray");
-        _ = bloodshed_platform::show_nothing_undrawn();
         s.host.handle = Some(handle);
         start(s, tx);
         trace::mark("our.started");
@@ -205,11 +204,24 @@ fn window(app: App<State>) -> App<State> {
         .on_key_up_capture(input::up)
         .on_focus(|s: &mut State, focused, tx| {
             // Another app took over. A list gets out of the way; work in progress stays.
+            if !focused {
+                s.under = None;
+            }
             if !focused && s.visible && !s.page().stays() && s.stage.is_none() {
                 s.close(tx);
                 host::settle(s);
             }
         })
+        // Asked by the system, not in the app.
+        .on_quit_request_with_reason(|s: &mut State, why, tx| {
+            if why.is_session_end() || !s.unsaved.any() {
+                return QuitResponse::Quit;
+            }
+            views::notes::quit(s, tx.clock());
+            host::settle(s);
+            QuitResponse::Defer
+        })
+        .on_quit(|s: &mut State, _| views::notes::last_words(s, std::time::Duration::from_secs(2)))
         .on_clipboard_change(clip::changed)
         .on_open_args(|s: &mut State, given, tx| {
             let args: Vec<String> = given

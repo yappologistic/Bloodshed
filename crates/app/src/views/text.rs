@@ -142,6 +142,7 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             tx.copy(out);
             if ev.mods.shift {
+                s.aim = None;
                 crate::effects::paste(s, 0);
             } else {
                 s.tell("Copied", "", tx);

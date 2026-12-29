@@ -73,8 +73,16 @@ pub fn begin(s: &mut State, view: &str, tx: &mut Tx) {
         // The panel has to be gone from the screen before the photograph.
         if was { std::thread::sleep(Duration::from_millis(140)); }
         let taken = (|| {
-            let at = os.pointer()?;
             let displays = os.displays()?;
+            let at = match os.pointer() {
+                // Not every desktop tells. The main display is the likeliest, and the pointer is
+                // known as soon as it moves over the picture.
+                Err(Failure::Unsupported(_)) => {
+                    let main = displays.iter().find(|d| d.primary).or(displays.first()).map(|d| d.frame);
+                    main.map_or((0, 0), |f| (f.x + f.w / 2, f.y + f.h / 2))
+                }
+                told => told?,
+            };
             let holds = |r: &Rect| (r.x..r.x + r.w).contains(&at.0) && (r.y..r.y + r.h).contains(&at.1);
             let frame = displays.iter().find(|d| holds(&d.frame)).or(displays.first()).map(|d| d.frame).ok_or_else(|| Failure::Failed("No display was found.".into()))?;
             Ok::<_, Failure>((os.capture(Some(frame))?, frame, at))

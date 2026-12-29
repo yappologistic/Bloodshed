@@ -45,46 +45,60 @@ impl Disk for Real {
     }
 }
 
-/// Renames every pair or none, and never over a file. A swap (`a` to `b`, `b` to `a`) works: all
-/// move aside first.
+/// Renames every pair or none, and never over a file. A swap (`a` to `b`, `b` to `a`) works.
 pub fn rename(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     rename_on(&mut Real, pairs)
 }
 fn rename_on(disk: &mut impl Disk, pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
-    let aside: Vec<PathBuf> = pairs
-        .iter()
-        .enumerate()
-        .map(|(i, (from, _))| from.with_file_name(format!(".bloodshed-{}-{i}", std::process::id())))
-        .collect();
-    let steps = pairs
-        .iter()
-        .zip(&aside)
-        .map(|((from, _), tmp)| (from.as_path(), tmp.as_path()))
-        .chain(pairs.iter().zip(&aside).map(|((_, to), tmp)| (tmp.as_path(), to.as_path())));
-    let mut moved: Vec<(&Path, &Path)> = vec![];
-    for (from, to) in steps {
-        // Every file of ours has moved aside by the time a new name is taken, so whatever still
-        // answers to that name is somebody else's, or one we have just named.
-        let went = if disk.holds(to) { Err(taken(to)) } else { disk.mv(from, to) };
-        if let Err(e) = went {
-            for (from, to) in moved.into_iter().rev() {
-                // A step back that fails leaves a file where the next would go: better a file with
-                // a strange name than one written over.
-                if !disk.holds(from) {
-                    disk.mv(to, from).ok();
-                }
+    let mut moved = vec![];
+    let done = move_all(disk, pairs, &mut moved);
+    if done.is_err() {
+        for (from, to) in moved.into_iter().rev() {
+            // A step back that fails leaves a file where the next would go: better a file with
+            // a strange name than one written over.
+            if !disk.holds(&from) {
+                disk.mv(&to, &from).ok();
             }
-            return Err(e);
         }
-        moved.push((from, to));
     }
-    Ok(())
+    done
+}
+fn move_all(disk: &mut impl Disk, pairs: &[(PathBuf, PathBuf)], moved: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
+    let mut step = |disk: &mut _, from: PathBuf, to: PathBuf| {
+        if Disk::holds(disk, &to) {
+            return Err(taken(&to));
+        }
+        Disk::mv(disk, &from, &to)?;
+        moved.push((from, to));
+        Ok(())
+    };
+    // One that is gone could have its name taken by another of these, and that one would move twice.
+    if let Some((from, _)) = pairs.iter().find(|(from, _)| !disk.holds(from)) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not there any more.", quoted(from))));
+    }
+    // Names that are free are taken at once. Once in each direction, and a whole row of files can
+    // move up or down by one: the end of the app half way then leaves only names somebody wanted.
+    let mut left = pairs.to_vec();
+    for _ in 0..2 {
+        let (wait, go): (Vec<_>, Vec<_>) = (vec![], left);
+        left = wait;
+        for (from, to) in go {
+            if disk.holds(&to) { left.push((from, to)) } else { step(disk, from, to)? }
+        }
+        left.reverse();
+    }
+    // What is left waits for another of its own kind, as in a swap, so it has to move aside.
+    for (i, (from, _)) in left.iter_mut().enumerate() {
+        let aside = from.with_file_name(format!(".bloodshed-{}-{i}", std::process::id()));
+        step(disk, std::mem::replace(from, aside.clone()), aside)?;
+    }
+    left.into_iter().try_for_each(|(from, to)| step(disk, from, to))
 }
 fn taken(path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!("“{}” is already taken.", path.file_name().unwrap_or_default().to_string_lossy()),
-    )
+    io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is already taken.", quoted(path)))
+}
+fn quoted(path: &Path) -> String {
+    format!("“{}”", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 pub fn picture(path: &Path) -> Option<Picture> {
@@ -173,30 +187,78 @@ pub fn read_hosts() -> Result<String, String> {
     std::fs::read_to_string(hosts_path()).map_err(|e| e.to_string())
 }
 
+/// Puts what the first file holds in place of the second.
+type Way<'a> = &'a dyn Fn(&Path, &Path) -> Result<(), String>;
+
 /// Replaces the hosts file. Tries plainly first, then asks for admin rights with the system's own
 /// prompt. The old file is kept in `keep`.
 pub fn write_hosts(text: &str, keep: &Path) -> Result<PathBuf, String> {
-    let live = hosts_path();
-    std::fs::create_dir_all(keep).map_err(|e| e.to_string())?;
-    let backup = keep.join("hosts.backup");
-    std::fs::copy(&live, &backup).map_err(|e| format!("Could not back up the old file: {e}"))?;
-    if std::fs::write(&live, text).is_ok() {
-        return Ok(backup);
-    }
-    let draft = keep.join("hosts.draft");
-    std::fs::write(&draft, text).map_err(|e| e.to_string())?;
-    let done = elevated_copy(&draft, &live);
-    std::fs::remove_file(&draft).ok();
-    done.map(|()| backup)
+    replace_file(&hosts_path(), text, keep, &[&|from, to| swap_in(from, to).map_err(|e| e.to_string()), &elevated_swap])
 }
 
-fn elevated_copy(from: &Path, to: &Path) -> Result<(), String> {
+fn replace_file(live: &Path, text: &str, keep: &Path, ways: &[Way]) -> Result<PathBuf, String> {
+    let old = std::fs::read(live).map_err(|e| e.to_string())?;
+    let (backup, draft) = (keep.join("hosts.backup"), keep.join("hosts.draft"));
+    let draft_of = |bytes: &[u8]| std::fs::create_dir_all(keep).and_then(|()| std::fs::write(&draft, bytes));
+    // An emptied file is damage, and must not take the place of the last good one.
+    if !old.trim_ascii().is_empty() || !backup.exists() {
+        draft_of(&old)
+            .and_then(|()| std::fs::rename(&draft, &backup))
+            .map_err(|e| format!("Could not back up the old file: {e}"))?;
+    }
+    draft_of(text.as_bytes()).map_err(|e| e.to_string())?;
+    let mut done = Err(String::new());
+    for way in ways {
+        done = done.or_else(|_| way(&draft, live));
+    }
+    std::fs::remove_file(&draft).ok();
+    done?;
+    // The systems' own prompts do not always say that the answer was no, so only the file counts.
+    match std::fs::read(live) {
+        Ok(now) if now == text.as_bytes() => Ok(backup),
+        Ok(now) if now == old => Err("The hosts file did not change.".into()),
+        _ => Err(format!("The hosts file is not what was written. The old one is in {}", backup.display())),
+    }
+}
+
+/// Whole or not at all: the copy is made beside the old file and then takes its name.
+fn swap_in(from: &Path, to: &Path) -> io::Result<()> {
+    let beside = to.with_file_name("hosts.bloodshed");
+    let done = std::fs::copy(from, &beside)
+        .and_then(|_| std::fs::set_permissions(&beside, std::fs::metadata(to)?.permissions()))
+        .and_then(|()| std::fs::rename(&beside, to));
+    if done.is_err() {
+        std::fs::remove_file(&beside).ok();
+    }
+    done
+}
+/// The same for a shell with admin rights.
+const SWAP_IN: &str = r#"cp "$1" "$2.bloodshed" && chmod 644 "$2.bloodshed" && mv -f "$2.bloodshed" "$2" || { rm -f "$2.bloodshed"; exit 1; }"#;
+/// The same for PowerShell, which starts another one that has them. 126: the prompt was declined.
+fn powershell_swap(from: &str, to: &str) -> String {
+    let quote = |s: &str| s.replace('\'', "''");
+    let (from, to) = (quote(from), quote(to));
+    let inner = format!(
+        "$ErrorActionPreference = 'Stop'; try {{ Copy-Item -LiteralPath '{from}' -Destination '{to}.bloodshed' -Force; \
+         Set-ItemProperty -LiteralPath '{to}' -Name IsReadOnly -Value $false; \
+         [IO.File]::Replace('{to}.bloodshed', '{to}', [NullString]::Value) }} \
+         catch {{ Remove-Item -LiteralPath '{to}.bloodshed' -ErrorAction Ignore; exit 1 }}"
+    );
+    format!(
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden \
+         -ArgumentList '-NoProfile','-Command','{}' }} catch {{ exit 126 }}; exit $p.ExitCode",
+        quote(&inner)
+    )
+}
+
+fn elevated_swap(from: &Path, to: &Path) -> Result<(), String> {
     use std::process::Command;
     let (from, to) = (from.display().to_string(), to.display().to_string());
     let mut command = if cfg!(target_os = "macos") {
         let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!(
-            r#"do shell script "/bin/cp " & quoted form of "{}" & " " & quoted form of "{}" with administrator privileges"#,
+            r#"do shell script "/bin/sh -c " & quoted form of "{}" & " sh " & quoted form of "{}" & " " & quoted form of "{}" with administrator privileges"#,
+            quote(SWAP_IN),
             quote(&from),
             quote(&to)
         );
@@ -204,30 +266,27 @@ fn elevated_copy(from: &Path, to: &Path) -> Result<(), String> {
         c.args(["-e", &script]);
         c
     } else if cfg!(windows) {
-        let quote = |s: &str| s.replace('\'', "''");
-        let inner = format!(
-            "Copy-Item -LiteralPath ''{}'' -Destination ''{}'' -Force",
-            quote(&quote(&from)),
-            quote(&quote(&to))
-        );
-        let script = format!(
-            "$p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','{inner}'; exit $p.ExitCode"
-        );
         let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", &script]);
+        c.args(["-NoProfile", "-Command", &powershell_swap(&from, &to)]);
         c
     } else {
         let mut c = Command::new("pkexec");
-        c.args(["/usr/bin/install", "-m", "644", &from, &to]);
+        c.args(["/bin/sh", "-c", SWAP_IN, "sh", &from, &to]);
         c
     };
     match bloodshed_platform::clean(&mut command).output() {
         Ok(out) if out.status.success() => Ok(()),
         // 126 and 127 from pkexec: the prompt was dismissed, or the user may not.
-        Ok(out) if cfg!(target_os = "linux") && matches!(out.status.code(), Some(126 | 127)) => Err("Admin rights were not given, so nothing changed.".into()),
+        Ok(out) if !cfg!(target_os = "macos") && matches!(out.status.code(), Some(126 | 127)) => Err("Admin rights were not given, so nothing changed.".into()),
         Ok(out) => {
             let said = String::from_utf8_lossy(&out.stderr);
-            Err(if said.contains("-128") || said.trim().is_empty() { "Admin rights were not given, so nothing changed.".into() } else { said.trim().to_owned() })
+            Err(if said.contains("-128") {
+                "Admin rights were not given, so nothing changed.".into()
+            } else if said.trim().is_empty() {
+                "The hosts file could not be replaced, so nothing changed.".into()
+            } else {
+                said.trim().to_owned()
+            })
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err("This system has no way to ask for admin rights here (pkexec is missing). Edit the file from a terminal instead.".into()),
         Err(e) => Err(e.to_string()),
@@ -265,6 +324,76 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn only_what_is_in_the_file_counts_as_saved() {
+        let dir = folder("hosts");
+        let (live, keep) = (dir.join("hosts"), dir.join("keep"));
+        std::fs::write(&live, "old\n").unwrap();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let no: Way = &|_, _| Err("no".into());
+        // Says yes and does nothing, as a declined prompt on Windows once did.
+        let liar: Way = &|_, _| Ok(());
+        let e = replace_file(&live, "new\n", &keep, &[no, liar]).unwrap_err();
+        assert!(e.contains("did not change"), "{e}");
+        let half: Way = &|_, to| std::fs::write(to, "ne").map_err(|e| e.to_string());
+        let e = replace_file(&live, "new\n", &keep, &[half]).unwrap_err();
+        assert!(e.contains("not what was written"), "{e}");
+        // The file is emptied now. What was good stays in the backup.
+        std::fs::write(&live, "\n").unwrap();
+        assert_eq!(read(&keep.join("hosts.backup")), "old\n");
+        let plain: Way = &|from, to| swap_in(from, to).map_err(|e| e.to_string());
+        let backup = replace_file(&live, "new\n", &keep, &[plain, no]).unwrap();
+        assert_eq!((read(&live), read(&backup)), ("new\n".into(), "old\n".into()));
+        replace_file(&live, "newer\n", &keep, &[plain]).unwrap();
+        assert_eq!((read(&live), read(&backup)), ("newer\n".into(), "new\n".into()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing left lying around");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The disk is full half way: a limit on the size of a file does the same.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_replaced_with_admin_rights_is_whole_or_as_it_was() {
+        let dir = folder("root");
+        let (from, to) = (dir.join("it's new"), dir.join("hosts"));
+        std::fs::write(&from, "x".repeat(100_000)).unwrap();
+        for (limit, whole) in [("ulimit -f 8; ", false), ("", true)] {
+            std::fs::write(&to, "old").unwrap();
+            let done = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("{limit}{SWAP_IN}"), "sh"])
+                .args([&from, &to])
+                .output()
+                .unwrap();
+            assert_eq!(done.status.success(), whole);
+            assert_eq!(std::fs::read(&to).unwrap().len(), if whole { 100_000 } else { 3 });
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing left lying around");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Without the prompt, which nobody could answer here.
+    #[test]
+    #[cfg(windows)]
+    fn powershell_replaces_a_file_and_hears_a_no() {
+        let dir = folder("it's admin");
+        let (from, to) = (dir.join("draft"), dir.join("hosts"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        let script = powershell_swap(from.to_str().unwrap(), to.to_str().unwrap());
+        let run = |script: String| {
+            std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).status().unwrap().code()
+        };
+        assert_eq!(run(script.replace("powershell -Verb RunAs", "no-such-program")), Some(126));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+        assert_eq!(run(script.replace(" -Verb RunAs", "")), Some(0));
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&to, "old").unwrap();
+        assert_eq!(run(script.replace(" -Verb RunAs", "")), Some(1));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left lying around");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Files by name with what is in them. `folds`: the disk takes `a` and `A` for one name.
     /// `fails` counts down to a move that goes wrong.
     #[derive(Clone)]
@@ -272,6 +401,8 @@ mod tests {
         files: Vec<(String, u32)>,
         folds: bool,
         fails: Option<usize>,
+        /// How many files went under a name nobody asked for.
+        aside: usize,
     }
     impl Made {
         fn at(&self, path: &Path) -> Option<usize> {
@@ -295,6 +426,7 @@ mod tests {
                 return Err(io::ErrorKind::NotFound.into());
             };
             let (_, held) = self.files.remove(at);
+            self.aside += usize::from(to.to_str().unwrap().starts_with(".bloodshed"));
             // As the systems do it: whatever was there is gone.
             if let Some(there) = self.at(to) {
                 self.files.remove(there);
@@ -338,9 +470,15 @@ mod tests {
                         continue;
                     }
                     for fails in std::iter::once(None).chain((0..2 * pairs.len()).map(Some)) {
-                        let mut disk = Made { files: files.clone(), folds, fails };
+                        let start = Made { files: files.clone(), folds, fails: None, aside: 0 };
+                        let mut disk = Made { files: files.clone(), folds, fails, aside: 0 };
                         let result = rename_on(&mut disk, &pairs);
                         let ok = result.is_ok();
+                        let held = pairs.iter().filter(|(_, to)| start.holds(to)).count();
+                        assert!(
+                            !ok || disk.aside <= held,
+                            "only a file whose new name is taken moves aside: {pairs:?}"
+                        );
                         let want: Vec<_> = files
                             .iter()
                             .map(|(n, held)| {
@@ -368,6 +506,20 @@ mod tests {
             }
         }
         assert!(tried > 10_000 && done > 500, "{done} of {tried} went through");
+    }
+
+    /// If the app ends half way, every file has its old name or its new one.
+    #[test]
+    fn a_row_of_files_moves_by_one_without_a_strange_name() {
+        let name = |i: u32| PathBuf::from(format!("{i:03}"));
+        for up in [true, false] {
+            let files = (1..=100).map(|i| (name(i).to_str().unwrap().to_owned(), i)).collect();
+            let mut disk = Made { files, folds: false, fails: None, aside: 0 };
+            let pairs: Vec<_> = (1..=100).map(|i| (name(i), name(if up { i + 1 } else { i - 1 }))).collect();
+            rename_on(&mut disk, &pairs).unwrap();
+            assert!(disk.files.iter().all(|(n, i)| *n == format!("{:03}", if up { i + 1 } else { i - 1 })));
+            assert_eq!(disk.aside, 0);
+        }
     }
 
     #[test]

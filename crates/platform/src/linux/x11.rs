@@ -645,11 +645,15 @@ pub fn paste(back: u32) -> Result<()> {
     }
     key(false, control)?;
     // A round trip, so everything has arrived before the connection closes.
-    let window = x.focus()?;
+    x.focus()?;
+    // An app that gets the keyboard often hands it on to a window inside its own a moment later, so
+    // the focus says little about where the user is.
+    let place = || x.active().map_or_else(|| x.focus(), Ok);
+    let before = place()?;
     if back > 0 {
         std::thread::sleep(PASTED);
         // Whoever went elsewhere meanwhile does not want the cursor moved there.
-        if x.focus()? == window {
+        if place()? == before {
             let left = code(LEFT).unwrap_or(113);
             for _ in 0..back {
                 key(true, left)?;

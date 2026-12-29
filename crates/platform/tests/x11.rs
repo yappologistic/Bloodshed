@@ -304,7 +304,7 @@ fn undrawn(conn: &impl Connection, screen: usize) {
         conn.change_property32(PropMode::REPLACE, fresh, pid, AtomEnum::CARDINAL, &[owner]).unwrap();
         conn.change_window_attributes(fresh, &ChangeWindowAttributesAux::new().override_redirect(1)).unwrap();
         conn.sync().unwrap();
-        bloodshed_platform::show_nothing_undrawn().unwrap();
+        assert_eq!(bloodshed_platform::show_nothing_undrawn().is_ok(), ours, "it says when there is no window of ours");
         conn.map_window(fresh).unwrap();
         conn.sync().unwrap();
         assert_eq!(seen() == before, ours, "only our own window loses its background");
@@ -578,6 +578,22 @@ fn editor(conn: &impl Connection, screen: usize) {
     let left = [(true, 113, 0), (false, 113, 0)];
     let let_go = [(false, 55, 4), (false, 37, 4)];
     assert_eq!(last, [let_go, left, left, left].concat(), "everything is let go before the cursor moves: {seen:?}");
+
+    // Toolkits pass the keyboard on to a window inside the first, and the cursor still moves.
+    let inner = window(conn, screen, "Inner", (0, 0, 10, 10));
+    conn.reparent_window(inner, editor, 0, 0).unwrap();
+    conn.map_window(inner).unwrap().check().unwrap();
+    let pressed = |code: u8| {
+        wait("a key", || match conn.poll_for_event().unwrap()? {
+            Event::KeyPress(e) if e.detail == code => Some(e.event),
+            _ => None,
+        })
+    };
+    let paste = std::thread::spawn(|| current().paste(1));
+    assert_eq!(pressed(55), editor);
+    conn.set_input_focus(InputFocus::PARENT, inner, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    assert_eq!(pressed(113), inner);
+    paste.join().unwrap().unwrap();
     conn.destroy_window(editor).unwrap();
     conn.flush().unwrap();
 }

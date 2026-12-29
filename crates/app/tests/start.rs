@@ -130,12 +130,16 @@ fn the_program_starts_answers_and_quits() {
         answers.map(|a| a.unwrap().file_name()).filter(|name| name != "waiting0").collect()
     };
     // Sent while it stands still for `pause`, all at once. Gives what each of them ended with.
+    let mut gone = Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
     let meanwhile = |pause: Duration, all: &[&[&str]]| -> Vec<Output> {
         signal("-STOP");
         let sent: Vec<_> = all
             .iter()
             .map(|args| {
                 let mut one = command(args);
+                // Rune leaves the number of a copy that quit in what the next one starts.
+                one.env("RUNE_INSTANCE_HANDED", gone.id().to_string());
                 Running(one.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap())
             })
             .collect();
@@ -168,6 +172,15 @@ fn the_program_starts_answers_and_quits() {
         arrive("ctl toggle", &[&["ctl", "toggle"]]);
     }
     arrive("ten at once", &[&["ctl", "hide"][..]; 10]);
+    // Of two starts at once, the second waits until the first has found out who is running.
+    let first = std::fs::File::create(home.join(cache).join("start.lock")).unwrap();
+    first.lock().unwrap();
+    let mut second_start = Running(command(&["--background"]).stdout(Stdio::null()).spawn().unwrap());
+    std::thread::sleep(3 * second);
+    assert_eq!(second_start.0.try_wait().unwrap(), None, "it did not wait for its turn");
+    drop(first);
+    within(10, "taking its turn", &mut || second_start.0.try_wait().unwrap().is_some());
+    assert_eq!(place(), kept);
     // Whoever gives up says so, takes nothing, and is not obeyed later.
     let ends = meanwhile(Duration::from_secs(12), &[&["ctl", "hide"]]);
     let words = String::from_utf8_lossy(&ends[0].stderr);

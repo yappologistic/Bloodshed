@@ -2,7 +2,6 @@
 
 use crate::api::{self, MotionChoice, QualityChoice, Settings};
 use crate::desk::{News, Slot};
-use crate::host::Ask;
 use crate::look::{self, Press, ink};
 use crate::state::{Page, State, field};
 use crate::ui;
@@ -48,6 +47,7 @@ pub struct SettingsPage {
 pub fn open(s: &mut State, arg: &str) -> Page {
     let tab = TABS.iter().find(|t| t.1 == arg).map_or(Tab::General, |t| t.0);
     s.call(Slot::Commands, api::name::COMMAND_LIST, json!({}));
+    s.desk.deed(|os| Some(News::FrontHidden(os.active_window().err().map(|e| e.to_string()))));
     let mut page = SettingsPage::default();
     turn(&mut page, tab, &s.frame);
     Page::Settings(Box::new(page))
@@ -105,18 +105,15 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
         (Slot::Imported, Ok(v)) => {
             s.call(Slot::Settings, api::name::SETTINGS_GET, json!({}));
             let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
-            let skipped = v.get("skipped").and_then(Value::as_array).map_or(0, Vec::len);
             let mut said = format!(
                 "{}, {} and {}",
                 ui::count(n("snippets"), "snippet", "snippets"),
                 ui::count(n("quicklinks"), "quicklink", "quicklinks"),
                 ui::count(n("notes"), "note", "notes")
             );
-            if skipped > 0 {
-                said.push_str(&format!(
-                    ". {} could not be read and was left out",
-                    ui::count(skipped, "entry", "entries")
-                ));
+            if let Some(skipped) = v.get("skipped").and_then(Value::as_array).filter(|all| !all.is_empty()) {
+                let first = skipped[0].as_str().unwrap_or_default();
+                said.push_str(&format!(". {} left out. {first}", ui::count(skipped.len(), "entry", "entries")));
             }
             s.tell("Imported", said, tx);
         }
@@ -754,6 +751,10 @@ fn clipboard(s: &State, p: &SettingsPage) -> El {
             })
         }));
     }
+    if let Some(why) = &s.front_hidden {
+        let effect = "Without that, Bloodshed cannot see which app a copy comes from, and keeps none while an app is on this list.";
+        out = out.child(text(format!("{why} {effect}")).font(look::NOTE).color(ink().ash).wrap().w_full().pb(6.0));
+    }
     out.child(
         row()
             .w_full()
@@ -903,6 +904,6 @@ fn backup() -> El {
         .child(ui::setting(
             "Quit",
             "Stops Bloodshed. The hotkey does nothing until it runs again.",
-            ui::button("quit", "Quit Bloodshed", Press::Normal, |s, _| s.host.ask(Ask::Quit)),
+            ui::button("quit", "Quit Bloodshed", Press::Normal, |s, tx| super::notes::quit(s, tx.clock())),
         ))
 }

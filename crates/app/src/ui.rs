@@ -108,8 +108,9 @@ const CORNER: f32 = 36.0;
 
 fn header(s: &State) -> El {
     if matches!(s.page(), Page::Welcome(_)) {
-        // It introduces itself.
-        return row().key("header").w_full().h(HEADER).window_drag();
+        // It introduces itself, and on a short window it needs this room more than a header does.
+        let short = PANEL.1 - fit(s).panel.1;
+        return row().key("header").w_full().h((HEADER - short).max(14.0)).window_drag();
     }
     let inner = s.stack.len() > 1;
     let mut bar = row()

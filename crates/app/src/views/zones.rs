@@ -22,7 +22,8 @@ enum Grab {
 
 const FULL: i64 = 1000;
 const STEP: i64 = 25;
-const LEAST: i64 = 100;
+/// The same as the engine takes. A zone from an import may be this small, and stand at the edge.
+const LEAST: i64 = 50;
 const CANVAS: (f32, f32) = (500.0, 300.0);
 
 impl ZonesPage {
@@ -132,7 +133,8 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         (Key::Command('n'), _) => edit(s, tx, |p| {
-            p.zones.push(zone(&format!("Zone {}", n + 1), 250, 250, 500, 500));
+            let free = (1..).map(|i| format!("Zone {i}")).find(|name| p.zones.iter().all(|z| z.name != *name));
+            p.zones.push(zone(&free.expect("there is always one more"), 250, 250, 500, 500));
             p.pick(n);
         }),
         (Key::Delete | Key::Backspace, _) if !naming && n > 1 => edit(s, tx, |p| {

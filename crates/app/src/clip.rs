@@ -8,7 +8,7 @@ use bloodshed_platform::secret;
 use rune::{ClipboardContent, ClipboardImage, Tx};
 use serde_json::json;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Past this, a copy is a document in transit rather than something to look up later.
 const LONGEST_TEXT: usize = 1 << 20;
@@ -60,7 +60,8 @@ pub fn keep(s: &mut State, content: &ClipboardContent) {
     let stamp = crate::clock::unix_ms();
     s.desk.deed(move |os| {
         let from = os.active_window().ok().flatten().map(|w| w.subtitle).unwrap_or_default();
-        if !from.is_empty() && excluded.iter().any(|e| from.to_lowercase().contains(e)) {
+        // Where the desktop does not tell which app is in front, it could be one on the list.
+        if excluded.iter().any(|e| from.is_empty() || from.to_lowercase().contains(e)) {
             return None;
         }
         let mut record = Record { title, subtitle: from, keywords: kind.into(), stamp, ..Record::default() };
@@ -70,9 +71,7 @@ pub fn keep(s: &mut State, content: &ClipboardContent) {
             record.flags = w.min(0x7fff) << 16 | h.min(0xffff);
             let folder = os.paths().data.join("clips");
             let path = folder.join(format!("{}.png", record.key));
-            if !path.exists()
-                && let Err(e) = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, image.png()))
-            {
+            if let Err(e) = std::fs::create_dir_all(&folder).and_then(|()| store(&path, image.png())) {
                 return Some(News::Failed { what: "keep the copied image".into(), why: e.to_string() });
             }
             record.icon = path.display().to_string();
@@ -83,7 +82,18 @@ pub fn keep(s: &mut State, content: &ClipboardContent) {
     });
 }
 
-fn hash(bytes: &[u8]) -> String {
+/// The picture appears whole or not at all, whatever the disk does. One cut short earlier is replaced.
+fn store(path: &Path, png: &[u8]) -> std::io::Result<()> {
+    if path.metadata().is_ok_and(|m| m.len() == png.len() as u64) {
+        return Ok(());
+    }
+    let draft = path.with_extension("part");
+    std::fs::write(&draft, png).and_then(|()| std::fs::rename(&draft, path)).inspect_err(|_| {
+        std::fs::remove_file(&draft).ok();
+    })
+}
+
+pub fn hash(bytes: &[u8]) -> String {
     let mut h = DefaultHasher::new();
     bytes.hash(&mut h);
     format!("{:016x}{:x}", h.finish(), bytes.len())

@@ -1,6 +1,6 @@
 ; Per-user installer: no administrator, no services, nothing outside the user's own folders.
 ; Built by packaging/windows/package.sh, which defines VERSION, APP_ID, HOMEPAGE, FILES and OUT.
-; Silent use: setup.exe /S [/LOGIN] [/D=C:\path]. Uninstall.exe /S keeps settings, /PURGE removes them.
+; Silent use: setup.exe /S [/LOGIN] [/D=C:\path]. /LOGIN counts for a first install only. Uninstall.exe /S keeps settings, /PURGE removes them.
 Unicode true
 ManifestSupportedOS Win10
 ManifestDPIAware true
@@ -99,9 +99,9 @@ Section "Bloodshed" Main
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
 SectionEnd
 
-; The value has the name and form the app's own "Start at login" switch uses, so either can undo it.
+; The value is the one the app's own "Start at login" switch writes, so either can undo it.
 Section /o "Start at login" Login
-  WriteRegStr HKCU "${RUN_KEY}" "${APP_ID}" '"$INSTDIR\bloodshed.exe"'
+  WriteRegStr HKCU "${RUN_KEY}" "${APP_ID}" '"$INSTDIR\bloodshed.exe" --background'
 SectionEnd
 
 ; Clearing the tick during an update has to mean something too.
@@ -123,13 +123,16 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "Bloodshed needs 64-bit Windows 10 or later." /SD IDOK
     Abort
   ${EndIf}
-  ${GetParameters} $0
-  ClearErrors
-  ${GetOptions} $0 "/LOGIN" $1
-  ${IfNot} ${Errors}
-    !insertmacro SelectSection ${Login}
+  ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $1 == ""
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/LOGIN" $1
+    ${IfNot} ${Errors}
+      !insertmacro SelectSection ${Login}
+    ${EndIf}
   ${EndIf}
-  ; An update keeps the choice made before.
+  ; An update keeps the choice made before, here or in the app.
   ReadRegStr $1 HKCU "${RUN_KEY}" "${APP_ID}"
   ${If} $1 != ""
     !insertmacro SelectSection ${Login}

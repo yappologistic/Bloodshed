@@ -24,10 +24,19 @@ $process = Start-Process "$folder\bloodshed.exe" -PassThru
 Start-Sleep 5
 Check 'an update over a running copy finishes' ((Run $Setup '/S /LOGIN') -eq 0)
 Check 'the running copy was asked to quit' ($process.WaitForExit(1000))
-Check 'start at login is on when asked' ((Login).Value -eq "`"$folder\bloodshed.exe`"")
+Check 'an update does not switch start at login on' ($null -eq (Login))
+# What the app's own switch writes.
+$atLogin = "`"$folder\bloodshed.exe`" --background"
+if (-not (Test-Path $run)) { $null = New-Item $run }
+Set-ItemProperty -Path $run -Name $id -Value $atLogin
+Check 'another update finishes' ((Run $Setup '/S') -eq 0)
+Check 'an update keeps start at login as it was' ((Login).Value -eq $atLogin)
 
 # The uninstaller copies itself elsewhere and returns at once, unless told where it lives.
-Check 'uninstall finishes' ((Run "$folder\Uninstall.exe" "/S /PURGE _?=$folder") -eq 0)
-Remove-Item "$folder\Uninstall.exe", $folder -ErrorAction SilentlyContinue
+function Uninstall { Check 'uninstall finishes' ((Run "$folder\Uninstall.exe" "/S /PURGE _?=$folder") -eq 0); Remove-Item "$folder\Uninstall.exe", $folder -ErrorAction SilentlyContinue }
+Uninstall
+Check 'a first install finishes' ((Run $Setup '/S /LOGIN') -eq 0)
+Check 'start at login is on when asked, out of sight' ((Login).Value -eq $atLogin)
+Uninstall
 foreach ($path in $folder, $menu, $entry, "HKCU:\Software\Classes\AppUserModelId\$id", "$env:LOCALAPPDATA\Bloodshed", "$env:APPDATA\Bloodshed") { Check "$path is gone" (-not (Test-Path $path)) }
 Check 'start at login is gone' ($null -eq (Login))

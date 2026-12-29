@@ -353,9 +353,11 @@ pub fn divider() -> El {
         .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, clear), (0.12, mid), (0.88, mid), (1.0, clear)])
 }
 
-/// The title of a group in a list or a page.
+/// The title of a group in a list or a page. Its capitals are the plain ones: at this size the
+/// broken A reads as an R.
 pub fn head(label: &str) -> El {
-    row().h(30.0).px(14.0).items_center().child(text(label).font(script::HEAD).color(ink().ash))
+    let title = text(label).font(script::HEAD).font_features([(*b"ss01", 1)]).color(ink().ash);
+    row().h(30.0).px(14.0).items_center().child(title)
 }
 
 #[cfg(test)]

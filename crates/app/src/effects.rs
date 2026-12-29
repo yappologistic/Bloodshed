@@ -2,12 +2,12 @@
 
 use crate::api;
 use crate::desk::{EngineJob, News, Slot};
-use crate::host::Ask;
 use crate::state::{Hold, HoldStage, State};
-use bloodshed_engine::Effect;
-use bloodshed_platform::System;
+use bloodshed_engine::{Effect, Record};
+use bloodshed_platform::{Failure, System, flag};
 use rune::Tx;
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 /// What a held key sends when it was this side that asked.
 const AGREED: &str = "yes";
@@ -113,7 +113,7 @@ fn question(s: &mut State, row: u64, action: u16, prompt: String, token: String,
         s.show(None, tx);
         s.search(&title, tx);
         if let Some(list) = s.list_mut() {
-            list.eager = Some(crate::views::list::Eager::Enter);
+            list.eager = Some(crate::views::list::Eager::Row(row));
         }
         return;
     }
@@ -121,12 +121,34 @@ fn question(s: &mut State, row: u64, action: u16, prompt: String, token: String,
     s.hold = Some(Hold { row, action, token, prompt, stage: HoldStage::Asked });
 }
 
+/// After this, whoever chose it has moved on, and the keys could land anywhere. Tests may run on a
+/// computer that is busy with other things.
+pub const PASTE_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
+
+/// Whether another window than `under` is certainly in front. Some desktops know a window only by
+/// its title, which changes: a window that is gone, with the same app in front, may still be the one.
+fn elsewhere(os: &dyn bloodshed_platform::Platform, under: &Record) -> bool {
+    let all = os.windows().unwrap_or_default();
+    let front = all.iter().find(|w| w.flags & flag::ACTIVE != 0);
+    front
+        .is_some_and(|f| f.key != under.key && (f.subtitle != under.subtitle || all.iter().any(|w| w.key == under.key)))
+}
+
 /// Puts what was just copied into the app underneath, and the cursor `back` characters from its end.
 pub fn paste(s: &mut State, back: u32) {
+    let (chosen, under) = s.aim.take().unwrap_or_else(|| (Instant::now(), s.under.clone()));
     s.hide();
     s.desk.os("paste into the app underneath", move |os| {
         // The app needs a moment with the keyboard before it can take the shortcut.
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(60));
+        if chosen.elapsed() > PASTE_WITHIN {
+            return Err(Failure::Failed("It took too long. It is copied, so you can paste it yourself.".into()));
+        }
+        if under.is_some_and(|under| elsewhere(os, &under)) {
+            return Err(Failure::Failed(
+                "Another window is in front now. It is copied, so you can paste it yourself.".into(),
+            ));
+        }
         os.paste(back)
     });
 }
@@ -162,7 +184,7 @@ fn system(s: &mut State, verb: &str, tx: &mut Tx) {
                 os.set_always_on_top(&key, on)
             });
         }
-        "quit" => return s.host.ask(Ask::Quit),
+        "quit" => return crate::views::notes::quit(s, tx.clock()),
         // The engine saved one itself. Ours would undo it at the next change.
         "settings-changed" => {
             s.call(Slot::Settings, api::name::SETTINGS_GET, json!({}));
@@ -186,6 +208,7 @@ const NEEDS_SCREEN: u16 = 1;
 
 /// Asks the engine to run an action, finding out first what the action needs to know.
 pub fn act(s: &mut State, row: u64, action: u16, flags: u16) {
+    s.aim = Some((Instant::now(), s.under.clone()));
     if flags & NEEDS_SCREEN == 0 {
         return s.desk.ask(EngineJob::Act { row, action, arg: String::new() });
     }

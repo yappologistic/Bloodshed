@@ -189,9 +189,11 @@ impl Matter {
         let d = dye(v3(c.r, c.g, c.b), self.dye);
         Color { r: d.x, g: d.y, b: d.z, a: c.a }
     }
-    /// Tints a grey as this skin's metal.
+    /// Tints a grey as this skin's metal. Worn bone is all but black, and the edge of a switch in it
+    /// could not be seen, so none is darker than half of garnet's iron.
     pub(crate) fn plated(&self, c: Color) -> Color {
         let k = ratio(self.body.bare, GARNET.body.bare);
+        let k = k * (0.5 / k.max_part()).max(1.0);
         Color { r: c.r * k.x, g: c.g * k.y, b: c.b * k.z, a: c.a }
     }
 
@@ -612,6 +614,15 @@ mod tests {
         assert_eq!(dye(grey, to), grey);
         assert_eq!(dye(v3(1.0, 0.0, 0.0), to), v3(0.2, 0.1, 1.0));
         assert_eq!(dye(v3(0.3, 0.1, 0.2), None), v3(0.3, 0.1, 0.2));
+    }
+
+    #[test]
+    fn a_painted_edge_is_seen_in_every_skin() {
+        for skin in Skin::ALL {
+            let edge = skin.matter().plated(Color { r: 0.16, g: 0.16, b: 0.16, a: 1.0 });
+            let light = 0.2126 * edge.r + 0.7152 * edge.g + 0.0722 * edge.b;
+            assert!(light > 0.07, "{}: {light}", skin.name());
+        }
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub fn status(s: &State) -> String {
         Page::Rename(p) => p.status(),
         Page::Resize(p) => p.status(),
         Page::Hosts(p) => p.status(),
-        Page::Notes(p) => p.status(),
+        Page::Notes(p) => p.status(&s.unsaved),
         Page::Text(p) => p.status(),
         Page::Zones(p) => p.status(s),
         _ => String::new(),

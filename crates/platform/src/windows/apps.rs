@@ -290,12 +290,13 @@ pub fn open_path(path: &str) -> Result<()> {
 }
 
 pub fn open_url(url: &str) -> Result<()> {
-    // One letter before the colon is a drive, and a drive path could name a program.
+    // One letter before the colon is a drive, and a drive path could name a program. So could a link
+    // to a file, and `url:` in front of a link is passed over.
     let scheme = url.split_once(':').map_or("", |(s, _)| s);
     let valid = scheme.len() > 1
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-        && !scheme.eq_ignore_ascii_case("shell");
+        && !["shell", "file", "url"].iter().any(|no| scheme.eq_ignore_ascii_case(no));
     if !valid {
         return Err(Failure::Failed("That is not a link.".into()));
     }
@@ -416,7 +417,11 @@ mod tests {
 
     #[test]
     fn drives_and_programs_are_not_links() {
-        for bad in [r"C:\Windows\notepad.exe", "notepad.exe", "", "://x", "shell:Startup", "1a:b"] {
+        let paths = [r"C:\Windows\notepad.exe", "notepad.exe", "", "://x", "shell:Startup", "1a:b"];
+        // Harmless names, should one of them ever start.
+        let files =
+            ["file:///C:/Windows/System32/whoami.exe", "FILE://host/a.exe", "file:whoami.exe", "url:file:///C:/a.exe"];
+        for bad in paths.into_iter().chain(files) {
             assert_eq!(open_url(bad), Err(Failure::Failed("That is not a link.".into())), "{bad}");
         }
     }

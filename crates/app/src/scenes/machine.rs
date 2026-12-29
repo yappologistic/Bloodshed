@@ -28,9 +28,23 @@ impl Diary {
 /// What the code in the scene says. The engine drew it once, into `qr.txt`.
 pub const LINK: &str = "https://example.org/a/longer/link?with=words";
 
-thread_local! {    /// The skin tone that the engine saved by itself.
-   pub static SAVED_TONE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
-static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    /// The skin tone that the engine saved by itself.
+    pub static SAVED_TONE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A script has the same name as each command that asks first, and is listed above it.
+    pub static TWIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The window in front, or why the desktop does not tell.
+    pub static FRONT: std::cell::RefCell<Done<Option<Record>>> = std::cell::RefCell::new(Ok(Some(front())));
+    pub static OPEN: std::cell::RefCell<Vec<Record>> = const { std::cell::RefCell::new(vec![]) };
+    /// Why the desktop does not tell where the pointer is.
+    pub static LOST: std::cell::RefCell<Option<Failure>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn front() -> Record {
+    Record { key: "w1".into(), title: "Notes".into(), subtitle: "Private notes".into(), ..Record::default() }
+}
+
 /// From here on the engine has nothing to show.
 pub fn empty() {
     BARE.set(true);
@@ -41,6 +55,9 @@ pub fn desk() -> Desk {
 }
 pub fn with(diary: Diary) -> Desk {
     BARE.set(false);
+    FRONT.set(Ok(Some(front())));
+    OPEN.take();
+    LOST.take();
     Desk::inline(Box::new(Demo { diary: diary.clone(), notes: 3 }), Arc::new(Machine(diary)))
 }
 
@@ -73,15 +90,10 @@ impl Platform for Machine {
         Ok(())
     }
     fn windows(&self) -> Done<Vec<Record>> {
-        Ok(vec![])
+        Ok(OPEN.with_borrow(Clone::clone))
     }
     fn active_window(&self) -> Done<Option<Record>> {
-        Ok(Some(Record {
-            key: "w1".into(),
-            title: "Notes".into(),
-            subtitle: "Private notes".into(),
-            ..Record::default()
-        }))
+        FRONT.with_borrow(Clone::clone)
     }
     fn window_frame(&self, _: &str) -> Done<Rect> {
         Ok(Rect { x: 0, y: 0, w: 800, h: 600 })
@@ -124,7 +136,7 @@ impl Platform for Machine {
         Ok(Bitmap { width: 4, height: 4, rgba: vec![200; 64] })
     }
     fn pointer(&self) -> Done<(i64, i64)> {
-        Ok((2, 2))
+        LOST.with_borrow(|why| why.clone().map_or(Ok((2, 2)), Err))
     }
     fn has_access(&self, _: Access) -> bool {
         true
@@ -291,11 +303,9 @@ impl Demo {
             ];
         }
         if let Some(i) = COMMANDS.iter().position(|c| c.2 == "trash" && c.1.to_lowercase() == q) {
-            return vec![row(
-                100 + i as u64,
-                (1, RowKind::Command, COMMANDS[i].1, "", "Command", "glyph:trash"),
-                vec![],
-            )];
+            let line = |kind| (1, kind, COMMANDS[i].1, "", "", "glyph:trash");
+            let twin = TWIN.get().then(|| row(900, line(RowKind::Script), vec![]));
+            return twin.into_iter().chain([row(100 + i as u64, line(RowKind::Command), vec![])]).collect();
         }
         let lines: Vec<Line> = match scope {
             Scope::Root if q.starts_with("long") => LONG.to_vec(),

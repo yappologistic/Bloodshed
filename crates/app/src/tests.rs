@@ -11,6 +11,7 @@ use bloodshed_engine::{Effect, Scope};
 use rune::{App, Env, Ime, Key, KeyEvent, Mods, Runtime};
 
 mod late;
+mod notes;
 
 /// The skin worn is one for the whole program: tests that change it take turns.
 fn dressing_room() -> std::sync::MutexGuard<'static, ()> {
@@ -220,7 +221,7 @@ fn what_the_engine_saved_itself_is_not_written_over() {
     p.rt.update(|s, tx| s.change(tx, |set| set.sounds = false));
     p.run(0.1);
     let saved = p.diary.take().into_iter().rfind(|l| l.starts_with("call settings.set")).unwrap();
-    assert!(saved.contains("\"skin_tone\":4") && saved.contains("\"sounds\":false"), "{saved}");
+    assert_eq!(saved, r#"call settings.set {"sounds":false}"#, "what did not change is not sent");
     scenes::machine::SAVED_TONE.set(0);
 }
 
@@ -430,10 +431,21 @@ fn gnome_takes_the_hotkey_only_when_its_button_is_pressed() {
             p.press("enter");
             assert!(p.see(|s| s.host.log.contains(&Ask::InGnome(wish))), "{place}: {button}");
             assert_eq!(asked(&mut p), 1);
-            // Refused, the button keeps the keyboard for another try.
-            p.rt.update(move |s, _| scenes::gnome(s, key, Some("GNOME already uses this key.")));
-            p.run(0.1).press("enter");
+            // Refused, the button keeps the keyboard for another try. Once it is done, Enter goes on.
+            let answered = |p: &mut Play, key: Option<&'static str>, refused: Option<&'static str>| {
+                p.rt.update(move |s, tx| {
+                    scenes::gnome(s, key, refused);
+                    crate::views::welcome::gnome_done(s, tx);
+                });
+                p.run(0.1).press("enter");
+            };
+            answered(&mut p, key, Some("GNOME already uses this key."));
             assert_eq!(asked(&mut p), 2, "{place}: pressed again");
+            if place == "welcome" {
+                answered(&mut p, wish.then_some("ctrl+space"), None);
+                assert_eq!(asked(&mut p), 2, "{button} is not taken back");
+                assert!(p.see(|s| matches!(s.page(), Page::Welcome(w) if w.step == 2)));
+            }
         }
     }
 }
@@ -464,6 +476,59 @@ fn a_command_run_by_its_hotkey_asks_where_the_question_can_be_seen() {
     p.rt.key(event("enter"));
     p.run(HOLD_SECONDS + 0.1);
     assert_eq!(p.said(), ["act 115 1 sure"]);
+}
+
+#[test]
+fn a_script_with_the_name_of_a_command_is_not_run_in_its_place() {
+    scenes::machine::TWIN.set(true);
+    let mut p = by_hotkey("empty-trash");
+    assert_eq!(p.see(|s| s.hold.as_ref().map(|h| h.row)), Some(115));
+    assert!(!p.said().iter().any(|l| l.starts_with("act 900")));
+    scenes::machine::TWIN.set(false);
+}
+
+#[test]
+fn a_setting_changed_before_the_saved_ones_are_here_costs_none_of_them() {
+    let mut p = Play::new();
+    scenes::machine::SAVED_TONE.set(4);
+    p.rt.update(|s, tx| {
+        s.settings = crate::api::Settings::default();
+        s.read = false;
+        s.change(tx, |set| set.sounds = false);
+    });
+    p.run(0.2);
+    let calls = p.diary.take();
+    let at = |what: &str| calls.iter().position(|l| l.starts_with(what));
+    assert!(calls.contains(&r#"call settings.set {"sounds":false}"#.to_owned()), "{calls:?}");
+    assert!(at("call settings.set") < at("call settings.get"), "read once more, with the change in it: {calls:?}");
+    assert_eq!(p.see(|s| s.settings.skin_tone), 4);
+    scenes::machine::SAVED_TONE.set(0);
+}
+
+#[test]
+fn a_new_zone_has_a_name_of_its_own_and_a_small_one_can_be_resized() {
+    let mut p = Play::new();
+    p.rt.update(|s, _| {
+        let zone = |name: &str, x, w| crate::api::Zone { name: name.into(), x, y: x, w, h: w };
+        s.settings.zones = vec![zone("Zone 1", 950, 50), zone("Zone 3", 0, 500)];
+    });
+    p.open("zones");
+    let small = |p: &mut Play| p.see(|s| (s.settings.zones[0].x, s.settings.zones[0].w));
+    for (key, shift, want) in [
+        (Key::Left, true, (950, 50)),
+        (Key::Right, true, (950, 50)),
+        (Key::Left, false, (925, 50)),
+        (Key::Right, true, (925, 75)),
+    ] {
+        let mut ev = KeyEvent::from(key);
+        ev.mods.shift = shift;
+        p.rt.key(ev);
+        p.run(0.05);
+        assert_eq!(small(&mut p), want);
+    }
+    p.press("ctrl+n").press("ctrl+n");
+    let names = p.see(|s| s.settings.zones.iter().map(|z| z.name.clone()).collect::<Vec<_>>());
+    assert_eq!(names, ["Zone 1", "Zone 3", "Zone 2", "Zone 4"]);
 }
 
 #[test]
@@ -874,6 +939,85 @@ fn the_window_fits_every_screen_at_every_text_size() {
     assert_eq!(crate::ui::fit(&s), crate::ui::Fit::WHOLE, "nothing known about the screen: as designed");
 }
 
+/// The forms of the welcome page: its three steps, and the second where the desktop keeps hotkeys.
+const WELCOMES: [&str; 7] = [
+    "welcome",
+    "welcome-hotkey",
+    "welcome-by-hand",
+    "welcome-gnome",
+    "welcome-gnome-set",
+    "welcome-gnome-refused",
+    "welcome-ready",
+];
+
+#[test]
+fn nothing_on_the_welcome_page_overlaps_on_any_screen_at_any_text_size() {
+    use bloodshed_engine::Rect;
+    // The five sizes the settings offer, and the two ends of what a settings file may say.
+    let sizes = [0.8, 0.9, 1.0, 1.15, 1.3, 1.5, 1.6];
+    for form in WELCOMES {
+        let mut p = Play::new();
+        p.rt.update(move |s, tx| scenes::stage(form, s, tx));
+        p.run(1.0);
+        let mut whole = std::collections::HashMap::new();
+        for high in (480..=900).rev().step_by(20) {
+            for size in sizes {
+                p.rt.update(move |s, _| {
+                    let area = Rect { x: 0, y: 0, w: 1366, h: high };
+                    s.displays = vec![bloodshed_platform::Display {
+                        id: "one".into(),
+                        frame: area,
+                        work_area: area,
+                        scale: 1.0,
+                        unit: 1.0,
+                        primary: true,
+                    }];
+                    s.settings.text_scale = size;
+                });
+                p.run(0.1);
+                let what = format!("{form}, {high} high, text {size}");
+                let all: Vec<_> = p.rt.elements().into_iter().collect();
+                let of = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+                let must = |key: &str| of(key).unwrap_or_else(|| panic!("{what}: no {key}"));
+                let room = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("welcome-room")));
+                let [_, top, _, tall] = room.unwrap_or_else(|| panic!("{what}: no page")).rect;
+                let parts: Vec<_> = (0..20).filter_map(|i| Some((i, of(&format!("welcome-part-{i}"))?))).collect();
+                assert!(parts.len() >= 3, "{what}: {} parts", parts.len());
+                for pair in parts.windows(2) {
+                    let ([_, a, _, h], [_, b, ..]) = (pair[0].1, pair[1].1);
+                    assert!(a + h <= b + 0.6, "{what}: part {} ends at {}, the next begins at {b}", pair[0].0, a + h);
+                }
+                // From the top of the page to the foot of the window, all of it in sight or in reach.
+                let ([_, first, ..], [_, last, _, h]) = (parts[0].1, parts[parts.len() - 1].1);
+                assert!(first >= top - 0.6, "{what}: the first part begins {} above the page", top - first);
+                let (dots, go, foot) = (must("welcome-dots"), must("welcome-go"), must("footer"));
+                let over = last + h - (top + tall);
+                assert!(top + tall + 13.0 <= dots[1] + 0.6, "{what}: the dots touch the page");
+                assert!(dots[1] + dots[3] <= go[1] && go[1] + go[3] <= foot[1], "{what}: {dots:?} {go:?} {foot:?}");
+                if over > 0.6 {
+                    let key = room.unwrap().key.clone().unwrap().to_string();
+                    p.rt.update(move |_, tx| tx.scroll_to(key, 0.0, 9999.0));
+                    p.run(0.6);
+                    let key = format!("welcome-part-{}", parts[parts.len() - 1].0);
+                    let end = p.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&*key)).unwrap().rect;
+                    assert!(end[1] + end[3] <= top + tall + 0.6, "{what}: the end is {over} out of reach");
+                    let key = room.unwrap().key.clone().unwrap();
+                    p.rt.update(move |_, tx| tx.scroll_to(key, 0.0, 0.0));
+                    p.run(0.6);
+                }
+                // Text keeps its height; only the heart, the air and the lines of keys give way, and never all.
+                for (i, r) in &parts {
+                    let key = format!("welcome-part-{i}");
+                    let words = all.iter().any(|e| e.key.as_deref() == Some(&*key) && e.text.is_some());
+                    let full = *whole.entry((*i, parts.len())).or_insert(r[3]);
+                    let least = if words { full - 0.6 } else { 3.4 };
+                    assert!(r[3] >= least, "{what}: part {i} is {} high, and {full} with all the room", r[3]);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_keyboard_waits_only_for_a_window_to_type_into() {
     for key in crate::host::TYPED {
@@ -887,5 +1031,164 @@ fn the_keyboard_waits_only_for_a_window_to_type_into() {
         assert!(p.see(|s| s.visible && s.stack.len() == 2), "{key} opens a page");
         let typed = p.type_in("ab").rt.accessibility_json().to_string();
         assert!(typed.contains("ab"), "{key}: what is typed arrives in a field");
+    }
+}
+
+#[test]
+fn a_list_of_apps_never_to_keep_from_holds_where_the_app_in_front_is_unknown() {
+    use crate::scenes::machine::{FRONT, front};
+    let of = |app: &str| Ok(Some(bloodshed_engine::Record { subtitle: app.into(), ..front() }));
+    let hidden = || Err(bloodshed_platform::Failure::Unsupported("GNOME does not tell.".into()));
+    // What is in front, what is on the list, and whether a copy may be kept.
+    for (front, list, kept) in [
+        (of("Editor"), &[][..], true),
+        (of("Editor"), &["vault"], true),
+        (of("My Vault"), &["vault"], false),
+        (of(""), &[], true),
+        (of(""), &["vault"], false),
+        (Ok(None), &[], true),
+        (Ok(None), &["vault"], false),
+        (hidden(), &[], true),
+        (hidden(), &["vault"], false),
+    ] {
+        let mut p = Play::new();
+        let case = format!("{front:?} {list:?}");
+        FRONT.set(front);
+        p.rt.update(move |s, _| {
+            s.settings.clip_excluded = list.iter().map(|a| a.to_string()).collect();
+            crate::clip::keep(s, &rune::ClipboardContent::new("hunter2"));
+        });
+        p.run(0.1);
+        assert_eq!(p.said().contains(&"clip hunter2".to_owned()), kept, "{case}");
+    }
+}
+
+#[test]
+fn settings_say_when_nothing_is_kept_because_of_the_list() {
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        s.open_view("settings", "clipboard", tx);
+    });
+    p.run(0.1);
+    assert_eq!(p.see(|s| s.front_hidden.clone()), None);
+    p.press("escape");
+    crate::scenes::machine::FRONT.set(Err(bloodshed_platform::Failure::Unsupported("GNOME does not tell.".into())));
+    p.rt.update(|s, tx| {
+        s.open_view("settings", "clipboard", tx);
+    });
+    p.run(0.1);
+    assert_eq!(p.see(|s| s.front_hidden.clone()).as_deref(), Some("GNOME does not tell."));
+}
+
+/// A window as a desktop lists it: its key, its app, and whether it is in front.
+fn listed(key: &str, app: &str, active: bool) -> bloodshed_engine::Record {
+    let flags = if active { bloodshed_platform::flag::ACTIVE } else { 0 };
+    bloodshed_engine::Record { key: key.into(), subtitle: app.into(), flags, ..Default::default() }
+}
+
+#[test]
+fn a_paste_goes_only_into_the_window_the_launcher_was_opened_over() {
+    use crate::scenes::machine::OPEN;
+    let (a, b) = (|on| listed("a", "Editor", on), |on| listed("b", "Chat", on));
+    let twin = |on| listed("c", "Editor", on);
+    // What was in front when it opened, what is in front at the paste, and whether it pastes.
+    for (then, now, pastes) in [
+        (vec![a(true), b(false)], vec![a(true), b(false)], true),
+        (vec![a(true), b(false)], vec![b(true), a(false)], false),
+        (vec![a(true), twin(false)], vec![twin(true), a(false)], false),
+        // It was closed meanwhile.
+        (vec![a(true), b(false)], vec![b(true)], false),
+        // It has another title now, and with it another key.
+        (vec![a(true), b(false)], vec![twin(true), b(false)], true),
+        // The desktop does not tell, then or now.
+        (vec![], vec![b(true)], true),
+        (vec![a(true)], vec![], true),
+        (vec![a(true), b(false)], vec![a(false), b(false)], true),
+    ] {
+        let case = format!("{then:?} {now:?}");
+        let mut p = Play::new();
+        p.rt.update(|s, _| s.hide());
+        OPEN.set(then);
+        p.rt.update(|s, tx| s.show(None, tx));
+        p.run(0.1);
+        OPEN.set(now);
+        p.said();
+        p.rt.update(|s, _| crate::effects::act(s, 1, 9, 0));
+        p.run(0.2);
+        assert_eq!(p.said().contains(&"paste 2".to_owned()), pastes, "{case}");
+        assert_eq!(p.see(|s| s.toast.is_none()), pastes, "it says so: {case}");
+    }
+}
+
+#[test]
+fn a_paste_that_comes_too_late_is_left_out() {
+    let (none, most) = (std::time::Duration::ZERO, crate::effects::PASTE_WITHIN);
+    for (late, pastes) in [(none, true), (most / 2, true), (most, false), (most * 2, false)] {
+        let mut p = Play::new();
+        p.rt.update(move |s, _| {
+            crate::effects::act(s, 1, 9, 0);
+            // The engine was busy that long.
+            let (chosen, _) = s.aim.as_mut().unwrap();
+            *chosen -= late;
+        });
+        p.run(0.2);
+        assert_eq!(p.said().contains(&"paste 2".to_owned()), pastes, "{late:?}");
+        assert_eq!(p.see(|s| s.toast.is_none()), pastes, "it says so: {late:?}");
+    }
+}
+
+#[test]
+fn the_screen_tools_work_where_the_pointer_is_unknown() {
+    use bloodshed_platform::Failure;
+    let mut p = Play::new();
+    crate::scenes::machine::LOST.set(Some(Failure::Unsupported("Not here.".into())));
+    p.rt.update(|s, tx| {
+        s.open_view("ruler", "", tx);
+    });
+    p.run(0.1);
+    let at = p.see(|s| s.stage.as_ref().map(|st| st.at));
+    assert!(matches!(at, Some((2, 1..=2))), "the middle of a picture of 4 by 4: {at:?}");
+    let mut p = Play::new();
+    crate::scenes::machine::LOST.set(Some(Failure::Failed("The desktop is gone.".into())));
+    p.rt.update(|s, tx| {
+        s.open_view("ruler", "", tx);
+    });
+    p.run(0.1);
+    assert!(p.see(|s| s.stage.is_none()), "a real failure is still told");
+}
+
+#[test]
+fn a_copied_picture_is_kept_whole_or_not_at_all() {
+    let png = |shade: u8| {
+        rune::Pixels::from_rgba(16, 16, (0..=255).flat_map(|i: u8| [i, shade, i ^ shade, 255]).collect())
+            .to_png()
+            .unwrap()
+    };
+    let keep = |png: &[u8]| {
+        let mut p = Play::new();
+        let content = rune::ClipboardContent::new("").with_image(rune::ClipboardImage::from_png(png.to_vec()).unwrap());
+        p.rt.update(move |s, _| crate::clip::keep(s, &content));
+        p.run(0.1);
+        (p.said().iter().any(|l| l.starts_with("clip")), p.see(|s| s.toast.is_some()))
+    };
+    let folder = std::env::temp_dir().join(format!("bloodshed-demo-{}/data/clips", std::process::id()));
+    let place = |png: &[u8], end: &str| {
+        folder.join(format!("{}.{end}", crate::clip::hash(rune::ClipboardImage::from_png(png.to_vec()).unwrap().png())))
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    // An earlier start left it cut short.
+    let one = png(1);
+    std::fs::write(place(&one, "png"), &one[..40]).unwrap();
+    assert_eq!(keep(&one), (true, false));
+    assert_eq!(std::fs::read(place(&one, "png")).unwrap(), one);
+    // The disk is full.
+    #[cfg(target_os = "linux")]
+    {
+        let two = png(2);
+        std::os::unix::fs::symlink("/dev/full", place(&two, "part")).unwrap();
+        assert_eq!(keep(&two), (false, true), "it says so");
+        assert!(!place(&two, "png").exists());
+        assert_eq!(keep(&two), (true, false), "and once there is room again, it is kept");
+        assert_eq!(std::fs::read(place(&two, "png")).unwrap(), two);
     }
 }

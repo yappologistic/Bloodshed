@@ -31,6 +31,7 @@ fn try_clear() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     let pid = conn.intern_atom(false, b"_NET_WM_PID")?.reply()?.atom;
     let none = ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE);
+    let mut found = false;
     // The window manager lists only windows that were shown. The others are right below the root.
     for root in conn.setup().roots.iter().map(|screen| screen.root) {
         let windows = conn.query_tree(root)?.reply()?.children;
@@ -40,8 +41,10 @@ fn try_clear() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let owner = owner?.reply().ok().and_then(|found| found.value32()?.next());
             if owner == Some(std::process::id()) {
                 conn.change_window_attributes(*window, &none)?;
+                found = true;
             }
         }
     }
-    Ok(conn.sync()?)
+    conn.sync()?;
+    if found { Ok(()) } else { Err("no window of ours is there yet".into()) }
 }

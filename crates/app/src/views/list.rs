@@ -50,6 +50,8 @@ pub struct ListPage {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Eager {
     Enter,
+    /// Enter, but only on the row with this id.
+    Row(u64),
     Shortcut(KeyEvent),
     Panel,
 }
@@ -312,6 +314,12 @@ pub fn land(s: &mut State, seq: u64, rows: Result<Results, String>, tx: &mut Tx)
     detail(s);
     match eager {
         Some(Eager::Enter) => run(s, 0, tx),
+        Some(Eager::Row(id)) => {
+            if let Some(at) = s.list().and_then(|l| l.rows.iter().position(|r| r.id == id)) {
+                select(s, at, tx);
+                run(s, 0, tx);
+            }
+        }
         Some(Eager::Shortcut(ev)) => {
             shortcut(s, &ev, tx);
         }

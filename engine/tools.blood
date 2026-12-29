@@ -253,7 +253,8 @@ pub fn ingest(mut s: State, mode: u32, records: Vec<bloodshed.wire.Record>) need
         for r in records {
             let .Some(c) = bloodshed.clip.from_record(r) else { continue }
             let source = std.text.lower(c.source)
-            if !source.is_empty() && s.settings.clip_excluded.any({ e => source.contains(std.text.lower(e)) }) { continue }
+            // Where nobody knows the source, it could be one on the list.
+            if s.settings.clip_excluded.any({ e => source.is_empty() || source.contains(std.text.lower(e)) }) { continue }
             newest = std.num.max(newest, c.stamp)
             bloodshed.clip.add(mut next, c)
         }

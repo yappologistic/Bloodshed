@@ -206,8 +206,9 @@ fn undo(var: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = (&'stati
     let drivers: Vec<_> = drivers.collect();
     // An AppImage tells its program where it is, which confuses others that look for the same.
     let image: &[_] = if var("APPDIR").is_some() { &["APPDIR", "APPIMAGE", "ARGV0", "OWD"] } else { &[] };
-    // Good for one start, which was ours.
-    let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+    // Good for one start, which was ours. By the last, Rune says that we take the place of a copy
+    // that quits: a later start with it would not wait for a busy copy, and run beside it.
+    let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "RUNE_INSTANCE_HANDED"];
     let wayland = var(ASIDE).map(|value| ("WAYLAND_DISPLAY", Some(value)));
     let gone = drivers.into_iter().chain(image.iter().copied()).chain(token).chain([ASIDE]);
     gone.map(|name| (name, None)).chain(wayland)
@@ -288,7 +289,7 @@ mod tests {
         use std::os::unix::ffi::OsStringExt;
         type Vars = BTreeMap<&'static str, OsString>;
         const IMAGE: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
-        const TOKEN: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+        const TOKEN: [&str; 3] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "RUNE_INSTANCE_HANDED"];
         // Every way of starting us, with every choice of what the user had set before.
         let names =
             [DRIVER_VARIABLES[0], DRIVER_VARIABLES[1], "OWD", "ARGV0", "LD_LIBRARY_PATH", "HOME", "WAYLAND_DISPLAY"];

@@ -8,10 +8,12 @@ use crate::views::{
     rename::RenamePage, resize::ResizePage, settings::SettingsPage, text::TextPage, timers::Timers,
     welcome::WelcomePage, zones::ZonesPage,
 };
-use bloodshed_engine::{IngestKind, IngestMode, Scope};
+use bloodshed_engine::{IngestKind, IngestMode, Record, Scope};
 use bloodshed_forge::door::Knell;
+use bloodshed_platform::flag;
 use rune::Tx;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 pub enum Page {
     List(Box<ListPage>),
@@ -38,7 +40,6 @@ impl Page {
             Page::Rename(p) => !p.files.is_empty(),
             Page::Resize(p) => !p.images.is_empty(),
             Page::Text(p) => !p.is_reading() && !p.input.text.is_empty(),
-            Page::Notes(p) => p.unsaved(),
             _ => false,
         }
     }
@@ -128,6 +129,7 @@ pub struct State {
     pub toast: Option<Toast>,
     pub settings: Settings,
     pub commands: Vec<Command>,
+    pub unsaved: crate::views::notes::Unsaved,
     pub timers: Timers,
     pub icons: crate::icons::Icons,
     pub visible: bool,
@@ -169,6 +171,12 @@ pub struct State {
     pub knock: bloodshed_forge::motion::Knock,
     /// On its way out: not yet hidden, but no longer listening.
     leaving: bool,
+    /// The window the launcher was last opened over, if the desktop tells.
+    pub under: Option<Record>,
+    /// When the action under way was chosen, and over which window.
+    pub aim: Option<(Instant, Option<Record>)>,
+    /// Why this desktop does not tell which app is in front, if it does not.
+    pub front_hidden: Option<String>,
     /// The last key, on the app clock.
     pub touched: f64,
     /// When the list of files was last brought up to date. None while that goes on, or after it failed.
@@ -222,6 +230,7 @@ impl State {
             toast: None,
             settings: Settings::default(),
             commands: vec![],
+            unsaved: Default::default(),
             timers: Timers::default(),
             icons: crate::icons::Icons::default(),
             visible: false,
@@ -255,6 +264,9 @@ impl State {
             omens: Default::default(),
             knock: Default::default(),
             leaving: false,
+            under: None,
+            aim: None,
+            front_hidden: None,
             touched: 0.0,
             files_seen: None,
             back_out: false,
@@ -381,9 +393,16 @@ impl State {
     pub fn change(&mut self, tx: &mut Tx, edit: impl FnOnce(&mut Settings)) {
         let before = self.settings.clone();
         edit(&mut self.settings);
+        // Only what changed: the rest may not have been read yet, or hold something refused.
+        let whole = |of: &Settings| serde_json::to_value(of).expect("settings are plain data");
+        let (old, mut value) = (whole(&before), whole(&self.settings));
+        value.as_object_mut().expect("settings are an object").retain(|key, now| old.get(key) != Some(now));
         self.settings_changed(before, tx);
-        let value = serde_json::to_value(&self.settings).expect("settings are plain data");
         self.call(Slot::SettingsSaved, api::name::SETTINGS_SET, value);
+        if !self.read {
+            // The answer on its way does not know of this change.
+            self.call(Slot::Settings, api::name::SETTINGS_GET, serde_json::json!({}));
+        }
     }
 
     /// Puts what differs from `before` into effect.
@@ -517,7 +536,8 @@ impl State {
         self.actions = None;
         self.hold = None;
         crate::views::notes::save(self);
-        if !self.stack.iter().any(Page::unfinished) {
+        let failed = self.unsaved.trouble.is_some() && self.stack.iter().any(|p| matches!(p, Page::Notes(_)));
+        if !failed && !self.stack.iter().any(Page::unfinished) {
             self.start_over();
             self.requery();
         }
@@ -541,6 +561,7 @@ impl State {
             toast.until = tx.clock() + toast.long;
             tx.wake_at(toast.until);
         }
+        self.under = None;
         crate::index::windows(self);
         // Nobody tells us what changes on disk. Asking again costs little, but not on every show.
         if self.files_seen.is_some_and(|then| tx.clock() - then >= FILES_AGE) {
@@ -565,6 +586,7 @@ impl State {
     }
     fn gone(&mut self) {
         (self.visible, self.leaving) = (false, false);
+        self.under = None;
         self.host.ask(Ask::Hide);
         // Pictures and switches are cheap to make again and not worth keeping out of sight.
         self.icons.forget();
@@ -723,6 +745,11 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
             if kind == IngestKind::Apps {
                 crate::trace::mark("our.apps");
             }
+            if kind == IngestKind::Windows
+                && let Some(front) = records.iter().find(|w| w.flags & flag::ACTIVE != 0)
+            {
+                s.under = Some(front.clone());
+            }
             s.desk.ask(EngineJob::Ingest { kind, mode: IngestMode::Replace, records })
         }
         News::Batch { kind, mode, records } => s.desk.ask(EngineJob::Ingest { kind, mode, records }),
@@ -757,6 +784,7 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
         }
         News::Picture { png, paste } => crate::clip::picture(s, png, paste, tx),
         News::Act { row, action, arg } => s.desk.ask(EngineJob::Act { row, action, arg }),
+        News::FrontHidden(why) => s.front_hidden = why,
         News::Colors(colors) => s.colors = colors,
         News::CopyText(text) => {
             tx.copy(text);

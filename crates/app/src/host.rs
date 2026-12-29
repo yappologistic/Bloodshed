@@ -83,6 +83,13 @@ pub fn settle(s: &mut State) {
                         inset: 0.0,
                     },
                 );
+                // It needs the window, which is not there yet when the app begins.
+                static UNDRAWN: std::sync::Once = std::sync::Once::new();
+                UNDRAWN.call_once(|| {
+                    if bloodshed_platform::show_nothing_undrawn().is_err() {
+                        crate::trace::mark("our.box");
+                    }
+                });
                 crate::trace::mark("our.show");
                 match token {
                     Some(token) => me.activate(token),
@@ -176,7 +183,12 @@ fn hotkeys(s: &State, me: AppHandle<State>, wish: Option<bool>) {
                 Err(_) => {}
             }
         }
-        me.update(move |s, _| (s.hotkey_trouble, s.gnome) = (trouble, gnome));
+        me.update(move |s, tx| {
+            (s.hotkey_trouble, s.gnome) = (trouble, gnome);
+            if wish.is_some() {
+                crate::views::welcome::gnome_done(s, tx);
+            }
+        });
     });
 }
 

@@ -108,6 +108,8 @@ pub enum News {
     ScreenRefused(String),
     /// A settings file somebody chose.
     Import(String),
+    /// Why the app in front is not known, or None if it is.
+    FrontHidden(Option<String>),
     /// The colours picked before.
     Colors(Vec<String>),
     CopyText(String),
@@ -352,6 +354,10 @@ impl Desk {
 
     pub fn news(&self) -> Option<News> {
         self.news.try_recv().ok()
+    }
+    /// Holds everything up for the next news. Only for the very end.
+    pub fn wait(&self, until: std::time::Instant) -> Option<News> {
+        self.news.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok()
     }
 }
 
