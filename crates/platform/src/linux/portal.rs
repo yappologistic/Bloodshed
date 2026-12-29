@@ -80,10 +80,7 @@ async fn request<B: Serialize + DynamicType>(
     match code {
         0 => Ok(results),
         1 => Err(Failure::Permission("You declined the desktop's question. Try again to be asked once more.".into())),
-        _ => Err(Failure::Failed(
-            "The desktop refused. If you said no to it before, allow Bloodshed in the desktop's privacy settings."
-                .into(),
-        )),
+        _ => Err(Failure::Failed("The desktop refused. Allow it in the desktop's privacy settings.".into())),
     }
 }
 

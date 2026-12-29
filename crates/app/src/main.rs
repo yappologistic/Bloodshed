@@ -173,7 +173,8 @@ fn root(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
 }
 
 fn window(app: App<State>) -> App<State> {
-    let mut app = app.keep_running();
+    // Everything here is done by keyboard. A Mac would let Tab pass over the buttons otherwise.
+    let mut app = app.keep_running().tab_visits_controls(true);
     // Drawn on the processor, the hidden window costs a picture's worth of memory and is there at
     // once. A card's driver costs far more, so it goes. Windows' own stand-in for a card is slow to
     // make again, and stays.
