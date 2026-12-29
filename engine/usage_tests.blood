@@ -50,7 +50,8 @@ test "a shorter journal means the same" {
     let again = replay(u.rewritten())
     let a = bloodshed.wire.row_id(1, "a")
     let b = bloodshed.wire.row_id(1, "b")
-    assert again.written < 20
+    assert again.written == 4
+    assert again.rewritten() == u.rewritten()
     assert add_for(again, b"x", b, 70) > add_for(again, b"x", a, 70)
     assert add_for(again, b"", a, 70) > add_for(again, b"", b, 70)
 }
@@ -58,7 +59,7 @@ test "a shorter journal means the same" {
 test "forgotten means gone, and the lists stay short" {
     let u = Usage {}
     for i in 0u64..2100 { u.learn(5, "k${i}", b"q", i) }
-    assert u.habits.len() == 2000
+    assert u.habits.len() == 2000 && whole(u)
     let id = bloodshed.wire.row_id(5, "k2099")
     assert add_for(u, b"q", id, 3000) > 0
     u.forget(id)
@@ -76,4 +77,37 @@ test "picks survive on disk" {
         assert load(path).written == 2
         assert load(std.path.join(dir, "none")).written == 0
     }
+}
+
+/// What comes first for a text by habit alone. 0 is nothing.
+priv fn first_for(u: Usage, typed: [u8], now: u64) -> u64 {
+    let best: i32 = 0
+    let id: u64 = 0
+    for l in u.lifts(typed, now) {
+        if l.add > best {
+            best = l.add
+            id = l.id
+        }
+    }
+    id
+}
+
+test "wherever a crash tears an entry, every whole one before and after it is read" {
+    for cut in 0u64..64 {
+        let log = entry(1, "a", b"x", 1)
+        let torn = entry(1, "torn", b"xy", 2)
+        if cut >= torn.len() { continue }
+        log.push_bytes(torn.view_of()[0..cut])
+        log.push_bytes(entry(1, "b", b"x", 3))
+        log.push_bytes(entry(1, "c", b"x", 4))
+        let u = replay(log)
+        assert u.written == 3
+        assert first_for(u, b"x", 5) == bloodshed.wire.row_id(1, "c")
+    }
+}
+
+/// What must hold after any picks, forgetting and clocks, however they are mixed.
+pub fn whole(u: Usage) -> bool {
+    let again = replay(u.rewritten())
+    u.habits.len() <= MAX_HABITS && u.lessons.len() <= MAX_LESSONS && u.lessons.all { l => u.habits.any { h => h.id == l.id } } && again.rewritten() == u.rewritten() && again.habits.len() == u.habits.len() && again.written <= MAX_JOURNAL
 }

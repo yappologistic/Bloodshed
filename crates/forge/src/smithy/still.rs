@@ -7,7 +7,7 @@ use crate::Skin;
 use crate::skins::dye;
 
 /// Brightest the pool may be, in linear luminance. See `ink`'s contrast test.
-const CEILING: f32 = 0.026;
+pub const CEILING: f32 = 0.026;
 
 /// A pool filling `w` by `h` points, `scale` device pixels a point: straight-alpha sRGB.
 pub fn pool(w: f32, h: f32, radius: f32, scale: f32, skin: Skin) -> (u32, u32, Vec<u8>) {

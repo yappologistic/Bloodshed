@@ -40,5 +40,5 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let skin = exp(-abs(p.y - surface(p.x, size)) * 0.42) * (1.0 - smoothstep(0.95, 1.0, u_rune.params[0].x));
     let wall = min(p.x, size.x - p.x);
     w.color += dye(vec3<f32>(0.14, 0.003, 0.006)) * skin * (0.12 + 0.88 * exp(-wall * wall * 0.004));
-    return lay(w);
+    return held(film(w.color), w.alpha, select(1.0, ROW_MOST, abs(p.y / size.y - 0.5) < 0.44));
 }

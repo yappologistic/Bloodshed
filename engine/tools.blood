@@ -30,6 +30,8 @@ pub struct State {
     pub problems: Vec<str>
     /// Files that could not be read, and so must not be written over.
     pub blocked: Vec<str>
+    /// The hosts file as the app last read it, so that writing it back leaves alone what nobody changed.
+    pub hosts: str = ""
 }
 
 /// An owned copy of `s[from..to]`, for when the piece outlives the text or is worked on further.

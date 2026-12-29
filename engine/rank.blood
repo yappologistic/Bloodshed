@@ -426,7 +426,7 @@ pub fn score_hay(q: Query, text: [u8], h: Hay) -> Found {
 /// Keywords are a bag of words: whole words and the starts of words count, and nothing else.
 /// `folded` is their folded text.
 pub fn score_keywords(t: [u8], folded: [u8]) -> i32 {
-    if t.len() < 2 || folded.len() < t.len() { return 0 }
+    if t.is_empty() { return 0 }
     let from: u64 = 0
     let best: i32 = 0
     while from + t.len() <= folded.len() {
@@ -446,7 +446,8 @@ pub fn score_keywords(t: [u8], folded: [u8]) -> i32 {
 pub fn score_with(q: Query, text: [u8], h: Hay, keywords: [u8]) -> i32 {
     let title = score_hay(q, text, h).score
     if keywords.is_empty() || title >= 640 { return title }
-    let whole = score_keywords(q.phrase, keywords)
+    // One letter alone would find nearly everything by its keywords.
+    let whole = if q.phrase.len() < 2 { 0i32 } else { score_keywords(q.phrase, keywords) }
     if q.terms.len() == 1 { return std.num.max(title, whole) }
     let sum: i32 = 0
     for t in q.terms {

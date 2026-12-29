@@ -3,236 +3,147 @@
 /// A colour is packed as gamma-encoded sRGB `0xRRGGBBAA`.
 namespace bloodshed.colour
 
+@derive(std.Json)
 pub struct Format {
     pub label: str
     pub value: str
 }
 
-@derive(Copy)
-priv struct Triple {
-    a: f64
-    b: f64
-    c: f64
+/// Hex first: it is what the others are checked against.
+priv const FORMS: [(str, str); 5] = [("hex", "Hex"), ("rgb", "RGB"), ("hsl", "HSL"), ("hsv", "HSV"), ("oklch", "OKLCH")]
+priv const WHITE: u32 = 0xffffffff
+
+/// Red, green, blue and alpha from 0 to 1.
+priv fn channels(rgba: u32) -> [f64; 4] {
+    let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { out[i] = ((rgba >> (24 - 8 * i.to_u32())) & 255).to_f64() / 255.0 }
+    out
 }
 
-priv fn red(rgba: u32) -> f64 { ((rgba >> 24) & 255).to_f64() }
-priv fn green(rgba: u32) -> f64 { ((rgba >> 16) & 255).to_f64() }
-priv fn blue(rgba: u32) -> f64 { ((rgba >> 8) & 255).to_f64() }
-priv fn alpha(rgba: u32) -> f64 { (rgba & 255).to_f64() / 255.0 }
-
-/// Reads `#f80`, `#ff880080`, `rgb(255 136 0)`, `hsl(32 100% 50%)`, `oklch(0.75 0.18 57)` or a CSS
-/// colour name.
+/// Reads `#f80`, `#ff880080`, `rgb(255 136 0)`, `hsl(32 100% 50%)`, `hsv(32 100% 100%)`,
+/// `oklch(0.75 0.18 57)` or a CSS colour name.
 pub fn parse(text: str) -> Option<u32> {
     let s = std.text.ascii_lower_str(text).trim()
     if s.len() < 3 || s.len() > 64 { return .None }
     if s.starts_with("#") { return color.parse_hex(s) }
-    if s.starts_with("hsl") { return parse_hsl(s) }
-    if s.starts_with("oklch") { return color.parse_oklch(s) }
-    if s.starts_with("rgb") {
-        let .Some(numbers) = arguments(s, if s.starts_with("rgba") { "rgba" } else { "rgb" }) else { return .None }
-        let out: u32 = 0
-        for i in 0..3u64 {
-            let x = value_of(numbers[i], 255.0) ?? -1.0
-            if !(x >= 0.0 && x <= 255.0) { return .None }
-            out = (out << 8) | std.f64.round(x).to_u32()
-        }
-        let .Some(a) = alpha_byte(numbers) else { return .None }
-        return .Some((out << 8) | a)
+    let .Ok(call) = try s.split_once("(") else { return color.lookup_named(s) }
+    let name = std.text.trim_matches(call.before, "a")
+    if name == "oklch" { return color.parse_oklch(s) }
+    // The old form has commas, the new one spaces and a slash.
+    let .Ok(inside) = try call.after.strip_suffix(")") else { return .None }
+    let words = std.text.split_whitespace(inside.replace(",", " ").replace("/", " "))
+    if words.len() != 3 && words.len() != 4 { return .None }
+    let round = name != "rgb"
+    if round && name != "hsl" && name != "hsv" { return .None }
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    for i in 0..words.len() {
+        let hue = round && i == 0
+        let percent = words[i].ends_with("%")
+        let .Ok(x) = try std.num.parse_f64(std.text.trim_matches(words[i], if hue { "deg" } else { "%" })) else { return .None }
+        v[i] = if hue { std.f64.rem_euclid(x, 360.0) / 60.0 } else if percent || i < 3 && round { x / 100.0 } else if i < 3 { x / 255.0 } else { x }
+        if !(v[i] >= 0.0 && (hue || v[i] <= 1.0)) { return .None }
     }
-    color.lookup_named(s)
-}
-
-/// The three or four values between the brackets of `name(...)`, in the old comma form or the new.
-priv fn arguments(s: str, name: str) -> Option<Vec<str>> {
-    if s.len() < name.len() + 7 || s.byte(name.len()) != '(' || !s.ends_with(")") { return .None }
-    let out: Vec<str> = []
-    let word: str = ""
-    for i in name.len() + 1..s.len() - 1 {
-        let b = s.byte(i)
-        if b >= 128 { return .None }
-        if b == ' ' || b == ',' || b == '/' {
-            if !word.is_empty() { out.push(std.mem.take(mut word)) }
-        } else {
-            std.text.push_byte(mut word, b & 127)
-        }
-    }
-    if !word.is_empty() { out.push(word) }
-    if out.len() == 3 || out.len() == 4 { .Some(out) } else { .None }
-}
-
-/// A plain number, or a percentage of `whole`.
-priv fn value_of(s: str, whole: f64) -> Option<f64> {
-    if s.ends_with("%") {
-        let .Some(x) = (try std.num.parse_f64(s[0..s.len() - 1])).ok() else { return .None }
-        return .Some(x * whole / 100.0)
-    }
-    (try std.num.parse_f64(s)).ok()
-}
-
-priv fn alpha_byte(numbers: Vec<str>) -> Option<u32> {
-    if numbers.len() < 4 { return .Some(255) }
-    let a = value_of(numbers[3], 1.0) ?? -1.0
-    if a >= 0.0 && a <= 1.0 { .Some(std.f64.round(a * 255.0).to_u32()) } else { .None }
-}
-
-priv fn parse_hsl(s: str) -> Option<u32> {
-    let .Some(v) = arguments(s, if s.starts_with("hsla") { "hsla" } else { "hsl" }) else { return .None }
-    let turn = v[0].replace("deg", "")
-    let h = std.num.parse_f64(turn) ?? std.f64.NAN
-    let sat = value_of(v[1], 1.0) ?? -1.0
-    let light = value_of(v[2], 1.0) ?? -1.0
-    // Bare numbers in the new form are percentages too.
-    if sat > 1.0 && !v[1].ends_with("%") { sat = sat / 100.0 }
-    if light > 1.0 && !v[2].ends_with("%") { light = light / 100.0 }
-    if !std.f64.is_finite(h) || !(sat >= 0.0 && sat <= 1.0 && light >= 0.0 && light <= 1.0) { return .None }
-    let .Some(a) = alpha_byte(v) else { return .None }
-    .Some((from_hsl(std.f64.rem_euclid(h, 360.0), sat, light) << 8) | a)
-}
-
-priv fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
-    let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s
+    let chroma = if name == "hsl" { (1.0 - (2.0 * v[2] - 1.0).abs()) * v[1] } else { v[1] * v[2] }
+    let top = if name == "hsl" { v[2] + chroma / 2.0 } else { v[2] }
     let out: u32 = 0
-    for shift in [0.0f64, 8.0, 4.0] {
-        let k = std.f64.rem_euclid(shift + h / 30.0, 12.0)
-        let x = l - chroma / 2.0 * std.f64.max(-1.0, std.f64.min(std.f64.min(k - 3.0, 9.0 - k), 1.0))
-        out = (out << 8) | std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 255.0).to_u32()
+    for i in 0..4u64 {
+        let k = std.f64.rem_euclid(5.0 - 2.0 * i.to_f64() + v[0], 6.0)
+        let x = if round && i < 3 { top - chroma * std.f64.clamp(std.f64.min(k, 4.0 - k), 0.0, 1.0) } else { v[i] }
+        out = out << 8 | std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 255.0).to_u32()
     }
-    out
+    .Some(out)
 }
-
-/// Hue in degrees, then saturation and the brightest and darkest channels, from 0 to 1.
-priv fn hue(rgba: u32) -> f64 {
-    let r = red(rgba)
-    let g = green(rgba)
-    let b = blue(rgba)
-    let top = std.f64.max(r, std.f64.max(g, b))
-    let gap = top - std.f64.min(r, std.f64.min(g, b))
-    if gap == 0.0 { return 0.0 }
-    let sixth = if top == r { std.f64.rem_euclid((g - b) / gap, 6.0) } else if top == g { (b - r) / gap + 2.0 } else { (r - g) / gap + 4.0 }
-    sixth * 60.0
-}
-
-priv fn hsl(rgba: u32) -> Triple {
-    let top = std.f64.max(red(rgba), std.f64.max(green(rgba), blue(rgba))) / 255.0
-    let low = std.f64.min(red(rgba), std.f64.min(green(rgba), blue(rgba))) / 255.0
-    let l = (top + low) / 2.0
-    let s = if top == low { 0.0 } else { (top - low) / (1.0 - (2.0 * l - 1.0).abs()) }
-    Triple { a: hue(rgba), b: s, c: l }
-}
-
-priv fn hsv(rgba: u32) -> Triple {
-    let top = std.f64.max(red(rgba), std.f64.max(green(rgba), blue(rgba))) / 255.0
-    let low = std.f64.min(red(rgba), std.f64.min(green(rgba), blue(rgba))) / 255.0
-    Triple { a: hue(rgba), b: if top == 0.0 { 0.0 } else { (top - low) / top }, c: top }
-}
-
-priv fn oklch(rgba: u32) -> Triple {
-    let r = color.Transfer.Srgb.decode(red(rgba) / 255.0)
-    let g = color.Transfer.Srgb.decode(green(rgba) / 255.0)
-    let b = color.Transfer.Srgb.decode(blue(rgba) / 255.0)
-    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-    let light = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
-    let x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
-    let y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
-    let chroma = std.f64.hypot(x, y)
-    let grey = chroma < 0.0005
-    Triple { a: light, b: if grey { 0.0 } else { chroma }, c: if grey { 0.0 } else { std.f64.rem_euclid(std.f64.atan2(y, x) * 180.0 / std.f64.PI, 360.0) } }
-}
-
-/// The WCAG contrast ratio, from 1 to 21. Transparency is ignored.
-pub fn contrast(a: u32, b: u32) -> f64 { color.contrast_ratio(color.from_rgba_u32(a).rgb(), color.from_rgba_u32(b).rgb()) }
 
 priv fn number(x: f64, places: u8) -> str {
     let out: str = ""
     std.text.push_f64_trimmed(mut out, x, places)
     out
 }
+priv fn percent(x: f64, places: u8) -> str { "${number(x * 100.0, places)}%" }
 
-priv fn percent(x: f64) -> str { "${number(x * 100.0, 1)}%" }
-
-/// ` / 50%`, or nothing for a solid colour.
-priv fn opacity(rgba: u32) -> str { if rgba & 255 == 255 { "" } else { " / ${percent(alpha(rgba))}" } }
-
-pub fn hex(rgba: u32) -> str {
-    let out: str = "#"
-    if rgba & 255 == 255 { std.text.push_hex_u64_upper(mut out, (rgba >> 8).to_u64(), 6) } else { std.text.push_hex_u64_upper(mut out, rgba.to_u64(), 8) }
-    out
+priv fn oklch(c: [f64; 4], places: u8) -> str {
+    let r = color.Transfer.Srgb.decode(c[0])
+    let g = color.Transfer.Srgb.decode(c[1])
+    let b = color.Transfer.Srgb.decode(c[2])
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let x = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    let y = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    let chroma = std.f64.hypot(x, y)
+    let light = number(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, places + 3)
+    // A grey has no hue, only the rounding of one.
+    if chroma < 0.0005 { "oklch($light 0 0" } else { "oklch($light ${number(chroma, places + 3)} ${number(std.f64.rem_euclid(std.f64.atan2(y, x) * 180.0 / std.f64.PI, 360.0), places + 1)}" }
 }
 
-priv fn rgb_text(rgba: u32) -> str { "rgb(${(rgba >> 24) & 255} ${(rgba >> 16) & 255} ${(rgba >> 8) & 255}${opacity(rgba)})" }
-priv fn hsl_text(rgba: u32) -> str {
-    let v = hsl(rgba)
-    "hsl(${number(v.a, 1)} ${percent(v.b)} ${percent(v.c)}${opacity(rgba)})"
-}
-priv fn oklch_text(rgba: u32) -> str {
-    let v = oklch(rgba)
-    "oklch(${number(v.a, 4)} ${number(v.b, 4)} ${number(v.c, 2)}${opacity(rgba)})"
+/// `rgba` in one of [[FORMS]], with as few decimals as still read back to the very same colour.
+pub fn written(rgba: u32, form: str) -> str {
+    let c = channels(rgba)
+    let solid = rgba & 255 == 255
+    if form == "hex" { return if solid { "#${std.text.fmt_hex_u64_upper((rgba >> 8).to_u64(), 6)}" } else { "#${std.text.fmt_hex_u64_upper(rgba.to_u64(), 8)}" } }
+    let top = std.f64.max(c[0], std.f64.max(c[1], c[2]))
+    let gap = top - std.f64.min(c[0], std.f64.min(c[1], c[2]))
+    let turn = if gap == 0.0 { 0.0 } else if top == c[0] { std.f64.rem_euclid((c[1] - c[2]) / gap, 6.0) } else if top == c[1] { (c[2] - c[0]) / gap + 2.0 } else { (c[0] - c[1]) / gap + 4.0 }
+    let light = top - gap / 2.0
+    for places in 1..6u8 {
+        let hue = number(turn * 60.0, places)
+        let out = match form {
+            "rgb" => "rgb(${rgba >> 24} ${(rgba >> 16) & 255} ${(rgba >> 8) & 255}",
+            "hsl" => "hsl($hue ${percent(if gap == 0.0 { 0.0 } else { gap / (1.0 - (2.0 * light - 1.0).abs()) }, places)} ${percent(light, places)}",
+            "hsv" => "hsv($hue ${percent(if gap == 0.0 { 0.0 } else { gap / top }, places)} ${percent(top, places)}",
+            _ => oklch(c, places),
+        }
+        out.push(if solid { ")" } else { " / ${percent(c[3], 1)})" })
+        if places == 5 || parse(out) == .Some(rgba) { return out }
+    }
+    ""
 }
 
-/// `4.54:1 AA`, with the highest level that ordinary text meets.
+/// The WCAG contrast ratio, from 1 to 21, rounded down so that 4.499 never claims to be 4.5.
+/// Transparency is ignored.
+pub fn contrast(a: u32, b: u32) -> f64 { std.f64.floor(color.contrast_ratio(color.from_rgba_u32(a).rgb(), color.from_rgba_u32(b).rgb()) * 100.0) / 100.0 }
+
+/// `4.54:1, AA`, with the highest level that ordinary text meets.
 pub fn contrast_text(a: u32, b: u32) -> str {
     let ratio = contrast(a, b)
-    let grade = if ratio >= 7.0 { "AAA" } else if ratio >= 4.5 { "AA" } else if ratio >= 3.0 { "large text only" } else { "too low for text" }
-    // Rounded down, so 4.499 never claims to be 4.5.
-    "${number(std.f64.floor(ratio * 100.0) / 100.0, 2)}:1, $grade"
+    "${number(ratio, 2)}:1, ${if ratio >= 7.0 { "AAA" } else if ratio >= 4.5 { "AA" } else if ratio >= 3.0 { "large text only" } else { "too low for text" }}"
 }
 
 /// Every form of one colour.
 pub fn formats(rgba: u32) -> Vec<Format> {
-    let v = hsv(rgba)
-    [
-        Format { label: "Hex", value: hex(rgba) },
-        Format { label: "RGB", value: rgb_text(rgba) },
-        Format { label: "HSL", value: hsl_text(rgba) },
-        Format { label: "HSV", value: "hsv(${number(v.a, 1)} ${percent(v.b)} ${percent(v.c)})" },
-        Format { label: "OKLCH", value: oklch_text(rgba) },
-        Format { label: "On white", value: contrast_text(rgba, 0xffffffff) },
-        Format { label: "On black", value: contrast_text(rgba, 0x000000ff) },
-    ]
+    let out: Vec<Format> = []
+    for (form, label) in FORMS { out.push(Format { label: label.clone(), value: written(rgba, form) }) }
+    out.push(Format { label: "On white", value: contrast_text(rgba, WHITE) })
+    out.push(Format { label: "On black", value: contrast_text(rgba, 255) })
+    out
 }
 
-/// Whether the text is written as a colour rather than being a word that happens to name one.
-priv fn explicit(s: str) -> bool { s.starts_with("#") || s.ends_with(")") }
-
-/// `#f80`, `#f80 to hsl`, `teal in hex`, `#fff on #767676`, `contrast white navy`.
+/// `#f80`, `#f80 to hsl`, `teal in hex`, `#fff on #767676`, `contrast white navy`. A bare word is not
+/// enough, because many of them name more than a colour.
 pub fn answer(q: str) -> Option<bloodshed.tools.Answer> {
     if q.len() < 4 || q.len() > 90 { return .None }
     let s = std.text.ascii_lower_str(q).trim()
-    if s.starts_with("contrast ") {
-        let rest = bloodshed.tools.part(s, 9, s.len())
-        for link in [" on ", " and ", " vs ", " "] {
-            if between(rest, link) is .Some(a) { return .Some(a.clone()) }
+    let asked = s.starts_with("contrast ")
+    if asked { s = bloodshed.tools.part(s, 9, s.len()) }
+    let explicit = s.starts_with("#") || s.ends_with(")")
+    if explicit && !asked && parse(s) is .Some(c) {
+        let title = written(c, if s.starts_with("#") { "rgb" } else { "hex" })
+        return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: "${written(c, if s.starts_with("hsl") { "rgb" } else { "hsl" })}  ·  ${written(c, "oklch")}  ·  on white ${contrast_text(c, WHITE)}" })
+    }
+    for link in [" on ", " and ", " vs ", " "] {
+        let .Ok(pair) = try s.split_once(link) else { continue }
+        if (asked || explicit && link == " on ") && parse(pair.before) is .Some(a) && parse(pair.after) is .Some(b) {
+            return .Some(bloodshed.tools.Answer { title: contrast_text(a, b), subtitle: "Contrast of ${written(a, "hex")} on ${written(b, "hex")}", copy: number(contrast(a, b), 2) })
         }
-        return .None
     }
-    if explicit(s) && parse(s) is .Some(c) {
-        let title = if s.starts_with("#") { rgb_text(c) } else { hex(c) }
-        let other = if s.starts_with("hsl") { rgb_text(c) } else { hsl_text(c) }
-        return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: "$other  ·  ${oklch_text(c)}  ·  on white ${contrast_text(c, 0xffffffff)}" })
-    }
-    if explicit(s) && between(s, " on ") is .Some(a) { return .Some(a.clone()) }
     for link in [" to ", " in ", " as "] {
-        let at = std.text.rfind(s, link) ?? continue
-        let form = bloodshed.tools.part(s, at + link.len(), s.len())
-        if form != "hex" && form != "rgb" && form != "hsl" && form != "oklch" { return .None }
-        let .Some(c) = parse(s[0..at]) else { return .None }
-        let title = match form {
-            "hex" => hex(c),
-            "rgb" => rgb_text(c),
-            "hsl" => hsl_text(c),
-            _ => oklch_text(c),
+        let .Ok(pair) = try s.rsplit_once(link) else { continue }
+        for (form, _label) in FORMS {
+            if form == pair.after && !asked && parse(pair.before) is .Some(c) {
+                let title = written(c, form)
+                return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: pair.before.clone() })
+            }
         }
-        return .Some(bloodshed.tools.Answer { copy: title.clone(), title, subtitle: bloodshed.tools.part(s, 0, at) })
     }
     .None
-}
-
-priv fn between(s: str, link: str) -> Option<bloodshed.tools.Answer> {
-    let at = std.text.find(s, link) ?? return .None
-    let .Some(a) = parse(s[0..at]) else { return .None }
-    let .Some(b) = parse(s[at + link.len()..]) else { return .None }
-    let ratio = number(std.f64.floor(contrast(a, b) * 100.0) / 100.0, 2)
-    .Some(bloodshed.tools.Answer { title: contrast_text(a, b), subtitle: "Contrast of ${hex(a)} on ${hex(b)}", copy: ratio })
 }

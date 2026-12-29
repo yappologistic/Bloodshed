@@ -194,10 +194,17 @@ priv fn put_lists(h: u64, move lists: Lists) {
     }
 }
 
-priv fn put_files(h: u64, move files: bloodshed.files.Files) {
+/// Puts a list made from list `from` in its place. False when another came in between: then what
+/// that one knew is not in `files`, and the work has to be done on top of it.
+pub fn put_files(h: u64, from: u64, move files: bloodshed.files.Files) -> bool {
     let fresh = std.sync.Shared.new(move files)
     match claim(h) {
         .Some(e) => {
+            if e.serial != from {
+                std.hot.box_put(h, move e)
+                std.sync.Shared.release(move fresh)
+                return false
+            }
             let old = std.mem.replace(mut e.files, move fresh)
             e.serial += 1
             std.hot.box_put(h, move e)
@@ -205,6 +212,7 @@ priv fn put_files(h: u64, move files: bloodshed.files.Files) {
         }
         .None => std.sync.Shared.release(move fresh),
     }
+    true
 }
 
 /// `bs_ingest`. False for a kind there is no place for.
@@ -214,12 +222,16 @@ pub fn ingest(h: u64, kind: u32, mode: u32, move records: Vec<bloodshed.wire.Rec
     if kind == 2 {
         let gone: std.Set<str> = Set.new()
         if mode == 2 { for r in records { gone.insert(r.key.clone()) } }
-        let fresh = std.sync.Shared.with(held.files) { f =>
-            if mode == 0 { bloodshed.files.extended(bloodshed.files.empty(), records, gone) }
-            else if mode == 1 { bloodshed.files.extended(f, records, gone) }
-            else { bloodshed.files.extended(f, [], gone) }
+        loop {
+            let .Some((files, serial, _)) = files_of(h) else { break }
+            let fresh = std.sync.Shared.with(files) { f =>
+                if mode == 0 { bloodshed.files.extended(bloodshed.files.empty(), records, gone) }
+                else if mode == 1 { bloodshed.files.extended(f, records, gone) }
+                else { bloodshed.files.extended(f, [], gone) }
+            }
+            std.sync.Shared.release(move files)
+            if put_files(h, serial, move fresh) { break }
         }
-        put_files(h, move fresh)
     } else if kind == 5 {
         bloodshed.tools.ingest(mut held.desk.tools, mode, records)
     } else if kind >= 1 && kind <= 6 {
@@ -242,24 +254,33 @@ pub struct Refreshed {
     pub saved: bool
 }
 
+priv fn files_of(h: u64) -> Option<(std.sync.Shared<bloodshed.files.Files>, u64, str)> {
+    let e = claim(h)?
+    let files = std.sync.Shared.share(e.files)
+    let serial = e.serial
+    let dir = e.dir.clone()
+    std.hot.box_put(h, move e)
+    .Some((move files, serial, dir))
+}
+
 /// Look at the disk again. Safe to call from another thread while queries go on: it never takes the
 /// desk. Returns how many files there are now, or `.None` without an engine.
 pub fn refresh_files(h: u64, roots: Vec<str>, now_ms: u64) -> Option<Refreshed> needs { std.sys.Fs } {
-    let e = claim(h)?
-    let files = std.sync.Shared.share(e.files)
-    let dir = e.dir.clone()
-    std.hot.box_put(h, move e)
-    let fresh = std.sync.Shared.with(files) { f => bloodshed.files.refresh(f, roots, now_ms) }
-    std.sync.Shared.release(move files)
-    let path = std.path.join(dir, FILES)
-    let bytes = bloodshed.files.save(fresh)
-    let before: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
-    // Unsaved, the next start walks again. That is slower and no worse, but the shell may say so.
-    let saved = bytes == before || (try std.sys.Fs.write_atomic(path, bytes)) is .Ok(_)
-    let n = fresh.len()
-    let size = fresh.bytes()
-    put_files(h, move fresh)
-    .Some(Refreshed { files: n, bytes: size, saved })
+    loop {
+        let (files, serial, dir) = files_of(h)?
+        let fresh = std.sync.Shared.with(files) { f => bloodshed.files.refresh(f, roots, now_ms) }
+        std.sync.Shared.release(move files)
+        let n = fresh.len()
+        let size = fresh.bytes()
+        let bytes = bloodshed.files.save(fresh)
+        if !put_files(h, serial, move fresh) { continue }
+        let path = std.path.join(dir, FILES)
+        let before: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+        // Not synced, on purpose: after a power cut a torn list fails its check, reads as nothing,
+        // and is walked again. Unsaved is the same, slower and no worse, but the shell may say so.
+        let saved = bytes == before || (try std.sys.Fs.write_atomic(path, bytes)) is .Ok(_)
+        return .Some(Refreshed { files: n, bytes: size, saved })
+    }
 }
 
 // ---- What the user set ----

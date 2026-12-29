@@ -23,16 +23,16 @@ priv const BLOCKS_M: [u8; 40] = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 1
 priv const ALPHANUMERIC: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
 
 @derive(Copy, Eq)
-priv enum Mode { Numeric, Alphanumeric, Bytes }
+pub enum Mode { Numeric, Alphanumeric, Bytes }
 
 @derive(Copy)
-priv struct Shape {
+pub struct Shape {
     version: u64
     low: bool
 }
 
-priv fn Shape.parity(s: Shape) -> u64 { (if s.low { PARITY_L[s.version - 1] } else { PARITY_M[s.version - 1] }).to_u64() }
-priv fn Shape.blocks(s: Shape) -> u64 { (if s.low { BLOCKS_L[s.version - 1] } else { BLOCKS_M[s.version - 1] }).to_u64() }
+pub fn Shape.parity(s: Shape) -> u64 { (if s.low { PARITY_L[s.version - 1] } else { PARITY_M[s.version - 1] }).to_u64() }
+pub fn Shape.blocks(s: Shape) -> u64 { (if s.low { BLOCKS_L[s.version - 1] } else { BLOCKS_M[s.version - 1] }).to_u64() }
 
 /// Bytes of data and parity together.
 priv fn total_bytes(version: u64) -> u64 {
@@ -45,7 +45,7 @@ priv fn total_bytes(version: u64) -> u64 {
     bits / 8
 }
 
-priv fn Shape.data_bytes(s: Shape) -> u64 { total_bytes(s.version) - s.parity() * s.blocks() }
+pub fn Shape.data_bytes(s: Shape) -> u64 { total_bytes(s.version) - s.parity() * s.blocks() }
 
 priv fn mode_for(s: str) -> Mode {
     let mode: Mode = .Numeric
@@ -83,12 +83,12 @@ priv fn payload_bits(mode: Mode, n: u64) -> u64 {
     }
 }
 
-priv struct Bits {
+pub struct Bits {
     bytes: Vec<u8>
     len: u64
 }
 
-priv fn Bits.push(mut b: Bits, value: u64, width: u64) {
+pub fn Bits.push(mut b: Bits, value: u64, width: u64) {
     for i in 0..width {
         if b.len % 8 == 0 { b.bytes.push(0) }
         let bit = (value >> (width - 1 - i)) & 1

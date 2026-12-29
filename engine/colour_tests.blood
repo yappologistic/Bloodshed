@@ -16,7 +16,7 @@ test "every way of writing a colour reads the same" {
 }
 
 test "what is not a colour is refused" {
-    for text in ["", "#", "#12", "#12345", "#ggg", "rgb(1,2)", "rgb(300, 0, 0)", "rgb(1 2 3 4 5)", "hsl(a b c)", "hsl(1 2 3 / 4)", "rgb(é 1 1)", "rgb(", "hsl(nan 1 1)", "oklch()", "notacolour"] {
+    for text in ["", "#", "#12", "#12345", "#ggg", "rgb(1,2)", "rgb(300, 0, 0)", "rgb(1 2 3 4 5)", "hsl(a b c)", "hsv(1 2)", "hslx(1 2 3)", "rgb(1 2 3", "hsl(1 2 3 / 4)", "rgb(é 1 1)", "rgb(", "hsl(nan 1 1)", "oklch()", "notacolour"] {
         if parse(text) is .Some(_) { std.test.fail_msg(text) }
         assert parse(text) is .None
     }
@@ -49,11 +49,19 @@ test "answers need to look like a colour" {
     for q in ["red", "orange", "teal", "red to blue", "gold in fort knox", "#1 hit", "#12", "tan(45)", "in hex", "orange to go", "contrast", "contrast red"] { assert answer(q) is .None }
 }
 
-/// All text forms carry enough digits to get back to the very same colour.
-test "written colours read back exactly" (seed: u64, mut t: std.Tape) {
-    let c = (t.pick(1 << 24).to_u32() << 8) | 255
-    for label in ["Hex", "RGB", "OKLCH"] { assert parse(value(c, label)) == .Some(c) }
-    // HSL is written to a tenth, which can be one step out on a channel.
-    let back = parse(value(c, "HSL")) ?? fail NotFound {}
-    assert (red(back) - red(c)).abs() <= 1.0 && (green(back) - green(c)).abs() <= 1.0 && (blue(back) - blue(c)).abs() <= 1.0
+/// Holds for all 16,777,216 colours in all five forms: checked in full once, with a step of 1. The
+/// everyday run takes each 4,099th from a new start.
+test "written colours read back exactly" (seed: u64) {
+    let c = (seed % 4099).to_u32()
+    while c < 1 << 24 {
+        for (form, _label) in FORMS { check_back(c << 8 | 255, form) }
+        c += 4099
+    }
+    for a in 0..256u32 { for (form, _label) in FORMS { check_back(0x3388cc00 | a, form) } }
+}
+
+priv fn check_back(c: u32, form: str) needs { std.test.Asserts } {
+    let text = written(c, form)
+    if parse(text) != .Some(c) { std.test.fail_msg("${written(c, "hex")} is written $text") }
+    assert parse(text) == .Some(c)
 }

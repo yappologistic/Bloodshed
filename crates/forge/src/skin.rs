@@ -43,11 +43,11 @@ pub enum Plate {
     Chain,
 }
 
-fn grey(l: f32) -> Color {
-    skins::worn().matter().plated(Color { r: l, g: l * 0.94, b: l * 1.02, a: 1.0 })
+pub(crate) fn grey(l: f32) -> Color {
+    Color { r: l, g: l * 0.94, b: l * 1.02, a: 1.0 }
 }
-fn red(l: f32) -> Color {
-    skins::worn().matter().dyed(Color { r: l, g: l * 0.02, b: l * 0.05, a: 1.0 })
+pub(crate) fn red(l: f32) -> Color {
+    Color { r: l, g: l * 0.02, b: l * 0.05, a: 1.0 }
 }
 
 /// A bare surface that fills its parent. Put it first in a stack, content after it. `corner` is
@@ -72,6 +72,8 @@ fn surface(plate: Plate, corner: f32, seed: f32, on: Option<&Live<f32>>) -> El {
 /// The painted twin, and a shader that still wants its level and its seed.
 fn dressed(plate: Plate, corner: f32) -> (El, ElementShader) {
     let base = over(el()).radius(if corner < 0.0 { 99.0 } else { corner * 0.6 });
+    let m = skins::worn().matter();
+    let (grey, red) = (|l| m.plated(grey(l)), |l| m.dyed(red(l)));
     let (rim, under) = (grey(0.16), grey(0.012));
     let base = match plate {
         Plate::Iron => base.gradient(grey(0.034), grey(0.012)).border_gradient(1.0, rim, under),

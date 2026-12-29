@@ -66,6 +66,14 @@ fn film(c: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + vec3<f32>(0.03))) / (x * (2.43 * x + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Straight alpha for the screen, where it is never brighter than `most` in linear luminance, the
+// slab that shows through included: text is read on it.
+fn held(c: vec3<f32>, alpha: f32, most: f32) -> vec4<f32> {
+    let a = sat(alpha);
+    let share = max(most - SLAB_MOST * (1.0 - a), 0.0) / max(a * dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
+    return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(c * min(1.0, share)), a));
+}
+
 fn develop(c: vec3<f32>, a: f32) -> vec4<f32> {
     return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(film(c)), sat(a)));
 }

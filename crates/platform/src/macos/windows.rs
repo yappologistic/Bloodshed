@@ -1,6 +1,7 @@
 //! Other apps' windows. The window server lists them front to back without asking anyone; reading
 //! titles, focusing and moving goes through Accessibility, which the user has to allow.
 
+use super::server::{Server, on_main};
 use crate::shared::meet;
 use crate::{Display, Failure, Record, Rect, Result, flag};
 use objc2::MainThreadMarker;
@@ -15,13 +16,12 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList,
-    CGMainDisplayID, CGWindowListCopyWindowInfo, CGWindowListOption,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGEvent,
+    CGGetActiveDisplayList, CGMainDisplayID, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::NSNumber;
 use objc2_foundation::NSString;
 use std::ptr::NonNull;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub fn trusted() -> bool {
@@ -59,7 +59,7 @@ struct Line {
     owner: String,
 }
 
-fn window_server(everywhere: bool) -> Vec<Line> {
+fn window_server(_: Server, everywhere: bool) -> Vec<Line> {
     let mut options = CGWindowListOption::ExcludeDesktopElements;
     if !everywhere {
         options |= CGWindowListOption::OptionOnScreenOnly;
@@ -236,7 +236,7 @@ fn name_and_icon(pid: i32) -> (String, String) {
 
 /// The app that has the keyboard. Accessibility knows at once; the workspace only learns of a change
 /// when the main thread next handles events.
-pub fn front_pid() -> Option<i32> {
+pub fn front_pid(server: Server) -> Option<i32> {
     // SAFETY: plain creation.
     let system = Element(unsafe { AXUIElement::new_system_wide() });
     system
@@ -244,19 +244,19 @@ pub fn front_pid() -> Option<i32> {
         .map(|a| a.pid())
         .or_else(|| NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier()))
         .filter(|p| *p > 0)
-        .or_else(|| window_server(false).iter().find(|l| l.layer == 0).map(|l| l.pid))
+        .or_else(|| window_server(server, false).iter().find(|l| l.layer == 0).map(|l| l.pid))
 }
 
-fn focused() -> Option<Element> {
-    let app = Element::app(front_pid()?);
+fn focused(server: Server) -> Option<Element> {
+    let app = Element::app(front_pid(server)?);
     app.element("AXFocusedWindow").or_else(|| app.element("AXMainWindow"))
 }
 
 /// Front window first, then those that are minimised or on another space.
-pub fn list() -> Result<Vec<Record>> {
+pub fn list(server: Server) -> Result<Vec<Record>> {
     need_trust()?;
     let me = std::process::id() as i32;
-    let (front, everywhere) = (window_server(false), window_server(true));
+    let (front, everywhere) = (window_server(server, false), window_server(server, true));
     let mut pids: Vec<i32> = Vec::new();
     for line in front.iter().filter(|l| l.layer == 0) {
         if !pids.contains(&line.pid) {
@@ -269,7 +269,7 @@ pub fn list() -> Result<Vec<Record>> {
             pids.push(pid);
         }
     }
-    let active = focused().and_then(|w| w.id(&everywhere));
+    let active = focused(server).and_then(|w| w.id(&everywhere));
     let mut out: Vec<(usize, Record)> = Vec::new();
     for pid in pids.into_iter().filter(|p| *p != me && *p > 0) {
         let (name, icon) = name_and_icon(pid);
@@ -298,11 +298,11 @@ pub fn list() -> Result<Vec<Record>> {
         .collect())
 }
 
-pub fn active() -> Result<Option<Record>> {
+pub fn active(server: Server) -> Result<Option<Record>> {
     need_trust()?;
-    let Some(window) = focused() else { return Ok(None) };
+    let Some(window) = focused(server) else { return Ok(None) };
     let (name, icon) = name_and_icon(window.pid());
-    Ok(window.id(&window_server(true)).map(|id| window.record(id, &name, &icon, 1, true)))
+    Ok(window.id(&window_server(server, true)).map(|id| window.record(id, &name, &icon, 1, true)))
 }
 
 fn parse(key: &str) -> Option<(i32, u32)> {
@@ -310,19 +310,19 @@ fn parse(key: &str) -> Option<(i32, u32)> {
     Some((pid.parse().ok().filter(|p| *p > 0)?, id.parse().ok()?))
 }
 
-fn find(key: &str) -> Result<Element> {
+fn find(server: Server, key: &str) -> Result<Element> {
     need_trust()?;
     let (pid, id) = parse(key).ok_or_else(closed)?;
-    let server = window_server(true);
-    Element::app(pid).windows().into_iter().find(|w| w.id(&server) == Some(id)).ok_or_else(closed)
+    let lines = window_server(server, true);
+    Element::app(pid).windows().into_iter().find(|w| w.id(&lines) == Some(id)).ok_or_else(closed)
 }
 
-pub fn frame(key: &str) -> Result<Rect> {
-    find(key)?.frame().ok_or_else(closed)
+pub fn frame(server: Server, key: &str) -> Result<Rect> {
+    find(server, key)?.frame().ok_or_else(closed)
 }
 
-pub fn focus(key: &str) -> Result<()> {
-    let window = find(key)?;
+pub fn focus(server: Server, key: &str) -> Result<()> {
+    let window = find(server, key)?;
     let pid = window.pid();
     let yes = CFBoolean::new(true);
     if window.yes("AXMinimized") {
@@ -359,8 +359,8 @@ fn until(limit: Duration, done: impl Fn() -> bool) -> bool {
     }
 }
 
-pub fn place(key: &str, to: Rect) -> Result<()> {
-    let window = find(key)?;
+pub fn place(server: Server, key: &str, to: Rect) -> Result<()> {
+    let window = find(server, key)?;
     let no = CFBoolean::new(false);
     if window.yes("AXFullScreen") {
         _ = window.set("AXFullScreen", no);
@@ -408,7 +408,7 @@ fn free_part(primary_height: f64, f: CGRect) -> Rect {
 }
 
 /// What the menu bar and the Dock leave free. Only AppKit knows, and only on the main thread.
-fn visible(mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
+fn visible(_: Server, mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
     let height = CGDisplayBounds(CGMainDisplayID()).size.height;
     NSScreen::screens(mtm)
         .iter()
@@ -424,22 +424,14 @@ fn visible(mtm: MainThreadMarker) -> Vec<(CGDirectDisplayID, Rect)> {
         .collect()
 }
 
-pub fn displays() -> Result<Vec<Display>> {
+pub fn displays(server: Server) -> Result<Vec<Display>> {
     let mut ids = [0; 32];
     let mut count = 0;
     // SAFETY: room for as many as is said.
     if unsafe { CGGetActiveDisplayList(32, ids.as_mut_ptr(), &mut count) } != CGError::Success {
         return Err(Failure::Failed("The displays could not be read.".into()));
     }
-    let free = match MainThreadMarker::new() {
-        Some(mtm) => visible(mtm),
-        None => {
-            let (tell, told) = mpsc::channel();
-            dispatch2::DispatchQueue::main()
-                .exec_async(move || _ = tell.send(visible(MainThreadMarker::new().expect("the main queue"))));
-            told.recv_timeout(Duration::from_millis(700)).unwrap_or_default()
-        }
-    };
+    let free = on_main(Duration::from_millis(700), move |main| visible(server, main)).unwrap_or_default();
     let main = CGMainDisplayID();
     let mut out: Vec<Display> = ids[..count as usize]
         .iter()
@@ -453,7 +445,7 @@ pub fn displays() -> Result<Vec<Display>> {
             };
             let work_area =
                 free.iter().find(|(other, _)| *other == id).and_then(|(_, r)| meet(*r, frame)).unwrap_or(frame);
-            Display { id: id.to_string(), frame, work_area, scale: scale(id), primary: id == main }
+            Display { id: id.to_string(), frame, work_area, scale: scale(server, id), primary: id == main }
         })
         .collect();
     out.sort_by_key(|d| !d.primary);
@@ -463,7 +455,13 @@ pub fn displays() -> Result<Vec<Display>> {
     Ok(out)
 }
 
-pub fn scale(id: CGDirectDisplayID) -> f64 {
+pub fn pointer(_: Server) -> Result<(i64, i64)> {
+    let event = CGEvent::new(None).ok_or_else(|| Failure::Failed("macOS did not say where the pointer is.".into()))?;
+    let at = CGEvent::location(Some(&event));
+    Ok((at.x.floor() as i64, at.y.floor() as i64))
+}
+
+pub fn scale(_: Server, id: CGDirectDisplayID) -> f64 {
     let mode = CGDisplayCopyDisplayMode(id);
     let (points, pixels) = (CGDisplayMode::width(mode.as_deref()), CGDisplayMode::pixel_width(mode.as_deref()));
     if points > 0 && pixels > 0 { pixels as f64 / points as f64 } else { 1.0 }
@@ -497,14 +495,14 @@ mod tests {
 
     #[test]
     fn displays_have_a_primary_at_the_origin() {
-        let all = displays().unwrap();
+        let all = displays(Server::for_a_test()).unwrap();
         assert!(all[0].primary && (all[0].frame.x, all[0].frame.y) == (0, 0) && all[0].scale >= 1.0, "{all:?}");
         assert_eq!(all.iter().filter(|d| d.primary).count(), 1);
     }
 
     #[test]
     fn the_window_server_answers_without_permission() {
-        for line in window_server(true) {
+        for line in window_server(Server::for_a_test(), true) {
             assert!(line.pid > 0 && line.id > 0, "{line:?}");
         }
     }

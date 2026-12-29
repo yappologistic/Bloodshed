@@ -60,17 +60,37 @@ test "feet also read as feet and inches" {
     assert c.from == "180 cm  ·  5 ft 10.9 in"
 }
 
-/// There and back lands where it started, for every pair in a dimension.
-test "conversions invert" {
-    for a in 0..UNITS.len() {
-        for b in 0..UNITS.len() {
-            if UNITS[a].dim != UNITS[b].dim { continue }
-            let start = bloodshed.calc.Num.from_table("12.5")
-            let there = from_base(to_base(start, UNITS[a])?, UNITS[b])?
-            let back = from_base(to_base(there, UNITS[b])?, UNITS[a])?
-            assert (back.to_f64() - 12.5).abs() < 1.0e-9
+/// Each conversion there and back is `(a x + b) / (c x + d)` with fractions for `a` to `d`, and only
+/// the one that changes nothing leaves three points where they were. So for every pair of units, there
+/// and back is exact for every number; radians, with their pi, come within rounding.
+test "every conversion comes back exactly" {
+    for a in UNITS {
+        for b in UNITS {
+            if a.dim != b.dim { continue }
+            for start in ["1", "12.5", "-7.3"] {
+                let x = bloodshed.calc.Num.from_table(start)
+                let back = from_base(to_base(from_base(to_base(x, a)?, b)?, b)?, a)?
+                assert if back is .Exact(_) { back.cmp(x) == .Equal } else { (a.factor == "pi" || b.factor == "pi") && (back.to_f64() - x.to_f64()).abs() < 1.0e-12 }
+            }
         }
     }
+}
+
+/// So what is shown, converted back, is off by no more than its last digit stands for.
+test "what is shown is right to half its last digit" (seed: u64, mut t: std.Tape) {
+    let ten = bloodshed.calc.Num.from_u64(10)
+    let x = bloodshed.calc.Num.from_u64(1 + t.pick(999999999)).div(bloodshed.calc.Num.from_u64(1 + t.pick(99999)))?
+    for _i in 0..t.pick(12) { x = x.div(ten)? }
+    for _i in 0..t.pick(16) { x = x.mul(ten) }
+    let shown = bloodshed.calc.read(x.brief())?.value
+    // Six figures, or all of a longer whole part.
+    let step = bloodshed.calc.Num.from_u64(1)
+    while x.cmp(step.mul(bloodshed.calc.Num.from_u64(100000))) == .Less { step = step.div(ten)? }
+    if x.to_f64() >= 1.0e20 { return }
+    let off = shown.sub(x)
+    if off.is_neg() { off = off.neg() }
+    if off.cmp(step.mul(bloodshed.calc.Num.from_table("0.5000001"))) == .Greater { std.test.fail_msg("${x.plain()} is shown as ${x.brief()}") }
+    assert off.cmp(step.mul(bloodshed.calc.Num.from_table("0.5000001"))) != .Greater
 }
 
 test "each spelling names one unit" {

@@ -1,5 +1,6 @@
 //! Lock, sleep, restart and the rest; sound; keeping the screen on; the paste shortcut.
 
+use super::server::{Server, on_main};
 use super::windows::{front_pid, need_trust};
 use crate::{Failure, Result, System};
 use objc2::MainThreadMarker;
@@ -17,7 +18,6 @@ use objc2_io_kit::{
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const fn code(name: &[u8; 4]) -> u32 {
@@ -36,7 +36,7 @@ fn event(what: System) -> Option<(u32, u32)> {
     Some((code(b"aevt"), code(name)))
 }
 
-pub fn perform(what: System) -> Result<()> {
+pub fn perform(server: Server, what: System) -> Result<()> {
     match what {
         System::Restart | System::ShutDown | System::LogOut => {
             let (class, id) = event(what).expect("listed above");
@@ -73,7 +73,7 @@ pub fn perform(what: System) -> Result<()> {
             IOObjectRelease(port);
             if result == kIOReturnSuccess { Ok(()) } else { Err(Failure::Failed("This Mac refused to sleep.".into())) }
         }
-        System::Lock => lock(),
+        System::Lock => lock(server),
         // The trash is closed to apps without full disk access. The Finder is the one that may.
         System::EmptyTrash => {
             script("tell application id \"com.apple.finder\" to if (count of items of trash) > 0 then empty trash")
@@ -103,7 +103,7 @@ fn script(text: &str) -> Result<()> {
 
 /// The login framework locks at once, whatever the screen saver settings are. It is not a public
 /// one, so the documented shortcut stands behind it.
-fn lock() -> Result<()> {
+fn lock(server: Server) -> Result<()> {
     // SAFETY: the function takes nothing and returns a status; absent means null.
     unsafe {
         let library = libc::dlopen(
@@ -122,7 +122,7 @@ fn lock() -> Result<()> {
     }
     need_trust()?;
     const Q: u16 = 12;
-    press(key_for('q').unwrap_or(Q), CGEventFlags::MaskCommand | CGEventFlags::MaskControl)
+    press(server, key_for('q').unwrap_or(Q), CGEventFlags::MaskCommand | CGEventFlags::MaskControl)
 }
 
 const DEVICE_VOLUME: u32 = code(b"vmvc");
@@ -279,16 +279,10 @@ fn on_layout(letter: char, _: MainThreadMarker) -> Option<u16> {
 
 /// The key for a shortcut with `letter` on the user's layout: V is elsewhere on Dvorak.
 fn key_for(letter: char) -> Option<u16> {
-    if let Some(main) = MainThreadMarker::new() {
-        return on_layout(letter, main);
-    }
-    let (tell, told) = mpsc::channel();
-    dispatch2::DispatchQueue::main()
-        .exec_async(move || _ = tell.send(on_layout(letter, MainThreadMarker::new().expect("the main queue"))));
-    told.recv_timeout(Duration::from_millis(300)).ok().flatten()
+    on_main(Duration::from_millis(300), move |main| on_layout(letter, main)).flatten()
 }
 
-fn press(key: u16, flags: CGEventFlags) -> Result<()> {
+fn press(_: Server, key: u16, flags: CGEventFlags) -> Result<()> {
     for down in [true, false] {
         let event = CGEvent::new_keyboard_event(None, key, down)
             .ok_or_else(|| Failure::Failed("The key press could not be made.".into()))?;
@@ -299,18 +293,18 @@ fn press(key: u16, flags: CGEventFlags) -> Result<()> {
     Ok(())
 }
 
-pub fn paste() -> Result<()> {
+pub fn paste(server: Server) -> Result<()> {
     need_trust()?;
     let me = std::process::id() as i32;
     let began = Instant::now();
-    while front_pid() == Some(me) {
+    while front_pid(server) == Some(me) {
         if began.elapsed() > Duration::from_millis(600) {
             return Err(Failure::Failed("No other app is in front, so there is nowhere to paste.".into()));
         }
         std::thread::sleep(Duration::from_millis(15));
     }
     const V: u16 = 9;
-    press(key_for('v').unwrap_or(V), CGEventFlags::MaskCommand)
+    press(server, key_for('v').unwrap_or(V), CGEventFlags::MaskCommand)
 }
 
 #[cfg(test)]

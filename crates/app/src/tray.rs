@@ -2,9 +2,11 @@
 
 use crate::cli::{self, Order};
 use crate::state::State;
-use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
 
-pub fn start(me: AppHandle<State>) {
+/// A Mac ends a program that asks for one before it is connected to the window server. Only the
+/// running event loop gives out a [`Tx`], so holding one shows that it is.
+pub fn start(me: AppHandle<State>, _: &Tx) {
     let item = |id: &str, label: &str| TrayItem::Action { id: id.into(), label: label.into(), enabled: true };
     let menu = vec![
         item("show", "Show Bloodshed"),

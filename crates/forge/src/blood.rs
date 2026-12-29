@@ -29,7 +29,7 @@ wgsl!(vein_wgsl, "wgsl/light.wgsl", "wgsl/blood.wgsl", "wgsl/vein.wgsl");
 
 /// Flat blood for the painted twins: dark enough that bone text on it keeps 11:1.
 const DEEP: Color = Color { r: 0.0600, g: 0.0030, b: 0.0060, a: 1.0 };
-const SHALLOW: Color = Color { r: 0.1150, g: 0.0036, b: 0.0085, a: 1.0 };
+pub(crate) const SHALLOW: Color = Color { r: 0.1150, g: 0.0036, b: 0.0085, a: 1.0 };
 
 fn painted(radius: f32) -> El {
     let m = skins::worn().matter();
@@ -193,7 +193,8 @@ impl Pool {
             s = s
                 .live_f32(eased(&b.y, motion::DRIP))
                 .live_f32(b.there.smooth(motion::SEEP).rest_within(0.002))
-                .uniform_vec2([0.0; 2]);
+                .live_f32(&b.y)
+                .uniform_f32(0.0);
         }
         base.shader(
             s.uniform_f32(INSET).uniform_f32(RADIUS).live_f32(self.dry.smooth(Spring::new(2.4, 0.0))).uniform_f32(0.0),

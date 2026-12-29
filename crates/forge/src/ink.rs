@@ -64,41 +64,62 @@ pub const ASH_ON_BLOOD: Color = hex(0.52100, 0.43400, 0.43900);
 /// A hairline between sections.
 pub const SEAM: Color = Color { r: 0.58408, g: 0.61050, b: 0.64448, a: 0.08 };
 
+/// The most a surface with text on it may shine, in linear luminance. The shaders are held to
+/// these on their last line, so they are true of every pixel at every moment.
+///
+/// Blood that runs under any row while it moves.
+pub(crate) const BLOOD: f32 = 0.0285;
+/// Blood that lies or rises in the selected row, with only that row's text on it. The outermost
+/// 0.06 of a row's height, above and below, is free to shine: rows keep their text out of it.
+pub(crate) const ROW: f32 = 0.060;
+/// A button, field, card or key under its label.
+pub(crate) const LABEL: f32 = 0.10;
+
+#[cfg(test)]
+pub(crate) fn luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skin::{grey, red};
+    use crate::smithy::{slab, still};
 
-    fn over(a: Color, l: f32) -> f32 {
-        (0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b + 0.05) / (l + 0.05)
-    }
-
-    /// The brightest the blood gets, in linear luminance, as `pool.wgsl` limits it: while it
-    /// moves, and at its rim at rest (measured from renders).
-    const MOVING: f32 = 0.026;
-    const RIM: f32 = 0.053;
-    /// And a button under its label, as `plate.wgsl` limits it.
-    const LABEL: f32 = 0.10;
-
+    /// Every ink on everything it can lie on, in every skin. Ember is for the panel only, and in
+    /// `Low` blood never passes under another row. This is the whole domain: each
+    /// surface is held to its ceiling, and contrast only falls as the surface gets brighter.
     #[test]
     fn text_keeps_its_contrast() {
-        let shader = include_str!("wgsl/pool.wgsl");
-        assert!(shader.contains(&format!("mix({MOVING:.3}, 1.0")), "the shader's ceiling moved: measure again");
-        let plate = include_str!("wgsl/plate.wgsl");
-        assert!(plate.contains(&format!("const LABEL: f32 = {LABEL:.2};")), "the shader's ceiling moved");
+        // A colour is rounded to a byte on its way out: half a step more, at worst.
+        let shown = |most: f32| {
+            let srgb = crate::smithy::light::to_srgb(most) + 0.5 / 255.0;
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        };
         for skin in crate::Skin::ALL {
             let (i, key) = (skin.ink(), skin.key());
-            // The panel as it is, and as bright as any slab may be.
-            for panel in [0.2126 * i.void.r + 0.7152 * i.void.g + 0.0722 * i.void.b, crate::smithy::slab::CEILING] {
-                for (name, c) in [("ash", i.ash), ("bone", i.bone), ("match", i.matched), ("ember", i.ember)] {
-                    assert!(over(c, panel) >= 4.5, "{key}: {name} on the panel: {}", over(c, panel));
+            let any = [("ash", i.ash), ("bone", i.bone), ("match", i.matched), ("ember", i.ember)];
+            let row = [("bone", i.bone), ("match", i.matched), ("ash on blood", i.ash_on_blood)];
+            let label = [("bone", i.bone)];
+            let m = skin.matter();
+            let surfaces = [
+                ("void", luminance(i.void), &any[..]),
+                ("slab", slab::CEILING, &any),
+                ("blood", BLOOD, &any[..3]),
+                ("baked blood", still::CEILING, &row),
+                ("painted fill", luminance(m.dyed(crate::blood::SHALLOW)), &row),
+                ("painted iron", luminance(m.plated(grey(0.034))), &label),
+                ("painted enamel", luminance(m.dyed(red(0.17))), &label),
+                ("blood in its row", ROW, &row),
+                ("label", LABEL, &label),
+            ];
+            for (on, most, inks) in surfaces {
+                for (name, c) in inks {
+                    let ratio = (luminance(*c) + 0.05) / (shown(most) + 0.05);
+                    assert!(ratio >= 4.5, "{key}: {name} on {on} is {ratio}");
                 }
-                assert!(over(i.bone, panel) > over(i.ash, panel) * 2.0, "{key}: labels must still lead");
             }
-            assert!(over(i.ash, MOVING) >= 4.5, "{key}: ash {}", over(i.ash, MOVING));
-            assert!(over(i.ash_on_blood, RIM) >= 4.5, "{key}: rim {}", over(i.ash_on_blood, RIM));
-            assert!(over(i.bone, LABEL) >= 4.5, "{key}: button {}", over(i.bone, LABEL));
-            assert!(over(i.bone, MOVING) >= 7.0, "{key}");
-            assert!(over(i.matched, MOVING) >= 4.5, "{key}: match {}", over(i.matched, MOVING));
+            assert!(luminance(i.bone) > luminance(i.ash) * 2.0, "{key}: labels must lead");
         }
     }
 }

@@ -112,3 +112,18 @@ test "a window moved between displays always lands inside one" (seed: u64, mut t
     let i = display_of(back, displays) ?? fail NotFound {}
     assert back == window || holds(displays[i], back)
 }
+
+test "no numbers a system might report are too odd" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let odd = [0i64, 1, -1, 1000, 2_147_483_647, -2_147_483_648, std.i64.MAX, std.i64.MIN]
+    let window = Rect { x: odd[t.pick(8)], y: odd[t.pick(8)], w: odd[t.pick(8)], h: odd[t.pick(8)] }
+    let display = Rect { x: odd[t.pick(8)], y: odd[t.pick(8)], w: odd[t.pick(8)], h: odd[t.pick(8)] }
+    let main = Rect { x: 0, y: 0, w: 100, h: 100 }
+    let step = odd[t.pick(8)]
+    let gap = odd[t.pick(8)]
+    assert to_display(window, [display, main], step) is .None == !window.sound()
+    let back = restored(window, [main]) ?? fail NotFound {}
+    assert back == window || holds(main, back)
+    assert rect("center", display, gap, .Some(window), []) is .None == !display.sound()
+    assert repeated("left-half", main, gap, window) != ""
+}

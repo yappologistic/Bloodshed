@@ -64,7 +64,8 @@ fn main() {
         std::process::exit(cli::control(&args, &platform.paths().cache));
     }
     // Another copy is running: it has the arguments now and does the rest.
-    if !rune::single_instance(ID) {
+    // A Mac would leave this to its own ways of opening apps, which never deliver a `ctl`.
+    if !rune::single_instance_with(ID, rune::SingleInstanceOptions::new().macos_bundled(true)) {
         return;
     }
     if control {
@@ -80,17 +81,16 @@ fn main() {
         s.cache = cache;
         s
     });
-    let me = app.handle();
-    let first = me.clone();
+    let first = app.handle();
     let app = window(app).app_id(ID).on_ready(move |_| {
         let (handle, order) = (first.clone(), order.clone());
         first.update(move |s, tx| {
+            tray::start(handle.clone(), tx);
             s.host.handle = Some(handle);
             start(s, tx);
             cli::obey(s, order, std::env::var("XDG_ACTIVATION_TOKEN").ok(), None, tx);
         });
     });
-    tray::start(me);
     app.run();
 }
 

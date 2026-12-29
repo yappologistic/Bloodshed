@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::ink::{self, Ink};
 use crate::smithy::growth::Growth;
 use crate::smithy::math::{V3, v3};
+use crate::smithy::slab::CEILING;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -220,6 +221,11 @@ impl Matter {
         ];
         for (name, c) in tints {
             let _ = writeln!(s, "const {name}: vec3<f32> = vec3<f32>({:?}, {:?}, {:?});", c.x, c.y, c.z);
+        }
+        for (name, most) in
+            [("BLOOD_MOST", ink::BLOOD), ("ROW_MOST", ink::ROW), ("LABEL_MOST", ink::LABEL), ("SLAB_MOST", CEILING)]
+        {
+            let _ = writeln!(s, "const {name}: f32 = {most:?};");
         }
         let _ = writeln!(s, "const MOLTEN: f32 = {:?};\nconst SHOULDER: f32 = {:?};", self.molten, self.shoulder);
         s.push_str("fn dye(c: vec3<f32>) -> vec3<f32> { ");

@@ -1,7 +1,7 @@
 //! What a hidden window may keep. Alone in its process, so that it can measure it.
 #![cfg(all(target_os = "linux", target_env = "gnu"))]
 
-use bloodshed_forge::{Frame, Heart, Look, picture};
+use bloodshed_forge::{Frame, Heart, Look, Skin, picture, wear};
 use std::time::{Duration, Instant};
 
 fn anonymous_kb() -> i64 {
@@ -48,5 +48,40 @@ fn a_window_costs_little_to_forge_to_keep_and_to_bring_back() {
         println!("from disk at {scale} in {best:.1} ms");
         assert!(best < 250.0);
     }
+    any_sequence_ends_where_its_last_step_alone_does();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Skins, scales, hiding and showing in any order leave nothing behind. Part of the test above,
+/// since both measure the whole process.
+fn any_sequence_ends_where_its_last_step_alone_does() {
+    let frame = Frame::new();
+    let settled = |skin, scale| {
+        wear(skin);
+        prepare(&frame, scale);
+        picture::rest();
+        std::thread::sleep(Duration::from_millis(60));
+        (anonymous_kb(), picture::held() as i64 / 1024)
+    };
+    // Every set once, so that each is on disk and what is only made once is made.
+    let sets: Vec<_> = Skin::ALL.into_iter().flat_map(|skin| [(skin, 1.0), (skin, 2.0)]).collect();
+    let alone: Vec<_> = sets.iter().map(|&(skin, scale)| settled(skin, scale)).collect();
+    let mut dice = 0x9e37_79b9_u32;
+    for round in 0..12 {
+        for _ in 0..8 {
+            dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let (skin, scale) = sets[(dice >> 16) as usize % sets.len()];
+            wear(skin);
+            frame.prepare(Look::default(), (780.0, 520.0), scale);
+            // Often before the last one is finished.
+            std::thread::sleep(Duration::from_millis(u64::from(dice >> 28) * 3));
+            if dice >> 8 & 1 == 0 { picture::rest() } else { picture::wake() }
+        }
+        let i = round % sets.len();
+        let (all, packed) = settled(sets[i].0, sets[i].1);
+        println!("{:?}: {} KB more, {} KB more packed", sets[i], all - alone[i].0, packed - alone[i].1);
+        assert_eq!(packed, alone[i].1, "pictures of another set are kept");
+        assert!(all - alone[i].0 < 10_000, "{:?} left {} KB behind", sets[i], all - alone[i].0);
+    }
+    wear(Skin::Garnet);
 }

@@ -242,9 +242,15 @@ impl State {
         if let Page::List(p) = self.page_mut() { Some(p) } else { None }
     }
 
-    /// There is a card, but the app started in Low power, and the driver is only loaded then.
+    /// Full was chosen, but the app started without the driver, and it is only loaded then.
     pub fn full_waits(&self) -> bool {
-        self.software && self.settings.quality != api::QualityChoice::Low && crate::thrift::idle_card()
+        use api::QualityChoice::{Auto, Full};
+        let will = match self.settings.quality {
+            Full => cfg!(target_os = "linux"),
+            Auto => crate::thrift::has_card(),
+            _ => false,
+        };
+        self.software && crate::thrift::driverless() && will
     }
     /// The skin in the settings. A name nobody knows means the first one.
     pub fn kept_skin(&self) -> bloodshed_forge::Skin {
@@ -279,7 +285,7 @@ impl State {
     pub fn quality(&self) -> bloodshed_forge::Quality {
         use api::QualityChoice::Low;
         use bloodshed_forge::Quality;
-        // Without a graphics card there are no shaders to ask for, whatever was chosen.
+        // Drawn by us, on the processor, there are no shaders to ask for, whatever was chosen.
         if self.software || self.settings.quality == Low { Quality::Low } else { Quality::Full }
     }
     pub fn reduced_motion(&self) -> bool {

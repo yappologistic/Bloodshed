@@ -409,7 +409,7 @@ test "the skin tone and the renaming steps work from outside" {
         bloodshed.state.close(h)
         let again = furnished(dir)
         assert run(again, ask(again, 3, "waving hand")?[0].id, 2, "")?[0].1 == before
-        let steps = say(again, "rename.steps", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}")
+        let steps = say(again, "rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}")
         assert steps.starts_with("{\"ok\":") && steps.contains("\"to\":\"b.txt\"")
         bloodshed.state.close(again)
     }

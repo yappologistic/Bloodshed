@@ -9,6 +9,11 @@ priv const VERSION: u64 = 1
 /// What Bloodshed can wear. The first is what it wears unless told otherwise.
 pub const SKINS: [str; 6] = ["garnet", "reliquary", "nightshade", "ossuary", "plague", "ashen"]
 
+pub fn is_skin(name: str) -> bool {
+    for known in SKINS { if known == name { return true } }
+    false
+}
+
 /// A region of the screen in thousandths of the work area, so it survives a change of display.
 @derive(Eq)
 pub struct Zone {
@@ -42,7 +47,7 @@ pub struct Settings {
     pub hotkeys: Vec<Pair>
     pub zones: Vec<Zone>
     pub first_run_done: bool
-    /// One of [[SKINS]].
+    /// What the user chose. Only [[SKINS]] can be worn.
     pub skin: str
     /// 0 is the plain yellow, 1 to 5 light to dark.
     pub skin_tone: u64
@@ -216,10 +221,8 @@ pub fn set(mut s: Settings, key: str, v: std.json.Value) fails { Invalid } {
         "zones" => s.zones = want_zones(v)?,
         "first_run_done" => s.first_run_done = want_flag(key, v)?,
         "skin" => {
-            // A skin from a newer version is no mistake of the user's, so it is not reported.
-            let name = want_text(key, v)?
-            s.skin = SKINS[0].clone()
-            for known in SKINS { if known == name { s.skin = name.clone() } }
+            // A skin from a newer version is no mistake of the user's: it is kept, and not worn.
+            s.skin = want_text(key, v)?
         },
         "skin_tone" => s.skin_tone = want_count(key, v, 0, 5)?,
         _ => set_extra(mut s, key, v.encode()),
@@ -261,7 +264,8 @@ priv fn put_list(mut w: std.json.Writer, name: str, items: Vec<str>) {
     w.end_array()
 }
 
-/// The flat object the app sees. The file is the same object with a version.
+/// The flat object the app sees. The file is the same object with a version, and with the skin as
+/// chosen even when this version does not have it.
 pub fn encode(s: Settings, versioned: bool) -> str {
     let w = std.json.Writer.new()
     w.begin_object()
@@ -292,7 +296,7 @@ pub fn encode(s: Settings, versioned: bool) -> str {
     }
     w.end_array()
     w.field_bool("first_run_done", s.first_run_done)
-    w.field_str("skin", s.skin)
+    w.field_str("skin", if versioned || is_skin(s.skin) { s.skin } else { SKINS[0] })
     w.field_u64("skin_tone", s.skin_tone)
     for e in s.extra { bloodshed.store.put_json(mut w, e.key, e.value) }
     w.end_object()
@@ -322,8 +326,14 @@ pub fn open(dir: str) -> Opened needs { std.sys.Fs } {
     }
     let parsed = try std.json.Value.parse(text)
     if parsed is .Ok(value) && value is std.json.Value.Object { keys, values } {
+        let mine = (try std.json.Value.parse(encode(defaults(), true))).ok() ?? std.json.Value.Null
         let wrong = false
         for i in 0..keys.len() {
+            // In the file an unknown key may well say null; only a change means "forget it".
+            if values[i].is_null() && mine.get_view(keys[i]) is .None {
+                set_extra(mut out.settings, keys[i], "null")
+                continue
+            }
             try { set(mut out.settings, keys[i], values[i])? } catch {
                 Invalid { message } => {
                     out.problems.push("$message. The default is used instead")

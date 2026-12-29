@@ -52,7 +52,7 @@ test "every call name answers" {
             ("note.save", "{\"key\":\"n1\",\"text\":\"Milk\\nEggs\"}", "\"stamp\":$NOW"), ("note.list", "{}", "Milk"), ("note.get", "{\"key\":\"n1\"}", "Eggs"), ("clip.clear", "{}", "{\"ok\":{}}"),
             ("text.list", "{}", "\"live\":"), ("text.run", "{\"id\":\"case.upper\",\"input\":\"abc\"}", "\"output\":\"ABC\""), ("text.run", "{\"id\":\"nope\",\"input\":\"\"}", "\"error\":"),
             ("qr", "{\"text\":\"hi\"}", "\"size\":21"), ("color.formats", "{\"hex\":\"#ff8800\"}", "\"label\":"),
-            ("rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}", "[{\"from\":\"a.txt\",\"to\":\"b.txt\"}]"), ("rename.steps", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}", "\"undo\":[{\"from\":\"b.txt\",\"to\":\"a.txt\"}]"),
+            ("rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"find\":\"a\",\"replace\":\"b\"}}", "[{\"from\":\"a.txt\",\"to\":\"b.txt\"}]"),
             ("rename.plan", "{\"names\":[\"a.txt\"],\"rules\":{\"prefix\":\"{date} \"}}", "2026-12-29 a.txt"), ("layout.zones", "{}", "left-half"),
             ("layout.rect", "{\"name\":\"left-half\",\"work\":{\"x\":0,\"y\":0,\"w\":1000,\"h\":800}}", "{\"ok\":{\"x\":0,\"y\":0,\"w\":500,\"h\":800}}"),
             ("hosts.parse", "{\"text\":\"127.0.0.1 localhost\"}", "\"ip\":\"127.0.0.1\""), ("hosts.write", "{\"rows\":[{\"on\":true,\"ip\":\"127.0.0.1\",\"names\":\"localhost\",\"comment\":\"\"}]}", "localhost"), ("tools.problems", "{}", "{\"ok\":[]}"),

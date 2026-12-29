@@ -143,7 +143,7 @@ pub enum Refused {
 /// More records than any desktop has. A count past this is a broken caller, not a big disk.
 pub const MAX_RECORDS: u32 = 4_000_000
 
-/// Read `bs_ingest`'s payload. The count is only trusted as far as the bytes behind it reach.
+/// Read `bs_ingest`'s payload: all of it, or none. The count is only trusted as far as the bytes behind it reach.
 pub fn decode_records(bytes: [u8]) -> Vec<Record> fails { Refused } {
     let r = std.bytes.Reader.new(bytes)
     let count = r.u32_le() ?? 0
@@ -162,6 +162,8 @@ pub fn decode_records(bytes: [u8]) -> Vec<Record> fails { Refused } {
         let .Some(flags) = r.u32_le() else { fail .Truncated }
         out.push(Record { key, title, subtitle, keywords, icon, stamp, flags })
     }
+    // Bytes left over mean that the two sides count differently, so nothing here can be believed.
+    if r.remaining() > 0 { fail .Truncated }
     out
 }
 

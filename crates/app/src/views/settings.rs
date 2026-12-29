@@ -451,12 +451,15 @@ pub fn escape(s: &mut State) -> bool {
 }
 
 fn appearance(s: &State) -> El {
-    let light = if s.full_waits() {
-        "Full starts the next time you open Bloodshed."
-    } else if s.software && s.settings.quality != QualityChoice::Low {
-        "This computer draws without a graphics card, so Low power is on."
-    } else {
-        "Low power looks plainer and asks very little of the computer."
+    use QualityChoice::{Auto, Full};
+    let light = match s.settings.quality {
+        Full if !crate::thrift::has_card() && s.full_waits() => {
+            "Starts the next time you open Bloodshed. Slow here, as there is no graphics card to draw it."
+        }
+        Auto | Full if s.full_waits() => "Full starts the next time you open Bloodshed.",
+        Full if !crate::thrift::has_card() => "Slow on this computer: it has no graphics card to draw it.",
+        Auto if s.software => "This computer draws without a graphics card, so Low power is on.",
+        _ => "Low power looks plainer and asks very little of the computer.",
     };
     panel("appearance")
         .child(skins(s))

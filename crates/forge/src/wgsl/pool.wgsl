@@ -107,14 +107,17 @@ fn sheen(p: vec2<f32>, i: u32, size: vec2<f32>) -> f32 {
     return s * m.y * (0.055 - 0.030 * sat(abs(a.x - a.z) / 20.0));
 }
 
-// How bright the blood may be here. Rows are read through it, so it stays dark behind the middle
-// of a row, and everywhere while it moves across rows. Glints keep to the shore at rest.
-fn ceiling(p: vec2<f32>, i: u32) -> f32 {
+// 1 where the blood may shine: along the shore of a body that lies still in its own row, front
+// and tail, further than 0.44 of its height from its middle, where no text can be. Rows are read
+// through it, so it stays dark behind the middle of a row, and everywhere while it is on its way
+// across rows that are not its own.
+fn shine(p: vec2<f32>, i: u32) -> f32 {
     let a = u_rune.params[i];
-    if (u_rune.params[i + 2u].y < 0.002) { return 1.0; }
-    let moving = sat((abs(a.x - a.z) - 0.4) / 4.0) + sat(4.0 * (1.0 - u_rune.params[i + 2u].y));
-    let shore = smoothstep(0.32, 0.44, abs(p.y - a.x) / max(a.y, 1.0));
-    return mix(0.026, 1.0, shore * (1.0 - sat(moving)));
+    let there = u_rune.params[i + 2u].y;
+    if (there < 0.002) { return 1.0; }
+    let away = max(abs(a.x - u_rune.params[i + 2u].z), abs(a.z - u_rune.params[i + 2u].z));
+    let moving = sat((away - 0.4) / 4.0) + sat(4.0 * (1.0 - there));
+    return smoothstep(0.32, 0.44, abs(p.y - a.x) / max(a.y, 1.0)) * (1.0 - sat(moving));
 }
 
 @fragment
@@ -132,9 +135,10 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let w = blood(p, d, g, 6.5, 3.4, s, u_rune.params[6].z);
     let c = film(w.color);
     let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let most = min(ceiling(p, 0u), ceiling(p, 3u));
+    let shines = min(shine(p, 0u), shine(p, 3u));
+    let most = mix(0.026, 1.0, shines);
     // Bends over towards the ceiling instead of being cut off at it.
     let k = most / (most + max(l - 0.6 * most, 0.0) * 0.9 + 1e-5);
-    let held = select(c, c * min((0.6 * most + 0.4 * most * (1.0 - k)) / max(l, 1e-5), 1.0), l > 0.6 * most);
-    return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(held), sat(w.alpha)));
+    let bent = select(c, c * min((0.6 * most + 0.4 * most * (1.0 - k)) / max(l, 1e-5), 1.0), l > 0.6 * most);
+    return held(bent, w.alpha, select(select(BLOOD_MOST, ROW_MOST, shines > 0.0), 1.0, shines >= 1.0));
 }

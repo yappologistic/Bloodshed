@@ -5,15 +5,9 @@
 // in the seam, 4 a card rimmed in iron, 5 dull boss, 6 wax seal, 7 a socket, 8 a cut stone,
 // 9 a channel, 10 a rail, 11 a chain. `on` is how full, for those that fill.
 
-// Brightest a plate may be under its label, in linear luminance. See `ink`'s contrast test.
-const LABEL: f32 = 0.10;
-
-// Develops a plate `deep` points inside its edge, where it has a label on it that no metal may outshine.
+// Develops a plate `deep` points inside its edge, where it has a label on it.
 fn labelled(c: vec3<f32>, a: f32, deep: f32) -> vec4<f32> {
-    let l = film(c);
-    let over = dot(l, vec3<f32>(0.2126, 0.7152, 0.0722)) / LABEL;
-    if (over <= 1.0 || deep <= 0.0) { return develop(c, a); }
-    return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(l / over), sat(a)));
+    return held(film(c), a, select(1.0, LABEL_MOST, deep > 0.0));
 }
 
 // Corners are bitten out, as a smith notches a plate to seat it.
@@ -300,6 +294,6 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         c = mix(c, dye(vec3<f32>(0.24, 0.0028, 0.0070)), wet * 0.92);
         c += vec3<f32>(0.10, 0.09, 0.10) * wet * sat(-g.y) * 0.5;
     }
-    if (kind == 0 || kind == 3) { return labelled(c, a, -d - bevel - 3.5); }
-    return develop(c, a);
+    // A trough that something fills is a switch, and has no label.
+    return labelled(c, a, select(-1.0, -d - bevel - 3.5, kind != 5 && on <= 0.0));
 }

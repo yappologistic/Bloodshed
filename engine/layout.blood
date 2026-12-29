@@ -121,7 +121,7 @@ priv fn near(a: Rect, b: Rect) -> bool { (a.x - b.x).abs() <= 24 && (a.y - b.y).
 /// Windows that snap to character cells land a little off, so close counts as there.
 pub fn repeated(name: str, work: Rect, gap: i64, window: Rect) -> str {
     for row in CYCLES {
-        if row[0] != name { continue }
+        if row[0] != name || !window.sound() { continue }
         for i in 0..3u64 {
             if rect(row[i], work, gap, .None, []) is .Some(r) && near(r, window) { return row[(i + 1) % 3].clone() }
         }
@@ -143,6 +143,8 @@ pub fn display_of(window: Rect, displays: Vec<Rect>) -> Option<u64> {
     for i in 0..displays.len() {
         let d = displays[i]
         if !d.sound() { continue }
+        // A window nobody can work with goes to the first display there is.
+        if !window.sound() { return .Some(i) }
         let shown = overlap(window, d)
         // Twice the distance between centres along each axis, added up.
         let away = (window.x * 2 + window.w - d.x * 2 - d.w).abs() + (window.y * 2 + window.h - d.y * 2 - d.h).abs()
@@ -166,7 +168,7 @@ pub fn to_display(window: Rect, displays: Vec<Rect>, step: i64) -> Option<Rect> 
     let place: i64 = 0
     for i in 0..order.len() { if order[i] == now { place = i.to_i64() } }
     let n = order.len().to_i64()
-    let next = order[(((place + step) % n + n) % n).to_u64()]
+    let next = order[(((place + step % n) % n + n) % n).to_u64()]
     let from = displays[now]
     let to = displays[next]
     if next == now { return .Some(inside(to, window)) }
@@ -189,6 +191,6 @@ pub fn restored(before: Rect, displays: Vec<Rect>) -> Option<Rect> {
     let .Some(i) = display_of(before, displays) else { return .None }
     // A window may stand across two displays, so what counts is how much shows in all.
     let seen: i64 = 0
-    for d in displays { if d.sound() { seen += overlap(before, d) } }
+    if before.sound() { for d in displays { if d.sound() { seen += overlap(before, d) } } }
     if before.sound() && seen >= before.w * before.h { .Some(before) } else { .Some(inside(displays[i], before)) }
 }

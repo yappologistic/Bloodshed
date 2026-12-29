@@ -16,9 +16,8 @@ pub fn act(mut held: bloodshed.state.Held, id: u64, action: u16, arg: str, now_m
         held.desk.usage.forget(bloodshed.wire.row_id(kind, bloodshed.root.stem(key)))
         held.desk.placed_for = 0
         // Forgotten has to mean gone from the disk as well.
-        let kept = held.desk.usage.rewritten()
         return try {
-            std.sys.Fs.write_atomic(bloodshed.state.picks_path(held), kept)?
+            held.desk.usage.keep(bloodshed.state.picks_path(held))?
             []
         } catch { std.sys.IoError { .. } => [bloodshed.wire.Effect.toast("That could not be forgotten for good", "The disk refused the change.")] }
     }

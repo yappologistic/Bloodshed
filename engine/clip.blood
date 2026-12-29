@@ -107,6 +107,9 @@ pub fn add(mut clips: Vec<Clip>, clip: Clip) {
     clips = out
 }
 
+/// Whether the copy is more than `days` old. One stamped later than now is not.
+priv fn past(c: Clip, days: u64, now_ms: u64) -> bool { now_ms > c.stamp && now_ms - c.stamp > days * DAY_MS }
+
 /// Applies the limits: `most` unpinned clips, `days` days (0 for no limit), and [[MOST_TEXT]].
 /// Pinned clips stay whatever their age. Answers the clips that went.
 pub fn trim(mut clips: Vec<Clip>, most: u64, days: u64, now_ms: u64) -> Vec<Clip> {
@@ -116,7 +119,7 @@ pub fn trim(mut clips: Vec<Clip>, most: u64, days: u64, now_ms: u64) -> Vec<Clip
     let bytes: u64 = 0
     for c in clips { if c.pinned { bytes += c.text.len() } }
     for c in clips {
-        let old = days > 0 && c.stamp + days * DAY_MS < now_ms
+        let old = days > 0 && past(c, days, now_ms)
         if c.pinned {
             kept.push(c.clone())
         } else if old || count >= most || bytes + c.text.len() > MOST_TEXT {
@@ -256,7 +259,7 @@ pub fn rows(clips: Vec<Clip>, q: str, now_ms: u64) -> Vec<bloodshed.wire.Row> {
                 accessory: ago(c.stamp, now_ms),
                 keywords: "${c.source} ${c.kind}",
                 score,
-                section: if c.pinned { 11 } else if c.stamp + DAY_MS > now_ms { 12 } else { 13 },
+                section: if c.pinned { 11 } else if past(c, 1, now_ms) { 13 } else { 12 },
                 actions: actions(c),
             })
         }

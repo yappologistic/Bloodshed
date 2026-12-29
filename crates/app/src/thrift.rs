@@ -3,7 +3,6 @@
 use crate::api::QualityChoice;
 #[cfg(target_os = "linux")]
 use bloodshed_platform::{DRIVER_VARIABLES, NO_DRIVER};
-use serde_json::json;
 use std::path::Path;
 
 /// Call first in `main`, while there is one thread.
@@ -18,7 +17,7 @@ pub fn begin() {
     #[cfg(target_os = "linux")]
     {
         let named = DRIVER_VARIABLES.iter().any(|v| std::env::var_os(v).is_some());
-        if !named && (low(&bloodshed_platform::current().paths().data) || !card(Path::new("/"))) {
+        if !named && !wants_driver(chosen(&bloodshed_platform::current().paths().data), card(Path::new("/"))) {
             // SAFETY: no other thread exists yet to read the environment.
             unsafe {
                 for name in DRIVER_VARIABLES {
@@ -37,10 +36,11 @@ pub fn driverless() -> bool {
     false
 }
 
-/// Whether there is a card that this run does without.
-pub fn idle_card() -> bool {
-    static CARD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| card(Path::new("/")));
-    driverless() && *CARD
+/// Whether this computer has a card that draws. Asked of the system once.
+pub fn has_card() -> bool {
+    static CARD: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| !cfg!(target_os = "linux") || card(Path::new("/")));
+    *CARD
 }
 
 /// What we start must find the drivers that we do without.
@@ -96,11 +96,23 @@ fn untouched(smaps: &str) -> Vec<std::ops::Range<usize>> {
     found
 }
 
-/// Whether the saved settings ask for Low power. Anything unreadable does not.
+/// The quality in the saved settings. Anything unreadable counts as automatic.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn low(data: &Path) -> bool {
-    let saved = std::fs::read(data.join("settings.json")).unwrap_or_default();
-    serde_json::from_slice::<serde_json::Value>(&saved).is_ok_and(|v| v["quality"] == json!(QualityChoice::Low))
+fn chosen(data: &Path) -> QualityChoice {
+    std::fs::read(data.join("settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|v| serde_json::from_value(v.get("quality")?.clone()).ok())
+        .unwrap_or(QualityChoice::Auto)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn wants_driver(quality: QualityChoice, card: bool) -> bool {
+    match quality {
+        QualityChoice::Full => true,
+        QualityChoice::Low => false,
+        QualityChoice::Auto => card,
+    }
 }
 
 /// Whether there is a card to draw with. A graphics driver costs tens of megabytes and only earns
@@ -115,8 +127,17 @@ fn card(root: &Path) -> bool {
         let driver = driver.file_name().unwrap_or_default().to_string_lossy().into_owned();
         entry.file_name().to_string_lossy().starts_with("renderD") && !HOLLOW.iter().any(|h| driver.starts_with(h))
     };
-    ["dev/dxg", "dev/nvidiactl"].iter().any(|p| root.join(p).exists())
-        || std::fs::read_dir(root.join("sys/class/drm")).is_ok_and(|mut cards| cards.any(drawing))
+    let there = ["dev/dxg", "dev/nvidiactl"].iter().any(|p| root.join(p).exists())
+        || std::fs::read_dir(root.join("sys/class/drm")).is_ok_and(|mut cards| cards.any(drawing));
+    // The card may still lack a driver, and then the one that draws on the processor steps in.
+    let drivers: Vec<String> = ["usr/share/vulkan/icd.d", "etc/vulkan/icd.d"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(root.join(dir)).ok())
+        .flatten()
+        .filter_map(|file| Some(file.ok()?.file_name().to_string_lossy().into_owned()))
+        .collect();
+    let software = |name: &String| ["lvp", "virtio", "gfxstream"].iter().any(|s| name.starts_with(s));
+    there && (drivers.is_empty() || !drivers.iter().all(software))
 }
 
 #[cfg(test)]
@@ -141,22 +162,37 @@ mod tests {
             std::fs::create_dir_all(&device).unwrap();
             std::os::unix::fs::symlink(format!("../../bus/drivers/{driver}"), device.join("driver")).unwrap();
             assert_eq!(card(&root), counts, "{node} {driver}");
+            let icd = root.join("usr/share/vulkan/icd.d");
+            std::fs::create_dir_all(&icd).unwrap();
+            std::fs::write(icd.join("lvp_icd.json"), "{}").unwrap();
+            assert!(!card(&root), "nothing but the software driver");
+            std::fs::write(icd.join("radeon_icd.json"), "{}").unwrap();
+            assert_eq!(card(&root), counts, "{node} {driver}");
         }
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn low_power_is_read_from_the_saved_settings() {
+    fn only_full_quality_or_a_real_card_loads_a_driver() {
+        assert!(wants_driver(QualityChoice::Full, false));
+        assert!(wants_driver(QualityChoice::Auto, true));
+        assert!(!wants_driver(QualityChoice::Auto, false));
+        assert!(!wants_driver(QualityChoice::Low, true));
+    }
+
+    #[test]
+    fn the_saved_quality_is_read_and_damage_is_forgiven() {
         let dir = std::env::temp_dir().join(format!("bloodshed-thrift-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (saved, is) in
-            [(r#"{"quality":"low"}"#, true), (r#"{"quality":"full"}"#, false), ("{}", false), ("{", false)]
-        {
-            std::fs::write(dir.join("settings.json"), saved).unwrap();
-            assert_eq!(low(&dir), is, "{saved}");
+        assert_eq!(chosen(&dir), QualityChoice::Auto);
+        for quality in [QualityChoice::Low, QualityChoice::Full, QualityChoice::Auto] {
+            let saved = serde_json::json!({ "quality": quality });
+            std::fs::write(dir.join("settings.json"), saved.to_string()).unwrap();
+            assert_eq!(chosen(&dir), quality);
         }
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!low(&dir));
+        std::fs::write(dir.join("settings.json"), "{").unwrap();
+        assert_eq!(chosen(&dir), QualityChoice::Auto);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(target_os = "linux")]

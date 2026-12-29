@@ -1,5 +1,6 @@
 //! The screen's pixels through ScreenCaptureKit, which needs the user's permission.
 
+use super::server::Server;
 use super::windows::scale;
 use crate::shared::{bounds, join, meet, outside};
 use crate::{Bitmap, Failure, Rect, Result};
@@ -19,10 +20,10 @@ use std::ptr::NonNull;
 use std::sync::mpsc;
 use std::time::Duration;
 
-pub fn allowed() -> bool {
+pub fn allowed(_: Server) -> bool {
     CGPreflightScreenCaptureAccess()
 }
-pub fn ask() {
+pub fn ask(_: Server) {
     CGRequestScreenCaptureAccess();
 }
 
@@ -48,7 +49,7 @@ fn need() -> Failure {
     )
 }
 
-fn content() -> Result<Retained<SCShareableContent>> {
+fn content(_: Server) -> Result<Retained<SCShareableContent>> {
     let (tell, told) = mpsc::channel();
     let done = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
         // SAFETY: valid or null, and retained before the handler returns.
@@ -119,11 +120,11 @@ fn pixels(image: &CGImage) -> Result<Bitmap> {
     Ok(Bitmap { width: width as u32, height: height as u32, rgba })
 }
 
-pub fn capture(area: Option<Rect>) -> Result<Bitmap> {
-    if !allowed() {
+pub fn capture(server: Server, area: Option<Rect>) -> Result<Bitmap> {
+    if !allowed(server) {
         return Err(need());
     }
-    let content = content()?;
+    let content = content(server)?;
     // SAFETY: a plain getter.
     let displays = unsafe { content.displays() };
     let frames: Vec<(Retained<SCDisplay>, Rect, f64)> = displays
@@ -135,7 +136,7 @@ pub fn capture(area: Option<Rect>) -> Result<Bitmap> {
             (
                 d,
                 Rect { x: b.origin.x as i64, y: b.origin.y as i64, w: b.size.width as i64, h: b.size.height as i64 },
-                scale(id),
+                scale(server, id),
             )
         })
         .collect();
@@ -179,11 +180,12 @@ mod tests {
 
     #[test]
     fn capture_works_or_names_the_permission() {
-        match capture(Some(Rect { x: 0, y: 0, w: 10, h: 10 })) {
+        let server = Server::for_a_test();
+        match capture(server, Some(Rect { x: 0, y: 0, w: 10, h: 10 })) {
             Ok(picture) => {
                 assert!(picture.width >= 10 && picture.rgba.len() == (picture.width * picture.height * 4) as usize)
             }
-            Err(Failure::Permission(why)) => assert!(!allowed() || why.contains("Screen"), "{why}"),
+            Err(Failure::Permission(why)) => assert!(!allowed(server) || why.contains("Screen"), "{why}"),
             Err(other) => panic!("{other}"),
         }
     }

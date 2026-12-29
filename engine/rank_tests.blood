@@ -78,6 +78,9 @@ test "keywords rank below the title" {
     assert score("brow", "Firefox", "web browser internet") < word
     assert score("rowse", "Firefox", "web browser internet") == 0
     assert score("firefox web", "Firefox", "web browser internet") > 0
+    // A second word is there from its first letter on, and one letter alone is not enough.
+    for q in ["internet", "internet b", "internet br", "internet browser"] { assert score(q, "Firefox", "web browser internet") > 0 }
+    assert score("b", "Firefox", "web browser internet") == 0
 }
 
 test "accents and scripts" {
@@ -141,12 +144,14 @@ priv fn random_text(mut t: std.Tape, most: u64) -> str {
 
 test "typing more never brings back what was refused" (seed: u64, mut t: std.Tape) {
     for _n in 0u64..60 {
-        let title = random_text(mut t, 40)
+        let title = random_text(mut t, 100)
+        let words = random_text(mut t, 20)
         let q = random_text(mut t, 7)
         let longer = "$q${random_text(mut t, 4)}"
         let a = compile(q)
         let b = compile(longer)
         if a.narrows_to(b) && b.score(title, "") > 0 { assert a.score(title, "") > 0 }
+        if a.phrase.len() > 1 && a.narrows_to(b) && b.score(title, words) > 0 { std.test.assert_msg(a.score(title, words) > 0, "'$longer' finds '$title' ('$words'), '$q' does not") }
         assert seed == seed
     }
 }

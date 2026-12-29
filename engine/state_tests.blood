@@ -6,3 +6,34 @@ pub fn lose(move held: Held) {
     std.sync.Shared.release(move files)
     std.sync.Shared.release(move lists)
 }
+
+test "a list made from an older one never takes the place of a newer one" {
+    provide { std.sys.Host } {
+        let dir = "${std.sys.temp_dir()}/bloodshed-race-${std.os.current_pid()}"
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let h = open(dir, false)
+        defer close(h)
+        // A walk begins; meanwhile the shell tells of a new file; then the walk ends.
+        let from = serial_of(h)
+        assert ingest(h, 2, 1, [bloodshed.wire.Record { key: "/home/new.txt", title: "" }])
+        assert !put_files(h, from, bloodshed.files.empty())
+        assert count(h) == 1
+        assert put_files(h, serial_of(h), bloodshed.files.empty()) && count(h) == 0
+        // Without an engine there is nothing to put, and nothing to try again.
+        assert put_files(0, 1, bloodshed.files.empty())
+    }
+}
+
+priv fn serial_of(h: u64) -> u64 needs { std.sys.Fs, std.sys.Random } {
+    let .Some(held) = take(h) else { return 0 }
+    let serial = held.serial
+    give(h, move held)
+    serial
+}
+
+priv fn count(h: u64) -> u64 needs { std.sys.Fs, std.sys.Random } {
+    let .Some(held) = take(h) else { return 0 }
+    let n = std.sync.Shared.with(held.files) { f => f.len() }
+    give(h, move held)
+    n
+}

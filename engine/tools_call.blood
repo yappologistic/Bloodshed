@@ -89,12 +89,14 @@ priv fn answer_call(mut s: State, name: str, v: std.json.Value, now_ms: u64) -> 
         "text.run" => text_run(s, v, now_ms),
         "qr" => qr_json(v)?,
         "color.formats" => formats_json(v)?,
-        "rename.plan" => rename_json(s, v, now_ms, false)?,
-        "rename.steps" => rename_json(s, v, now_ms, true)?,
+        "rename.plan" => rename_json(s, v, now_ms)?,
         "layout.zones" => zones_json(s),
         "layout.rect" => rect_json(s, v)?,
-        "hosts.parse" => hosts_json(v),
-        "hosts.write" => hosts_text(v)?,
+        "hosts.parse" => {
+            s.hosts = bloodshed.store.text_or(v, "text", "")
+            std.json.encode(bloodshed.hosts.parse(s.hosts))
+        },
+        "hosts.write" => hosts_text(s, v.encode())?,
         _ => return .None,
     }
     .Some(body)
@@ -338,21 +340,8 @@ priv fn texts(v: std.json.Value, name: str) -> Vec<str> {
     out
 }
 
-priv fn put_moves(mut w: std.json.Writer, name: str, moves: Vec<bloodshed.rename.Move>) {
-    w.key(name)
-    w.begin_array()
-    for m in moves {
-        w.begin_object()
-        w.field_str("from", m.from)
-        w.field_str("to", m.to)
-        w.end_object()
-    }
-    w.end_array()
-}
-
-/// `rename.plan` shows what every name becomes; `rename.steps` gives the moves in a safe order and
-/// the ones that take them back.
-priv fn rename_json(s: State, v: std.json.Value, now_ms: u64, steps: bool) -> str fails { Refusal } {
+/// What every name would become, and what is wrong with it.
+priv fn rename_json(s: State, v: std.json.Value, now_ms: u64) -> str fails { Refusal } {
     let r = std.json.Value.Null
     if v.get_view("rules") is .Some(given) { r = given.to_owned() }
     let day = std.i64.div_floor((now_ms / 1000).to_i64() + s.tz_offset_min * 60, 86400)
@@ -364,34 +353,10 @@ priv fn rename_json(s: State, v: std.json.Value, now_ms: u64, steps: bool) -> st
         prefix: bloodshed.store.text_or(r, "prefix", ""),
         suffix: bloodshed.store.text_or(r, "suffix", ""),
         number: bloodshed.store.flag_or(r, "number", false),
-        start: bloodshed.store.number_or(r, "start", 1),
-        step: bloodshed.store.number_or(r, "step", 1),
-        digits: bloodshed.store.number_or(r, "digits", 0),
         date: std.time.format_date(std.time.civil_from_days(day)),
-        extension: bloodshed.store.flag_or(r, "extension", false),
-        windows: bloodshed.store.flag_or(r, "windows", std.os.target() == .Windows),
+        windows: std.os.target() == .Windows,
     }
-    let taken = texts(v, "taken")
-    let plan = try { bloodshed.rename.plan(texts(v, "names"), rules, taken)? } catch { bloodshed.rename.BadPattern { message } => fail Refusal { code: "invalid", message } }
-    let w = std.json.Writer.new()
-    if steps {
-        let made = bloodshed.rename.steps(plan, taken)
-        w.begin_object()
-        put_moves(mut w, "do", made.go)
-        put_moves(mut w, "undo", made.undo)
-        w.end_object()
-        return w.finish()
-    }
-    w.begin_array()
-    for p in plan {
-        w.begin_object()
-        w.field_str("from", p.from)
-        w.field_str("to", p.to)
-        if p.problem is .Some(why) { w.field_str("problem", why) }
-        w.end_object()
-    }
-    w.end_array()
-    w.finish()
+    std.json.encode(try { bloodshed.rename.plan(texts(v, "names"), rules)? } catch { bloodshed.rename.BadPattern { message } => fail Refusal { code: "invalid", message } })
 }
 
 // Windows.
@@ -474,35 +439,16 @@ priv fn rect_json(s: State, v: std.json.Value) -> str fails { Refusal } {
 
 // Hosts.
 
-priv fn hosts_json(v: std.json.Value) -> str {
-    let w = std.json.Writer.new()
-    w.begin_array()
-    for r in bloodshed.hosts.parse(bloodshed.store.text_or(v, "text", "")) {
-        w.begin_object()
-        w.field_bool("on", r.on)
-        w.field_str("ip", r.ip)
-        w.field_str("names", r.names)
-        w.field_str("comment", r.comment)
-        if r.raw is .Some(line) { w.field_str("raw", line) }
-        w.end_object()
-    }
-    w.end_array()
-    w.finish()
+@derive(std.Json)
+priv struct HostRows { rows: Vec<bloodshed.hosts.Row> }
+
+priv fn hosts_text(s: State, json: str) -> str fails { Refusal } {
+    let r = (try std.json.decode<HostRows>(json)).ok() ?? fail bad("There are no rows to write")
+    // Writing an empty file over the system's would cut it off from itself.
+    if r.rows.is_empty() { fail bad("There are no rows to write") }
+    let text = try { bloodshed.hosts.write(r.rows, s.hosts)? } catch { bloodshed.hosts.Invalid { message } => fail Refusal { code: "invalid", message } }
+    std.json.encode(HostText { text })
 }
 
-priv fn hosts_text(v: std.json.Value) -> str fails { Refusal } {
-    let .Some(list) = v.get_view("rows") else { fail bad("There are no rows to write") }
-    // Writing an empty file over the system's would cut it off from itself.
-    if !list.is_array() || list.len() == 0 { fail bad("There are no rows to write") }
-    let rows: Vec<bloodshed.hosts.Row> = []
-    for i in 0..list.len() {
-        let .Some(x) = list.at_view(i) else { continue }
-        rows.push(bloodshed.hosts.Row { on: bloodshed.store.flag_or(x, "on", false), ip: bloodshed.store.text_or(x, "ip", ""), names: bloodshed.store.text_or(x, "names", ""), comment: bloodshed.store.text_or(x, "comment", ""), raw: bloodshed.store.text_field(x, "raw") })
-    }
-    let text = try { bloodshed.hosts.write(rows)? } catch { bloodshed.hosts.Invalid { message } => fail Refusal { code: "invalid", message } }
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("text", text)
-    w.end_object()
-    w.finish()
-}
+@derive(std.Json)
+priv struct HostText { text: str }

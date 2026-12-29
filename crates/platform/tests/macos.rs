@@ -88,7 +88,43 @@ mod mac {
         app.to_str().unwrap().into()
     }
 
+    const FIRST: &str = "BLOODSHED_FIRST_CALL";
+
+    /// In the app, the first thing asked of the window server comes from a worker, while the main
+    /// thread has done nothing but start and handle events. Each call gets a process of its own,
+    /// because whichever came first would open the connection for the rest.
+    fn first_calls() {
+        for call in ["displays", "pointer", "windows", "active", "access", "capture", "move"] {
+            let out = Command::new(std::env::current_exe().unwrap()).env(FIRST, call).output().unwrap();
+            assert!(out.status.success(), "{call}: {}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+        }
+    }
+    fn first(call: String) {
+        let worker = std::thread::spawn(move || {
+            let mac = current();
+            match call.as_str() {
+                "displays" => assert!(!mac.displays().unwrap().is_empty()),
+                "pointer" => _ = mac.pointer().unwrap(),
+                // These may be refused, which is not what this is about.
+                "windows" => _ = mac.windows(),
+                "active" => _ = mac.active_window(),
+                "access" => _ = mac.has_access(Access::Screen),
+                "capture" => _ = mac.capture(None),
+                // Of a window that is not there: nothing may be typed into whatever is in front.
+                _ => assert!(mac.move_window("mac:1:1", Rect { x: 0, y: 0, w: 9, h: 9 }).is_err()),
+            }
+        });
+        assert!(wait(20, || worker.is_finished()), "no answer");
+        worker.join().unwrap();
+    }
+
     pub fn run() {
+        if let Ok(call) = std::env::var(FIRST) {
+            return first(call);
+        }
+        let began = Instant::now();
+        first_calls();
+        println!("first calls: ok in {:?}", began.elapsed());
         let home = tempfile::tempdir().unwrap();
         // The system reports real paths, and the temporary folder is behind a link.
         let home = home.path().canonicalize().unwrap();
@@ -277,6 +313,27 @@ mod mac {
         assert!(mac.focus_window("mac:1:1").is_err() && mac.window_frame("nonsense").is_err());
     }
 
+    /// The text where the keyboard is, read as a screen reader would: that needs the permission this
+    /// test already has, where asking the app itself would need another.
+    fn typed() -> Option<String> {
+        use objc2_application_services::{AXError, AXUIElement};
+        use objc2_core_foundation::{CFRetained, CFString, CFType};
+        use std::ptr::NonNull;
+        let get = |from: &AXUIElement, name: &'static str| {
+            let mut value: *const CFType = std::ptr::null();
+            // SAFETY: `value` is written only on success, and then owned by us.
+            unsafe {
+                let error = from.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut value));
+                let value = NonNull::new(value.cast_mut()).filter(|_| error == AXError::Success)?;
+                Some(CFRetained::from_raw(value))
+            }
+        };
+        // SAFETY: plain creation.
+        let focus = get(&*unsafe { AXUIElement::new_system_wide() }, "AXFocusedUIElement")?;
+        let text = get(&*focus.downcast::<AXUIElement>().ok()?, "AXValue")?;
+        Some(text.downcast::<CFString>().ok()?.to_string())
+    }
+
     fn paste(mac: &dyn Platform, home: &Path) {
         if !mac.has_access(Access::Control) {
             return println!("  no permission to press keys");
@@ -290,11 +347,9 @@ mod mac {
         std::io::Write::write_all(&mut copy.stdin.take().unwrap(), b"pasted by the test").unwrap();
         copy.wait().unwrap();
         mac.paste().unwrap();
-        let ask = "tell application id \"com.apple.TextEdit\" to get text of document \"third page.txt\"";
-        if Command::new("osascript").args(["-e", ask]).output().is_ok_and(|o| !o.status.success()) {
-            return println!("  pressed, but no permission to read the result");
-        }
-        assert!(wait(10, || output("osascript", &["-e", ask]) == "pasted by the test"), "the text did not arrive");
+        let arrives =
+            |text: &str| assert!(wait(10, || typed().as_deref() == Some(text)), "{:?} is not {text:?}", typed());
+        arrives("pasted by the test");
         // Elsewhere, someone may have their own pages open in it.
         if std::env::var_os("CI").is_none() {
             return;
@@ -304,8 +359,7 @@ mod mac {
             mac.focus_window(&window.key).unwrap();
             wait(1, || false);
             mac.paste().unwrap();
-            let twice = "pasted by the test".repeat(2);
-            assert!(wait(10, || output("osascript", &["-e", ask]) == twice), "no text arrived with a Dvorak keyboard");
+            arrives(&"pasted by the test".repeat(2));
             assert!(keyboard::choose("com.apple.keylayout.US"));
         } else {
             println!("  the Dvorak keyboard could not be chosen");
