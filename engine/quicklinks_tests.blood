@@ -4,7 +4,12 @@ priv fn tried(url: str) -> str { try { checked(url)? } catch { bloodshed.setting
 
 test "addresses are completed and checked" {
     for (url, want) in [
-        (" https://x.test/?q={query} ", "https://x.test/?q={query}"), ("example.com/a", "https://example.com/a"), ("localhost:3000/x", "https://localhost:3000/x"), ("mailto:a@b.test", "mailto:a@b.test"), ("Zed://open", "Zed://open"), ("tel:12345", "tel:12345"),
+        (" https://x.test/?q={query} ", "https://x.test/?q={query}"), ("example.com/a", "https://example.com/a"), ("localhost:3000/x", "http://localhost:3000/x"),
+        ("localhost", "http://localhost"), ("LocalHost/a?q={query}", "http://LocalHost/a?q={query}"), ("127.0.0.1:8080", "http://127.0.0.1:8080"), ("127.1.2.3/a", "http://127.1.2.3/a"),
+        ("[::1]:8080/a", "http://[::1]:8080/a"), ("[::1]", "http://[::1]"), ("shop.localhost:3000", "http://shop.localhost:3000"), ("shop.localhost", "http://shop.localhost"),
+        ("https://localhost:3000", "https://localhost:3000"), ("localhost.example.com", "https://localhost.example.com"), ("localhost.example.com:80", "https://localhost.example.com:80"),
+        ("127.example.com", "https://127.example.com"), ("127.0.0.1.example.com", "https://127.0.0.1.example.com"), ("128.0.0.1", "https://128.0.0.1"), ("192.168.1.1:80", "https://192.168.1.1:80"),
+        ("notlocalhost.com", "https://notlocalhost.com"), ("example.com/localhost", "https://example.com/localhost"), ("localhost@example.com", "https://localhost@example.com"), ("localhost:80@example.com", "https://localhost:80@example.com"), ("mailto:a@b.test", "mailto:a@b.test"), ("Zed://open", "Zed://open"), ("tel:12345", "tel:12345"),
     ] {
         if tried(url) != want { std.test.fail_msg("$url -> ${tried(url)}") }
         assert tried(url) == want

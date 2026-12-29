@@ -125,6 +125,8 @@ pub fn Effect.toast(title: str, body: str) -> Effect { Effect { kind: 13, a: tit
 pub fn Effect.reveal(path: str) -> Effect { Effect { kind: 14, a: path.clone() } }
 /// Puts a stored clip, pictures included, on the clipboard and pastes nothing.
 pub fn Effect.copy_clip(key: str) -> Effect { Effect { kind: 17, a: key.clone() } }
+/// Asks the shell to run the action again, with `\x1fclipboard\x1f` and the text on the clipboard.
+pub fn Effect.read_clipboard() -> Effect { Effect.system("read-clipboard") }
 /// The engine changed a setting by itself. The app reads them all again and wears what they say.
 pub fn Effect.settings_changed() -> Effect { Effect.system("settings-changed") }
 pub fn Effect.hide() -> Effect { Effect { kind: 15 } }

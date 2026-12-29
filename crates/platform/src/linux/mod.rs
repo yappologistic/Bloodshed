@@ -47,6 +47,12 @@ pub fn welcome(top: Option<f64>) {
     }
 }
 
+pub fn place_next(to: Rect) {
+    if Env::read().x11_window {
+        _ = x11::place_next(to);
+    }
+}
+
 pub fn show_nothing_undrawn() -> Result<()> {
     if Env::read().x11_window { x11_backdrop::clear() } else { Ok(()) }
 }

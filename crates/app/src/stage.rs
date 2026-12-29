@@ -165,6 +165,13 @@ pub fn shot(s: &mut State, shot: Shot, tx: &mut Tx) {
         .physical_size((w, h))
         .linux(|l| l.skip_taskbar(true))
         .windows(|o| o.skip_taskbar(true));
+    // Some X11 window managers give it no keyboard until it asks, and Escape goes to the app behind.
+    #[cfg(target_os = "linux")]
+    crate::host::aside("keyboard", bloodshed_platform::claim_keyboard);
+    #[cfg(target_os = "linux")]
+    crate::host::aside("overlay", move || {
+        bloodshed_platform::place_next(bloodshed_engine::Rect { w: w.into(), h: h.into(), ..frame });
+    });
     tx.open_shared_window(
         SharedWindowSpec::new(WINDOW, "Bloodshed", (frame.w as f32, frame.h as f32), view).options(options).on_key(key),
     );

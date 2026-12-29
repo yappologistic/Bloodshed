@@ -166,7 +166,8 @@ pub fn tick(s: &mut State, tx: &mut Tx) -> bool {
 fn ring(s: &mut State, t: &Timer, tx: &mut Tx) {
     let title = if t.label.is_empty() { "Time is up".to_owned() } else { format!("Time is up: {}", t.label) };
     let body = format!("{} have passed.", clock::span(t.total, false));
-    crate::host::notify("bloodshed.timer", &title, &body, true);
+    // Its own, or the next one to ring would take its place before anybody saw it.
+    crate::host::notify(&format!("bloodshed.timer.{}", t.ends.unwrap_or_default()), &title, &body, true);
     s.tell(title, body, tx);
 }
 

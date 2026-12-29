@@ -91,6 +91,7 @@ fn windows_monitors_pixels_and_keys_on_a_real_server() {
     editor(&conn, screen);
     keyboard(&conn, screen);
     undrawn(&conn, screen);
+    overlay(&conn, screen);
     hotkeys(&conn, screen);
 
     drop(_clock);
@@ -290,6 +291,31 @@ fn keyboard(conn: &impl Connection, screen: usize) {
     assert_eq!(conn.query_keymap().unwrap().reply().unwrap().keys, [0; 32], "no key is stuck");
     close(ours);
     close(other);
+}
+
+/// The next window of ours goes where it should, wherever the window manager put it, and one that is
+/// there already is left alone.
+fn overlay(conn: &impl Connection, screen: usize) {
+    let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+    let ours = window(conn, screen, "Overlay", (730, 410, 300, 200));
+    conn.change_property32(PropMode::REPLACE, ours, atom("_NET_WM_PID"), AtomEnum::CARDINAL, &[std::process::id()])
+        .unwrap();
+    // Without a border, as the real one.
+    let motif = atom("_MOTIF_WM_HINTS");
+    conn.change_property32(PropMode::REPLACE, ours, motif, motif, &[2, 0, 0, 0, 0]).unwrap();
+    conn.map_window(ours).unwrap();
+    conn.sync().unwrap();
+    let key = format!("x11:{ours:x}");
+    let place = || current().window_frame(&key).ok();
+    let first = wait("the window", || place().filter(|now| (now.w, now.h) == (300, 200)));
+    let to = Rect { x: 730, y: 410, w: 300, h: 200 };
+    assert_ne!(first, to, "the window manager chose another place");
+    bloodshed_platform::place_next(to);
+    wait("the window at its place", || place().filter(|now| *now == to));
+    bloodshed_platform::place_next(to);
+    assert_eq!(place(), Some(to));
+    conn.destroy_window(ours).unwrap();
+    conn.sync().unwrap();
 }
 
 /// A window of ours that has drawn nothing yet shows what was there before it.

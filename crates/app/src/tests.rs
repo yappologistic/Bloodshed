@@ -578,6 +578,39 @@ fn a_snap_is_told_the_work_area() {
     assert_eq!(p.said(), [r#"act 5 1 {"h":1050,"w":1920,"x":0,"y":30}"#, "move w1 0,30 960x1050"]);
 }
 
+/// Our own window stays in front for a moment after it was told to go.
+#[test]
+fn window_commands_wait_for_the_window_underneath() {
+    use crate::scenes::machine::{BESIDE, FRONT, LINGERS, front};
+    for (beside, zone) in [(false, "move w1 0,30 960x1050"), (true, "move w1 1920,100 500x800")] {
+        let mut p = Play::new();
+        BESIDE.set(beside);
+        p.open("zones");
+        LINGERS.set(4);
+        p.press("enter");
+        assert_eq!(p.said(), [zone]);
+        assert!(!p.see(|s| s.visible));
+        LINGERS.set(4);
+        p.rt.update(|s, tx| {
+            s.show(None, tx);
+            crate::effects::perform(s, vec![Effect::System("always-on-top".into())], None, false, tx);
+        });
+        p.run(0.1);
+        assert_eq!(p.said(), ["top w1 true"]);
+    }
+
+    // What was in front when ours opened helps only where nobody tells what is in front now.
+    let refused = bloodshed_platform::Failure::Unsupported("Nobody tells.".into());
+    for (now, moved) in [(Ok(Some(front())), "w1"), (Err(refused), "before"), (Ok(None), "before")] {
+        let mut p = Play::new();
+        p.open("zones");
+        p.rt.update(|s, _| s.under = Some(bloodshed_engine::Record { key: "before".into(), ..front() }));
+        FRONT.set(now);
+        p.press("enter");
+        assert_eq!(p.said(), [format!("move {moved} 0,30 960x1050")]);
+    }
+}
+
 #[test]
 fn a_failure_is_said_and_escape_puts_it_away() {
     let mut p = Play::new();
@@ -1186,4 +1219,51 @@ fn a_copied_picture_is_kept_whole_or_not_at_all() {
         assert_eq!(keep(&two), (true, false), "and once there is room again, it is kept");
         assert_eq!(std::fs::read(place(&two, "png")).unwrap(), two);
     }
+}
+
+/// Answers what the window asked of the clipboard, and says how often it asked.
+fn clipboard_holds(p: &mut Play, content: &rune::ClipboardContent) -> usize {
+    let asked = p.rt.take_clipboard_read_requests();
+    for ask in &asked {
+        p.rt.complete_clipboard_read(ask.id, content.clone());
+    }
+    p.run(0.2);
+    asked.len()
+}
+
+#[test]
+fn a_snippet_gets_what_is_on_the_clipboard_now() {
+    let mut p = Play::new();
+    p.rt.update(|s, _| crate::effects::act(s, 1, 9, 0));
+    p.run(0.2);
+    assert_eq!(p.rt.take_clipboard_read_requests().len(), 0, "nothing is read for a snippet that does not ask");
+    for (content, text) in [
+        (rune::ClipboardContent::new("live"), "live"),
+        (rune::ClipboardContent::new("").with_files([std::path::PathBuf::from("/a/b.txt")]), "/a/b.txt"),
+    ] {
+        let mut p = Play::new();
+        p.rt.update(|s, _| crate::effects::act(s, 1, 8, 0));
+        p.run(0.1);
+        assert!(!p.said().contains(&"paste 0".to_owned()), "it waits for the text");
+        assert_eq!(clipboard_holds(&mut p, &content), 1);
+        assert_eq!(p.said(), [format!("act 1 8 \u{1f}clipboard\u{1f}{text}"), "paste 0".to_owned()]);
+        // The copy made for the paste is no copy of the user's: it stays out of the history.
+        for (copy, kept) in [(format!("<{text}>"), false), (format!("<{text}>\r"), false), ("another".to_owned(), true)]
+        {
+            p.rt.update(move |s, _| crate::clip::keep(s, &rune::ClipboardContent::new(copy)));
+            p.run(0.1);
+            assert_eq!(p.said().iter().any(|l| l.starts_with("clip ")), kept);
+        }
+    }
+}
+
+#[test]
+fn a_snippet_says_so_when_the_clipboard_has_no_text() {
+    let mut p = Play::new();
+    p.rt.update(|s, _| crate::effects::act(s, 1, 8, 0));
+    p.run(0.1);
+    p.said();
+    assert_eq!(clipboard_holds(&mut p, &rune::ClipboardContent::default()), 1);
+    assert_eq!(p.said(), [""; 0], "nothing is pasted");
+    assert!(p.see(|s| s.visible && s.toast.as_ref().is_some_and(|t| t.title.contains("clipboard"))));
 }

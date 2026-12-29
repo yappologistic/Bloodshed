@@ -149,11 +149,6 @@ pub fn find(clips: Vec<Clip>, key: str) -> Option<Clip> {
     .None
 }
 
-/// The newest text on the clipboard, for snippets that ask for it.
-pub fn newest_text(clips: Vec<Clip>) -> str {
-    if !clips.is_empty() && clips[0].kind != "image" { clips[0].text.clone() } else { "" }
-}
-
 /// `3 min ago`, `yesterday`, `12 days ago`.
 pub fn ago(stamp: u64, now_ms: u64) -> str {
     if stamp >= now_ms { return "now" }

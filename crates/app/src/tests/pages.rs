@@ -353,3 +353,44 @@ fn a_snippet_and_a_quicklink_open_with_what_is_in_them() {
     drop(real);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_alias_typed_before_going_to_another_tab_is_kept() {
+    for by_hand in [true, false] {
+        let mut p = Play::new();
+        p.rt.update(|s, tx| _ = s.open_view("settings", "hotkeys", tx));
+        p.run(0.1);
+        let command = p.see(|s| s.commands[0].key.clone());
+        p.click(&format!("alias-{command}"));
+        p.type_in("zq");
+        if by_hand {
+            p.click("tab-clipboard");
+        } else {
+            let mut next = event("ctrl+a");
+            next.key = Key::PageDown;
+            p.rt.key(next);
+            p.run(0.05);
+        }
+        assert_eq!(p.see(|s| s.settings.aliases.get(&command).cloned()).as_deref(), Some("zq"), "{by_hand}");
+    }
+}
+
+#[test]
+fn the_notes_are_read_again_after_an_import() {
+    let mut p = Play::new();
+    p.open("notes");
+    // The import brings a newer text for this one, and one more.
+    p.rt.update(|s, _| {
+        let Page::Notes(p) = s.page_mut() else { panic!() };
+        p.notes.pop();
+        (p.notes[0].text, p.body.text) = ("old".into(), "old".into());
+    });
+    p.rt.update(|s, tx| _ = s.open_view("settings", "backup", tx));
+    p.run(0.1);
+    p.rt.update(|s, tx| views::answer(s, Slot::Imported, 0, Ok(json!({ "notes": 2 })), tx));
+    p.run(0.1);
+    p.press("escape").type_in("zq");
+    let (n, text) =
+        p.see(|s| if let Page::Notes(p) = s.page() { (p.notes.len(), p.body.text.clone()) } else { panic!() });
+    assert!(n == 3 && text.contains("candles") && text.contains("zq"), "{n} notes, and in this one: {text}");
+}

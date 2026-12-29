@@ -207,6 +207,10 @@ pub struct State {
     pub under: Option<Record>,
     /// When the action under way was chosen, and over which window.
     pub aim: Option<(Instant, Option<Record>)>,
+    /// The row and action the engine was given the text on the clipboard for.
+    pub live: Option<(u64, u16)>,
+    /// The hash of a copy that is not the user's own, and stays out of the history.
+    pub unkept: Option<String>,
     /// Why this desktop does not tell which app is in front, if it does not.
     pub front_hidden: Option<String>,
     /// The last key, on the app clock.
@@ -298,6 +302,8 @@ impl State {
             leaving: false,
             under: None,
             aim: None,
+            live: None,
+            unkept: None,
             front_hidden: None,
             touched: 0.0,
             files_seen: None,
@@ -786,7 +792,11 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
     match news {
         News::Rows { seq, rows } => crate::views::list::land(s, seq, rows, tx),
         News::Effects { row, action, agreed, effects } => match effects {
-            Ok(effects) => crate::effects::perform(s, effects, Some((row, action)), agreed, tx),
+            Ok(effects) if crate::clip::asked_for(&effects) => crate::clip::live(row, action, tx),
+            Ok(effects) => {
+                crate::clip::answered(s, (row, action), &effects);
+                crate::effects::perform(s, effects, Some((row, action)), agreed, tx);
+            }
             Err(why) => s.complain("That did not work", why, tx),
         },
         News::Reply { slot, seq, value } => crate::views::answer(s, slot, seq, value, tx),

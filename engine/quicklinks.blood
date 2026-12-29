@@ -1,7 +1,17 @@
 /// Addresses with a gap to fill: `https://example.com/search?q={query}`.
 namespace bloodshed.quicklinks
 
-/// Checks an address as it was typed and completes it: `example.com` becomes `https://example.com`.
+/// Whether an address without a scheme is on this computer, where hardly anything speaks https.
+priv fn is_here(s: str) -> bool {
+    let host = std.text.ascii_lower_str(bloodshed.tools.part(s, 0, std.text.skip_bytes(s, 0, { b => b != '/' && b != '?' && b != '#' })))
+    if host == "[::1]" || host.starts_with("[::1]:") { return true }
+    let name = bloodshed.tools.part(host, 0, std.text.find(host, ":") ?? host.len())
+    let numbers = std.text.skip_bytes(name, 0, { b => std.text.is_ascii_digit(b) || b == '.' }) == name.len()
+    !host.contains("@") && (name == "localhost" || name.ends_with(".localhost") || numbers && name.starts_with("127."))
+}
+
+/// Checks an address as it was typed and completes it: `example.com` becomes `https://example.com`,
+/// and `localhost:3000` becomes `http://localhost:3000`, as in a browser.
 ///
 /// Addresses that run code in the browser are refused, and so are files, which may be programs. An
 /// import from someone else must not be able to plant one.
@@ -15,10 +25,11 @@ pub fn checked(url: str) -> str fails { bloodshed.settings.Invalid } {
     // `localhost:3000` has a port, not a scheme.
     let port = !scheme.is_empty() && rest.len() > 1 && std.text.is_ascii_digit(rest.byte(1))
     if scheme.is_empty() || port && scheme != "tel" && scheme != "sms" {
-        if s.starts_with("/") || s.starts_with("{") || s.contains(" ") || !s.contains(".") && !port {
+        let here = is_here(s)
+        if s.starts_with("/") || s.starts_with("{") || s.contains(" ") || !s.contains(".") && !port && !here {
             fail bloodshed.settings.Invalid { message: "This is not an address. Try https://example.com/search?q={query}" }
         }
-        return "https://$s"
+        return if here { "http://$s" } else { "https://$s" }
     }
     if bloodshed.dates.one_of(scheme, "javascript|data|vbscript|blob|file") {
         fail bloodshed.settings.Invalid { message: "Addresses that start with $scheme: can run code, so they are not allowed" }

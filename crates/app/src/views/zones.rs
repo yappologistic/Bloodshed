@@ -4,7 +4,7 @@ use crate::api::Zone;
 use crate::look::{self, Press, ink};
 use crate::state::{Page, State, field, refill};
 use crate::ui;
-use bloodshed_engine::{Effect, Rect};
+use bloodshed_engine::Rect;
 use rune::{El, Key, KeyEvent, Phase, TextEdit, Tx, col, el, row, text};
 
 pub struct ZonesPage {
@@ -92,12 +92,9 @@ fn keep(s: &mut State, tx: &mut Tx) {
     s.change(tx, |set| set.zones = zones);
 }
 
-fn apply(s: &mut State, tx: &mut Tx) {
+fn apply(s: &mut State) {
     let Some(z) = page(s).map(|p| p.zones[p.sel].clone()) else { return };
-    let Some(work) = s.displays.iter().find(|d| d.primary).or(s.displays.first()).map(|d| d.work_area) else {
-        return s.complain("The size of the screen is not known", "", tx);
-    };
-    crate::effects::perform(s, vec![Effect::MoveWindow(String::new(), place(&z, work))], None, false, tx);
+    crate::effects::move_underneath(s, move |work| place(&z, work));
 }
 
 pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -150,7 +147,7 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         // On a button it presses that.
         (Key::Enter, _) if tx.focused().is_some_and(|k| k.contains("preset-")) => return false,
-        (Key::Enter, _) if !tx.key_repeat() => apply(s, tx),
+        (Key::Enter, _) if !tx.key_repeat() => apply(s),
         _ => return false,
     }
     true

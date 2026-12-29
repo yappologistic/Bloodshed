@@ -4,17 +4,25 @@ bloodshed \- a launcher and desktop toolkit
 .SH SYNOPSIS
 .B bloodshed
 .br
+.B bloodshed \-\-background
+.br
 .B bloodshed \-\-version
 .br
 .B bloodshed ctl
-.BR show | hide | quit
+.BR show | hide | toggle | quit
 .br
 .B bloodshed ctl query
 .I text
+.br
+.B bloodshed ctl run
+.I command
 .SH DESCRIPTION
 Without arguments,
 .B bloodshed
 starts and waits for its key. If it is already running, it opens the search field.
+.PP
+.B bloodshed \-\-background
+starts without showing the window, as at login.
 .PP
 .B bloodshed ctl
 talks to the running app, so a window manager or a script can bind it to anything.
@@ -25,10 +33,17 @@ Open the search field.
 .B hide
 Close it.
 .TP
+.B toggle
+Open or close it. Bind this to a key where the desktop lets no app take one.
+.TP
 .BI query " text"
 Print the results for
 .IR text ,
 one per line.
+.TP
+.BI run " command"
+Run a command by its short name, such as
+.BR clipboard ", " settings " or " snap-left-half .
 .TP
 .B quit
 End the app.

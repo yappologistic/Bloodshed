@@ -104,6 +104,10 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
         }
         (Slot::Imported, Ok(v)) => {
             s.call(Slot::Settings, api::name::SETTINGS_GET, json!({}));
+            // Notes left open under this page would be saved over the ones that came.
+            if let Some(at) = s.stack.iter().position(|p| matches!(p, Page::Notes(_))) {
+                s.stack[at] = Page::Notes(Box::new(super::notes::NotesPage::new(s)));
+            }
             let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
             let mut said = format!(
                 "{}, {} and {}",
@@ -239,6 +243,7 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus(format!("skin-{}", next.key()), true);
         }
         Key::PageDown | Key::PageUp if ev.mods.cmd => {
+            close_alias(s, tx);
             let Some(Page::Settings(p)) = s.stack.last_mut() else { return false };
             let (at, n) = (TABS.iter().position(|t| t.0 == p.tab).unwrap_or(0), TABS.len());
             turn(p, TABS[(at + if ev.key == Key::PageDown { 1 } else { n - 1 }) % n].0, &s.frame);
@@ -346,7 +351,8 @@ pub fn draw(s: &State, p: &SettingsPage) -> El {
             .a11y_selected(on)
             .label(name)
             .focusable(true)
-            .on_press(move |s: &mut State, _: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                close_alias(s, tx);
                 if let Some(Page::Settings(p)) = s.stack.last_mut() {
                     turn(p, tab, &s.frame);
                 }

@@ -23,7 +23,13 @@ case $prefix in /*) ;; *) prefix=$PWD/$prefix ;; esac
   chmod "$mode" "$prefix/$file"
 done
 if [ -n "$remove" ]; then
-  echo "Removed Bloodshed from $prefix. Your settings are still in ~/.config/bloodshed, the clipboard history and notes in ~/.local/share/bloodshed."
+  # What starts at login names the file with every link followed. Another copy keeps its entry.
+  bin=$(cd "$prefix/bin" 2>/dev/null && pwd -P) || bin=$prefix/bin
+  login=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/io.github.yappologistic.Bloodshed.desktop
+  if grep -qF -e "Exec=$bin/bloodshed " -e "Exec=\"$bin/bloodshed\"" -e "Exec=\"$bin/bloodshed (deleted)\"" "$login" 2>/dev/null; then
+    rm -f "$login"
+  fi
+  echo "Removed Bloodshed from $prefix. Your settings, clipboard history and notes are still in ${XDG_DATA_HOME:-$HOME/.local/share}/bloodshed, your scripts in ${XDG_CONFIG_HOME:-$HOME/.config}/bloodshed."
   exit 0
 fi
 # ~/.local/bin is not on every desktop's path, so the menu entry names the file in full.

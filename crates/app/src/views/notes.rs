@@ -162,7 +162,8 @@ fn listed(s: &mut State, mut notes: Vec<Note>) {
             None => notes.insert(0, own.clone()),
         }
     }
-    let Some(p) = page(s) else { return };
+    // Another page may lie on top while the answer comes. There is one of these at most.
+    let Some(p) = s.stack.iter_mut().find_map(|p| if let Page::Notes(p) = p { Some(p) } else { None }) else { return };
     let open = p.notes.get(p.sel).map(|n| n.id);
     p.sel = notes.iter().position(|n| Some(n.id) == open).unwrap_or(0);
     p.notes = notes;

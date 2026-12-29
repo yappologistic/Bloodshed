@@ -298,6 +298,8 @@ priv const REVEAL: u16 = 7
 priv const CONVERT: u16 = 8
 priv const CLEAR: u16 = 9
 priv const YES: str = "yes"
+/// What the shell puts before the text it found on the clipboard.
+priv const LIVE: str = "\u{1f}clipboard\u{1f}"
 
 priv fn oops(message: str) -> Vec<bloodshed.wire.Effect> { [bloodshed.wire.Effect.toast("That did not work", message)] }
 
@@ -318,11 +320,14 @@ priv fn act_on_item(mut s: State, shelf: Shelf, row_key: str, action: u16, arg: 
     let (key, typed) = bloodshed.snippets.unkeyed(row_key)
     let .Some(item) = s.items(shelf).find({ i => i.key == key }) else { return oops("It is no longer there") }
     let link = shelf == .Quicklinks
+    // The history may be off, or have left out the last copy, so only the shell knows what is there now.
+    let live = arg.starts_with(LIVE)
+    if !live && (action == PASTE || action == COPY) && bloodshed.snippets.wants_clipboard(item.body) { return [bloodshed.wire.Effect.read_clipboard()] }
     let c = bloodshed.snippets.Context {
         now_ms,
         tz_offset_min: s.tz_offset_min,
-        clipboard: bloodshed.clip.newest_text(s.clips),
-        argument: if typed.is_empty() { arg.clone() } else { typed },
+        clipboard: if live { part(arg, LIVE.len(), arg.len()) } else { "" },
+        argument: if typed.is_empty() && !live { arg.clone() } else { typed },
         uuid: (try bloodshed.text.run("uuid.v4", "", now_ms, 0)).ok() ?? "",
     }
     let e = bloodshed.snippets.expand(item.body, c, link)

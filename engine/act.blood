@@ -38,7 +38,7 @@ pub fn act(mut held: bloodshed.state.Held, id: u64, action: u16, arg: str, now_m
 }
 
 priv fn asks(effects: Vec<bloodshed.wire.Effect>) -> bool {
-    for e in effects { if e.kind == 16 { return true } }
+    for e in effects { if e.kind == 16 || e.a == "read-clipboard" { return true } }
     effects.is_empty()
 }
 

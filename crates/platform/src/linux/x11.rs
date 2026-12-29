@@ -358,6 +358,25 @@ pub fn welcome(top: Option<f64>) -> Result<()> {
     Ok(())
 }
 
+/// Moves the window of ours that opens next, `to` in size, to `to`, unless it is there already.
+pub fn place_next(to: Rect) -> Result<()> {
+    let (x, me) = (X::open()?, std::process::id());
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        let ours = x.describe(&x.stack()).into_iter().filter(|seen| seen.pid == Some(me)).map(|seen| seen.window);
+        for window in ours {
+            // It may be gone by now, and then it is not the one.
+            match x.frame(window) {
+                Ok(now) if now == to => return Ok(()),
+                Ok(now) if (now.w, now.h) == (to.w, to.h) => return x.put(window, to),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    Ok(())
+}
+
 /// The display the pointer is on.
 fn at_pointer() -> Result<Display> {
     let ((x, y), all) = (pointer()?, crate::shared::arrange(displays()?)?);

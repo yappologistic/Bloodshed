@@ -440,3 +440,25 @@ test "a moment in the other half of the year is told by the clocks of that half"
         assert say(h, "text.run", "{\"id\":\"timestamp\",\"input\":\"2026-07-01 12:00\"}").contains("Seconds       1782900000")
     } }? }
 }
+
+test "a snippet that wants the clipboard is given what is on it now" {
+    provide { std.sys.Host } { with_engine("clipboard") { h, _dir =>
+        give_records(h, 5, [bloodshed.wire.Record { key: "old", title: "an older copy", keywords: "text", stamp: NOW }])
+        for (kind, name, keyword, what) in [("snippet", "Quote", "quo", "\"text\":\"<{clipboard}> {argument}\""), ("snippet", "Plain", "pla", "\"text\":\"clipboard\""), ("quicklink", "Look", "loo", "\"url\":\"https://x.test/?q={ Clipboard }\"")] {
+            assert say(h, "${kind}.save", "{\"name\":\"$name\",\"keyword\":\"$keyword\",$what}").contains("\"ok\"")
+        }
+        let live = "\u{1f}clipboard\u{1f}"
+        let quote = ask(h, 0, "quo Anna")?[0].id
+        for action in [1u32, 2] {
+            assert run(h, quote, action, "")? == [(10, "read-clipboard", "")]
+            for text in ["now & then", "yes", " "] { assert run(h, quote, action, "$live$text")? == [(if action == 1 { 5 } else { 4 }, "<$text> Anna", "")] }
+        }
+        let look = ask(h, 0, "loo")?[0].id
+        assert run(h, look, 1, "")? == [(10, "read-clipboard", "")] && run(h, look, 1, "${live}a b")? == [(2, "https://x.test/?q=a%20b", "")]
+        // Nobody reads the clipboard for a snippet that does not ask, or to edit or delete one that does.
+        assert run(h, ask(h, 0, "pla")?[0].id, 1, "")? == [(5, "clipboard", "")]
+        assert run(h, ask(h, 0, "quo")?[0].id, 3, "")?[0].0 == 12 && run(h, ask(h, 0, "quo")?[0].id, 5, "")?[0].0 == 16
+        // What was on it is not kept.
+        assert !say(h, "settings.export", "{}").contains("now & then") && ask(h, 2, "now & then")?.is_empty()
+    }? }
+}

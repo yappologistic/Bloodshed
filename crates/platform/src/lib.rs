@@ -98,6 +98,13 @@ pub fn claim_keyboard() {
     linux::welcome(None);
 }
 
+/// Moves the window of ours that opens next, `to` in size, to `to`: an X11 window manager may put it on
+/// another display. It waits for the window, so give it a thread of its own.
+#[cfg(target_os = "linux")]
+pub fn place_next(to: Rect) {
+    linux::place_next(to);
+}
+
 /// Keeps our window from appearing as a black box before its first picture, which X11 does without a
 /// compositor. Call it while the window exists and has not been shown.
 pub fn show_nothing_undrawn() -> Result<()> {
