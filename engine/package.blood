@@ -1,0 +1,6 @@
+/// Bloodshed's engine: every decision the app makes, and none of its OS calls.
+Package {
+    name: "bloodshed"
+    version: "1.0.0"
+    ffi: Ffi { symbols: ["bs_*"] }
+}

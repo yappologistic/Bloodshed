@@ -1,0 +1,56 @@
+name: CI
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD_VERSION: 0.0.26
+  CARGO_TERM_COLOR: always
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    if: github.repository == 'yappologistic/Bloodshed'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libxkbcommon-x11-0 libxkbcommon-dev libwayland-dev xvfb openbox imagemagick
+      - name: Blood (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL --proto '=https' https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Engine tests
+        working-directory: engine
+        run: blood check && blood test --all-reaching
+        shell: bash
+      - name: Shell tests
+        run: cargo test --workspace --locked
+      - name: Build
+        run: cargo build --release --locked -p bloodshed

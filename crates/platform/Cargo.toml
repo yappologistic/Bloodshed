@@ -1,0 +1,12 @@
+[package]
+name = "bloodshed-platform"
+description = "What Bloodshed asks of the operating system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bloodshed-engine.workspace = true
+
+[lints]
+workspace = true

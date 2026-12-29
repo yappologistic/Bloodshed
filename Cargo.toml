@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/yappologistic/Bloodshed"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91" }
+bloodshed-engine = { path = "crates/engine" }
+bloodshed-platform = { path = "crates/platform" }
+bloodshed-forge = { path = "crates/forge" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+panic = "abort"

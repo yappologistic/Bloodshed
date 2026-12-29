@@ -1,0 +1,7 @@
+/// The C interface. See `crates/engine` for the caller.
+namespace bloodshed.abi
+
+pub const ABI_VERSION: u32 = 1
+
+@export("bs_abi_version")
+pub fn abi_version() -> u32 { ABI_VERSION }

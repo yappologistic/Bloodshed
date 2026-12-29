@@ -1,0 +1,19 @@
+[package]
+name = "bloodshed"
+description = "A launcher and desktop toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Headless snapshots, scripted input and recording in release builds.
+tooling = ["rune/tooling"]
+
+[dependencies]
+rune.workspace = true
+bloodshed-engine.workspace = true
+bloodshed-forge.workspace = true
+bloodshed-platform.workspace = true
+
+[lints]
+workspace = true
