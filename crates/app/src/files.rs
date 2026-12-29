@@ -30,35 +30,49 @@ pub struct Picture {
     pub height: u32,
 }
 
-/// Renames every pair or none. A swap (`a` to `b`, `b` to `a`) works: all move aside first.
-pub fn rename(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
-    let sources: std::collections::HashSet<&Path> = pairs.iter().map(|(from, _)| from.as_path()).collect();
-    let mut targets = std::collections::HashSet::new();
-    for (from, to) in pairs {
-        if !targets.insert(to.as_path()) {
-            return Err(taken(to));
-        }
-        // On a disk that ignores case, `A` to `a` finds itself; that is not a clash.
-        let same = to.to_string_lossy().to_lowercase() == from.to_string_lossy().to_lowercase();
-        if to.symlink_metadata().is_ok() && !sources.contains(to.as_path()) && !same {
-            return Err(taken(to));
-        }
+/// The two things renaming needs of a disk, so that tests can bring one that ignores case or fails.
+trait Disk {
+    fn holds(&self, path: &Path) -> bool;
+    fn mv(&mut self, from: &Path, to: &Path) -> io::Result<()>;
+}
+struct Real;
+impl Disk for Real {
+    fn holds(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok()
     }
+    fn mv(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+}
+
+/// Renames every pair or none, and never over a file. A swap (`a` to `b`, `b` to `a`) works: all
+/// move aside first.
+pub fn rename(pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    rename_on(&mut Real, pairs)
+}
+fn rename_on(disk: &mut impl Disk, pairs: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     let aside: Vec<PathBuf> = pairs
         .iter()
         .enumerate()
         .map(|(i, (from, _))| from.with_file_name(format!(".bloodshed-{}-{i}", std::process::id())))
         .collect();
-    let mut moved: Vec<(&Path, &Path)> = vec![];
     let steps = pairs
         .iter()
         .zip(&aside)
         .map(|((from, _), tmp)| (from.as_path(), tmp.as_path()))
         .chain(pairs.iter().zip(&aside).map(|((_, to), tmp)| (tmp.as_path(), to.as_path())));
+    let mut moved: Vec<(&Path, &Path)> = vec![];
     for (from, to) in steps {
-        if let Err(e) = std::fs::rename(from, to) {
+        // Every file of ours has moved aside by the time a new name is taken, so whatever still
+        // answers to that name is somebody else's, or one we have just named.
+        let went = if disk.holds(to) { Err(taken(to)) } else { disk.mv(from, to) };
+        if let Err(e) = went {
             for (from, to) in moved.into_iter().rev() {
-                std::fs::rename(to, from).ok();
+                // A step back that fails leaves a file where the next would go: better a file with
+                // a strange name than one written over.
+                if !disk.holds(from) {
+                    disk.mv(to, from).ok();
+                }
             }
             return Err(e);
         }
@@ -207,7 +221,7 @@ fn elevated_copy(from: &Path, to: &Path) -> Result<(), String> {
         c.args(["/usr/bin/install", "-m", "644", &from, &to]);
         c
     };
-    match command.output() {
+    match crate::thrift::clean(&mut command).output() {
         Ok(out) if out.status.success() => Ok(()),
         // 126 and 127 from pkexec: the prompt was dismissed, or the user may not.
         Ok(out) if cfg!(target_os = "linux") && matches!(out.status.code(), Some(126 | 127)) => Err("Admin rights were not given, so nothing changed.".into()),
@@ -249,6 +263,111 @@ mod tests {
         assert_eq!(std::fs::read_to_string(at("a")).unwrap(), "b");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "nothing left lying around");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Files by name with what is in them. `folds`: the disk takes `a` and `A` for one name.
+    /// `fails` counts down to a move that goes wrong.
+    #[derive(Clone)]
+    struct Made {
+        files: Vec<(String, u32)>,
+        folds: bool,
+        fails: Option<usize>,
+    }
+    impl Made {
+        fn at(&self, path: &Path) -> Option<usize> {
+            let name = path.to_str().unwrap();
+            self.files.iter().position(|(n, _)| if self.folds { n.eq_ignore_ascii_case(name) } else { n == name })
+        }
+    }
+    impl Disk for Made {
+        fn holds(&self, path: &Path) -> bool {
+            self.at(path).is_some()
+        }
+        fn mv(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+            if let Some(n) = self.fails {
+                self.fails = n.checked_sub(1);
+                if n == 0 {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+            }
+            let Some(at) = self.at(from) else {
+                self.fails = None; // One thing goes wrong at a time, or there is no way back.
+                return Err(io::ErrorKind::NotFound.into());
+            };
+            let (_, held) = self.files.remove(at);
+            // As the systems do it: whatever was there is gone.
+            if let Some(there) = self.at(to) {
+                self.files.remove(there);
+            }
+            self.files.push((to.to_str().unwrap().into(), held));
+            Ok(())
+        }
+    }
+
+    /// Every set of files over four names, every way to rename up to three of them, on both kinds
+    /// of disk, with a failure at every step or none: all are renamed or none, and nothing is lost.
+    #[test]
+    fn renaming_never_loses_a_file() {
+        const NAMES: [&str; 4] = ["a", "A", "b", "B"];
+        let sorted = |files: &[(String, u32)], folds: bool| {
+            let mut files = files.to_vec();
+            if folds {
+                files.iter_mut().for_each(|(name, _)| name.make_ascii_lowercase());
+            }
+            files.sort();
+            files
+        };
+        let (mut tried, mut done) = (0, 0);
+        for folds in [false, true] {
+            for there in 1u32..16 {
+                let files: Vec<_> =
+                    (0..4u32).filter(|i| there >> i & 1 == 1).map(|i| (NAMES[i as usize].to_owned(), i)).collect();
+                if folds && (there & 3 == 3 || there & 12 == 12) {
+                    continue; // Such a disk cannot hold both.
+                }
+                // One digit for each name: what it becomes, or 4 for left alone.
+                for plan in 0..5usize.pow(4) {
+                    let pairs: Vec<(PathBuf, PathBuf)> = (0..4)
+                        .map(|i| (i, plan / 5usize.pow(i as u32) % 5))
+                        .filter(|&(i, to)| to < 4 && to != i)
+                        .map(|(i, to)| (NAMES[i].into(), NAMES[to].into()))
+                        .collect();
+                    // A disk that ignores case answers to names no file has, but nobody picks those.
+                    let picked = |from: &Path| files.iter().any(|(n, _)| from.to_str() == Some(n));
+                    if pairs.is_empty() || pairs.len() > 3 || folds && !pairs.iter().all(|(from, _)| picked(from)) {
+                        continue;
+                    }
+                    for fails in std::iter::once(None).chain((0..2 * pairs.len()).map(Some)) {
+                        let mut disk = Made { files: files.clone(), folds, fails };
+                        let result = rename_on(&mut disk, &pairs);
+                        let ok = result.is_ok();
+                        let want: Vec<_> = files
+                            .iter()
+                            .map(|(n, held)| {
+                                let to = pairs.iter().find(|(from, _)| from.to_str() == Some(n));
+                                (to.map_or(n.clone(), |(_, to)| to.to_str().unwrap().to_owned()), *held)
+                            })
+                            .collect();
+                        let mut want = if result.is_ok() { want } else { files.clone() };
+                        // A clash, and then a fault on the way back: names may be off, contents not.
+                        if fails.is_some()
+                            && disk.fails.is_none()
+                            && result.is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
+                        {
+                            disk.files.iter_mut().chain(&mut want).for_each(|(name, _)| name.clear());
+                        }
+                        assert_eq!(
+                            sorted(&disk.files, folds),
+                            sorted(&want, folds),
+                            "{files:?} {pairs:?} {folds} {fails:?}"
+                        );
+                        tried += 1;
+                        done += u32::from(ok);
+                    }
+                }
+            }
+        }
+        assert!(tried > 10_000 && done > 500, "{done} of {tried} went through");
     }
 
     #[test]

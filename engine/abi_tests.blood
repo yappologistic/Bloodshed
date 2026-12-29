@@ -293,7 +293,8 @@ test "the walked files are there at once the next time" {
         std.sys.Fs.make_dir_all(home)?
         std.sys.Fs.write_atomic("${home}/holiday.jpg", b"x")?
         let h = start(std.bytes.of_str(dir), 0)
-        assert say(h, "files.refresh", "{\"roots\":[\"${home}\"]}").starts_with("{\"ok\":{\"files\":1,")
+        let walked = say(h, "files.refresh", "{\"roots\":[${std.json.encode(home)}]}")
+        std.test.assert_msg(walked.starts_with("{\"ok\":{\"files\":1,"), "one file in ${home}, but: ${walked}")
         assert ask(h, 0, "holiday")?[0].title == "holiday.jpg"
         // Only an engine opened for it will fail on purpose.
         assert say(h, "drill.trap", "{}").starts_with("{\"err\":{\"code\":404")
@@ -305,7 +306,7 @@ test "the walked files are there at once the next time" {
         std.sys.Fs.write_atomic("${dir}/files.index", b"not an index")?
         let third = start(std.bytes.of_str(dir), 0)
         assert ask(third, 0, "holiday")?[0].kind == 12
-        let _ = say(third, "files.refresh", "{\"roots\":[\"${home}\"]}")
+        let _ = say(third, "files.refresh", "{\"roots\":[${std.json.encode(home)}]}")
         assert ask(third, 0, "holiday")?[0].title == "holiday.jpg"
         bloodshed.state.close(third)
     }

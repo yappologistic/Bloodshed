@@ -25,7 +25,12 @@ impl Diary {
     }
 }
 
-thread_local! { static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// What the code in the scene says. The engine drew it once, into `qr.txt`.
+pub const LINK: &str = "https://example.org/a/longer/link?with=words";
+
+thread_local! {    /// The skin tone that the engine saved by itself.
+   pub static SAVED_TONE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// From here on the engine has nothing to show.
 pub fn empty() {
     BARE.set(true);
@@ -445,15 +450,10 @@ impl Engine for Demo {
                 "uuid" => json!({ "output": "3f1c9a52-6d0e-4b7a-9f63-0a5be1c7d284" }), "lower" => json!({ "output": text("input").to_lowercase() }),
                 _ => json!({ "output": text("input").to_uppercase() }),
             },
-            // The right shape for looking at, not a code to scan.
-            "qr" => json!({ "size": 29, "rows": (0..29usize).map(|y| (0..29usize).map(|x| {
-                let near = |a: usize| if a < 8 { Some(a) } else if a >= 21 { Some(28 - a) } else { None };
-                let dark = match (near(x), near(y)) {
-                    (Some(a), Some(b)) if x < 21 || y < 21 => a < 7 && b < 7 && (a % 6 == 0 || b % 6 == 0 || ((2..5).contains(&a) && (2..5).contains(&b))),
-                    _ => (x * 7 + y * 13 + x * y) % 5 < 2,
-                };
-                if dark { '1' } else { '0' }
-            }).collect::<String>()).collect::<Vec<_>>() }),
+            "qr" => {
+                let rows: Vec<&str> = include_str!("qr.txt").lines().collect();
+                json!({ "size": rows.len(), "rows": rows })
+            }
             "color.formats" => {
                 let hex = text("hex");
                 if !hex.starts_with('#') || hex.len() != 7 { return Err(no("That is not a colour.")); }
@@ -477,7 +477,7 @@ impl Engine for Demo {
                 json!({ "on": !l.starts_with('#'), "ip": ip, "names": names.trim(), "comment": comment.trim() })
             }).collect()),
             "hosts.write" => json!({ "text": "127.0.0.1 localhost\n" }),
-            "settings.get" => serde_json::to_value(crate::api::Settings { first_run_done: true, ..Default::default() }).unwrap(),
+            "settings.get" => serde_json::to_value(crate::api::Settings { first_run_done: true, skin_tone: SAVED_TONE.get(), ..Default::default() }).unwrap(),
             "settings.import" => json!({ "settings": 4, "snippets": 3, "quicklinks": 1, "notes": 2, "skipped": [] }),
             "tools.problems" => json!([]),
             "settings.set" | "clip.clear" | "note.delete" => json!({}),

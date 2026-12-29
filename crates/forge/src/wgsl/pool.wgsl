@@ -28,6 +28,12 @@ fn body(p: vec2<f32>, i: u32, size: vec2<f32>) -> f32 {
     let s = u_rune.params[i + 1u];
     let m = u_rune.params[i + 2u];
     if (m.y < 0.002) { return 1e4; }
+    // Most of a list is far from the blood: leave before any of the work. 26 is the most that
+    // wander, sag, beads and the film outside the shore can add.
+    let top = min(min(a.x, a.z), min(min(s.x, s.y), min(s.z, s.w)));
+    let end = max(max(a.x, a.z), max(max(s.x, s.y), max(s.z, s.w)));
+    let reach = 0.5 * max(a.y, a.w) + 26.0;
+    if (p.y < min(top, m.x) - reach || p.y > max(end, m.x) + reach) { return 1e4; }
     let inset = u_rune.params[6].x;
     let radius = u_rune.params[6].y;
     let cx = size.x * 0.5;

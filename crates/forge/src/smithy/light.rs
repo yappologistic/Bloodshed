@@ -3,13 +3,12 @@
 
 use super::math::{V3, mix, mix3, sat, step, v3};
 use super::stroke::Metal;
+use crate::skins::{Matter, Trim, dye};
 
 /// Towards the window.
 pub const KEY: V3 = v3(-0.4811, -0.6014, 0.6381);
 const KEY_X: V3 = v3(0.7982, 0.0, 0.6024);
 const KEY_Y: V3 = v3(-0.3623, 0.7988, 0.4800);
-const COLD: V3 = v3(0.86, 0.95, 1.10);
-const EMBER: V3 = v3(0.95, 0.170, 0.050);
 
 fn slab(x: f32, half: f32, soft: f32) -> f32 {
     step(half + soft, half - soft, x.abs())
@@ -17,7 +16,7 @@ fn slab(x: f32, half: f32, soft: f32) -> f32 {
 
 /// Light arriving from `d` through a lobe `r` wide. `coals` 0..1 is how much of the ember bed can
 /// be seen from here.
-pub fn room(d: V3, r: f32, coals: f32) -> V3 {
+pub fn room(m: &Matter, d: V3, r: f32, coals: f32) -> V3 {
     let mut c = v3(0.0, 0.0, 0.0);
     let z = d.dot(KEY);
     if z > 0.05 {
@@ -25,19 +24,20 @@ pub fn room(d: V3, r: f32, coals: f32) -> V3 {
         let s = 0.04 + r * 0.95;
         let arch = (0.34 - 0.55 * (-0.28 - v).max(0.0)).max(0.0);
         let pane = slab(u, arch, s) * step(-0.85 - s, -0.85 + s, v) * step(0.70 + s, 0.70 - s, v);
-        c = c + COLD * (pane * 11.0 / (1.0 + 5.0 * r));
+        c = c + m.window * (pane * 11.0 / (1.0 + 5.0 * r));
     }
     // The clerestory: everything that faces up gets a thin cold line.
     c = c + v3(0.42, 0.50, 0.62) * (step(-0.25, -0.95, d.y) * 0.9);
     let sky = slab(d.x - 0.84, 0.12, 0.10 + r * 0.6) * step(0.55, -0.35, d.y);
     c = c + v3(0.30, 0.38, 0.52) * (sky * 0.9);
     let ember = step(0.10, 0.95, d.y + r * 0.15);
-    c = c + EMBER * (ember * ember * coals);
-    c + mix3(v3(0.030, 0.034, 0.042), v3(0.050, 0.016, 0.012), sat(d.y * 0.5 + 0.5))
+    c = c + m.coals * (ember * ember * coals);
+    c + mix3(v3(0.030, 0.034, 0.042), m.bounce, sat(d.y * 0.5 + 0.5))
 }
 
 /// One lit point of a relief.
 pub struct Site {
+    pub matter: &'static Matter,
     pub n: V3,
     /// Along the stroke, for brushed highlights.
     pub t: V3,
@@ -54,52 +54,58 @@ pub struct Site {
     pub stain: f32,
     /// How much of the ember bed below is in view, 0..1.
     pub coals: f32,
+    /// How far into a burning crack, 0..1.
+    pub heat: f32,
 }
 
-struct Skin {
+struct Finish {
     f0: V3,
     diffuse: V3,
     rough: f32,
 }
 
-fn skin(s: &Site) -> Skin {
+fn finish(s: &Site) -> Finish {
+    let m = s.matter;
+    let trimmed = |t: &Trim, grime: f32| Finish {
+        f0: mix3(t.bright, t.dirty, grime),
+        diffuse: t.dust * grime,
+        rough: mix(t.rough[0], t.rough[1], grime) + (s.grit - 0.5) * 0.10,
+    };
     match s.metal {
         Metal::Iron => {
-            // Black oxide, rubbed through to steel on every proud edge, rust where water sits.
-            let worn = step(0.12, 0.72, s.proud + (s.grit - 0.5) * 0.22);
-            let rust = step(0.62, 0.86, s.stain + (0.5 - s.open) * 0.30) * (1.0 - worn) * 0.8;
-            let f0 = mix3(v3(0.042, 0.040, 0.042), v3(0.50, 0.485, 0.48), worn);
-            Skin {
-                f0: mix3(f0, v3(0.035, 0.020, 0.014), rust),
-                diffuse: mix3(v3(0.0085, 0.0075, 0.0080), v3(0.050, 0.0135, 0.0060), rust) * (1.0 - worn),
-                rough: mix(mix(0.38, 0.17, worn), 0.78, rust) + (s.grit - 0.5) * 0.10,
+            let b = &m.body;
+            let worn = step(b.wear.0, b.wear.1, s.proud + (s.grit - 0.5) * 0.22);
+            let (from, to, most) = b.crusted;
+            let crust = step(from, to, s.stain + (0.5 - s.open) * 0.30) * most;
+            let (keeps, crusty) = match b.under {
+                None => (1.0 - worn, b.crust),
+                Some(under) => (1.0, mix3(b.crust, under, worn * worn)),
+            };
+            let crust = crust * keeps;
+            Finish {
+                f0: mix3(mix3(b.hide, b.bare, worn), crusty, crust),
+                diffuse: mix3(b.hide_dust * (1.0 - worn) + b.bare_dust * worn, b.crust_dust * keeps, crust),
+                rough: mix(mix(b.rough[0], b.rough[1], worn), b.rough[2], crust) + (s.grit - 0.5) * 0.10,
             }
         }
-        Metal::Flesh => Skin {
+        Metal::Flesh => Finish {
             // Fibres run along it: pale where stretched, near black between them.
             f0: v3(0.055, 0.045, 0.045),
-            diffuse: mix3(v3(0.011, 0.0007, 0.0008), v3(0.050, 0.0034, 0.0034), step(0.30, 0.80, s.grit)),
+            diffuse: dye(mix3(v3(0.011, 0.0007, 0.0008), v3(0.050, 0.0034, 0.0034), step(0.30, 0.80, s.grit)), m.dye),
             rough: 0.30 + (s.stain - 0.5) * 0.12,
         },
-        Metal::Gold => {
-            let grime = sat(step(0.30, -0.40, s.proud) * 0.8 + (1.0 - s.open) * 0.7 + step(0.60, 0.85, s.stain) * 0.4);
-            Skin {
-                f0: mix3(v3(0.80, 0.50, 0.20), v3(0.13, 0.060, 0.022), grime),
-                diffuse: v3(0.012, 0.006, 0.002) * grime,
-                rough: mix(0.22, 0.50, grime) + (s.grit - 0.5) * 0.10,
-            }
+        Metal::Garnet => {
+            Finish { f0: dye(v3(0.09, 0.012, 0.014), m.gem), diffuse: dye(v3(0.02, 0.0, 0.0), m.gem), rough: 0.12 }
         }
-        Metal::Garnet => Skin { f0: v3(0.09, 0.012, 0.014), diffuse: v3(0.02, 0.0, 0.0), rough: 0.12 },
-        Metal::Silver => {
-            // Bright on top, sulphide in the hollows.
-            let tarnish =
-                sat(step(0.35, -0.45, s.proud) * 0.75 + step(0.55, 0.85, s.stain) * 0.45 + (1.0 - s.open) * 0.6);
-            Skin {
-                f0: mix3(v3(0.86, 0.84, 0.80), v3(0.10, 0.082, 0.070), tarnish),
-                diffuse: v3(0.006, 0.005, 0.005) * tarnish,
-                rough: mix(0.17, 0.50, tarnish) + (s.grit - 0.5) * 0.10,
-            }
-        }
+        Metal::Gold => trimmed(
+            &m.pins,
+            sat(step(0.30, -0.40, s.proud) * 0.8 + (1.0 - s.open) * 0.7 + step(0.60, 0.85, s.stain) * 0.4),
+        ),
+        // Bright on top, dark in the hollows.
+        Metal::Silver => trimmed(
+            &m.trim,
+            sat(step(0.35, -0.45, s.proud) * 0.75 + step(0.55, 0.85, s.stain) * 0.45 + (1.0 - s.open) * 0.6),
+        ),
     }
 }
 
@@ -111,8 +117,11 @@ fn cabochon(s: &Site) -> V3 {
     let body = v3(0.030, 0.0010, 0.0022) * (0.4 + sat(s.n.dot(KEY)));
     let m = 1.0 - sat(s.n.z);
     let f = 0.08 + 0.92 * m * m * m * m * m * 0.6;
-    body + inner + room(mirror(s.n), 0.03, s.coals) * (f * mix(0.2, 1.0, s.lit))
+    dye(body + inner, s.matter.gem) + room(s.matter, mirror(s.n), 0.03, s.coals) * (f * mix(0.2, 1.0, s.lit))
 }
+
+/// How bright the fire in the cracks is while the heart is still.
+const HEAT: f32 = 0.34;
 
 const VIEW: V3 = v3(0.0, 0.0, 1.0);
 
@@ -125,7 +134,7 @@ pub fn shade(s: &Site) -> V3 {
     if s.metal == Metal::Garnet {
         return cabochon(s);
     }
-    let k = skin(s);
+    let k = finish(s);
     let f = {
         let m = 1.0 - sat(s.n.z);
         let m5 = m * m * m * m * m;
@@ -136,14 +145,20 @@ pub fn shade(s: &Site) -> V3 {
     let b = s.n.cross(s.t).unit();
     let mut glint = v3(0.0, 0.0, 0.0);
     for (off, w) in [(-0.28, 0.25), (0.0, 0.5), (0.28, 0.25)] {
-        glint = glint + room(mirror((s.n + b * (off * (0.35 + k.rough))).unit()), k.rough, s.coals) * w;
+        glint = glint + room(s.matter, mirror((s.n + b * (off * (0.35 + k.rough))).unit()), k.rough, s.coals) * w;
     }
     // The window can be shadowed; the rest of the room only by the joint itself.
     let key = sat(s.n.dot(KEY));
     let shadow = mix(0.10, 1.0, s.lit) * mix(0.25, 1.0, s.open);
     let mut c = glint * f * shadow;
     c = c + k.diffuse
-        * (COLD * (key * 5.0 * s.lit) + EMBER * (sat(s.n.y) * 1.1 * s.open * s.coals) + v3(0.10, 0.10, 0.12) * s.open);
+        * (s.matter.window * (key * 5.0 * s.lit)
+            + s.matter.coals * (sat(s.n.y) * 1.1 * s.open * s.coals)
+            + v3(0.10, 0.10, 0.12) * s.open);
+    if let Some(fire) = s.matter.heat {
+        // Yellow at its heart, red where it cools.
+        c = c + (fire * s.heat + v3(1.0, 0.62, 0.16) * (s.heat.powi(4) * 0.8)) * HEAT;
+    }
     c
 }
 
@@ -152,14 +167,15 @@ pub fn shade(s: &Site) -> V3 {
 pub fn answer(s: &Site, to: V3, reach: f32) -> f32 {
     let dist = to.len();
     let l = to * (1.0 / dist.max(1e-4));
-    let k = skin(s);
+    let k = finish(s);
     let h = (l + VIEW).unit();
     let a = (k.rough * k.rough).max(0.02);
     let nh = sat(s.n.dot(h));
     let d = a / ((nh * nh) * (a * a - 1.0) + 1.0);
     let spec = (d * d * 0.32).min(6.0) * k.f0.max_part();
     let fall = 1.0 / (1.0 + (dist / reach) * (dist / reach));
-    sat(s.n.dot(l)) * (0.05 + spec) * fall * fall * s.open
+    // The cracks burn higher on each beat, however far from the heart they are.
+    sat(s.n.dot(l)) * (0.05 + spec) * fall * fall * s.open + s.heat * 0.36
 }
 
 /// Filmic shoulder, shared with the shaders.

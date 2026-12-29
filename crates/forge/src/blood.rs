@@ -6,18 +6,19 @@
 //! show.
 
 use rune::live::Binding;
-use rune::{Color, El, ElementShader, Live, Pixels, ShaderSpec, Spring, el};
+use rune::{Color, El, ElementShader, Live, Spring, el};
 use std::cell::Cell;
-use std::sync::OnceLock;
 
+use crate::picture::Picture;
+use crate::shaders::Dressed;
 use crate::smithy::still;
-use crate::{Look, ink, motion};
+use crate::{Look, Skin, ink, motion, skins};
 
 macro_rules! wgsl {
     ($name:ident, $($part:literal),+) => {
-        pub(crate) fn $name() -> &'static ShaderSpec {
-            static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
-            SPEC.get_or_init(|| ShaderSpec::new(concat!($(include_str!($part)),+)))
+        pub(crate) fn $name() -> &'static Dressed {
+            static SPECS: Dressed = Dressed::new(&[$(include_str!($part)),+]);
+            &SPECS
         }
     };
 }
@@ -31,7 +32,10 @@ const DEEP: Color = Color { r: 0.0600, g: 0.0030, b: 0.0060, a: 1.0 };
 const SHALLOW: Color = Color { r: 0.1150, g: 0.0036, b: 0.0085, a: 1.0 };
 
 fn painted(radius: f32) -> El {
-    el().radius(radius).gradient(SHALLOW, DEEP).border(1.0, Color { r: 0.30, g: 0.008, b: 0.018, a: 0.55 })
+    let m = skins::worn().matter();
+    el().radius(radius)
+        .gradient(m.dyed(SHALLOW), m.dyed(DEEP))
+        .border(1.0, m.dyed(Color { r: 0.30, g: 0.008, b: 0.018, a: 0.55 }))
 }
 
 fn eased(live: &Live<f32>, spring: Spring) -> Binding<f32> {
@@ -64,8 +68,8 @@ pub struct Pool {
     width: Cell<f32>,
     dry: Live<f32>,
     /// The baked picture, and the width it was baked for.
-    still: Pixels,
-    baked: Cell<f32>,
+    still: Picture,
+    baked: Cell<(f32, Skin)>,
 }
 
 impl Default for Pool {
@@ -82,8 +86,8 @@ impl Pool {
             at: Cell::new(None),
             width: Cell::new(0.0),
             dry: Live::new(0.0),
-            still: Pixels::new(),
-            baked: Cell::new(0.0),
+            still: Picture::new(),
+            baked: Cell::new((0.0, Skin::Garnet)),
         }
     }
 
@@ -160,23 +164,23 @@ impl Pool {
         }
         let baked = !look.shaded();
         let body = (w - 2.0 * INSET).max(1.0);
-        if baked && self.baked.replace(body) != body {
-            let (pw, ph, px) = still::pool(body, 42.0, RADIUS, 2.0);
+        if baked && self.baked.replace((body, skins::worn())) != (body, skins::worn()) {
+            let (pw, ph, px) = still::pool(body, 42.0, RADIUS, 2.0, skins::worn());
             self.still.set(pw, ph, px);
         }
         let mut base = el().size(w, h).inert();
         for b in &self.bodies {
             base = base.child(
-                if baked { el().pixels(&self.still) } else { painted(RADIUS) }
+                if baked { el().pixels(self.still.pixels()) } else { painted(RADIUS) }
                     .absolute(0.0, 0.0)
-                    .live_rect(b.rect.smooth(if look.reduced { Spring::NONE } else { motion::SILVER }))
-                    .live_opacity(eased(&b.there, motion::SEEP)),
+                    .live_rect(b.rect.smooth(if look.calm() { Spring::NONE } else { motion::SILVER }))
+                    .live_opacity(eased(&b.there, if look.shaded() { motion::SEEP } else { Spring::NONE })),
             );
         }
         if !look.shaded() {
             return base;
         }
-        let mut s = ElementShader::new(pool_wgsl());
+        let mut s = ElementShader::new(pool_wgsl().worn());
         for b in &self.bodies {
             s = s
                 .live_f32(eased(&b.y, motion::BLOOD))
@@ -250,7 +254,7 @@ impl Fill {
             return base;
         }
         base.shader(
-            ElementShader::new(fill_wgsl())
+            ElementShader::new(fill_wgsl().worn())
                 .live_f32(rise())
                 .live_f32(self.level.smooth_with(motion::hold(Fill::HOLD * 1.12)).rest(Spring::new(0.34, 0.0)))
                 .uniform_f32(radius)
@@ -308,12 +312,12 @@ impl Vein {
         let base = el()
             .size(w, Vein::HEIGHT)
             .inert()
-            .child(el().absolute(0.0, Vein::HEIGHT * 0.5 - 0.5).size(w, 1.0).fill(ink::SEAM))
+            .child(el().absolute(0.0, Vein::HEIGHT * 0.5 - 0.5).size(w, 1.0).fill(ink().seam))
             .child(
                 el().absolute(0.0, Vein::HEIGHT * 0.5 - 1.0)
                     .size(w, 2.0)
                     .radius(1.0)
-                    .gradient(ink::ARTERIAL, SHALLOW)
+                    .gradient(ink().arterial, skins::worn().matter().dyed(SHALLOW))
                     .origin(0.5, 0.5)
                     .live_w_frac(fill()),
             );
@@ -321,7 +325,7 @@ impl Vein {
             return base;
         }
         base.shader(
-            ElementShader::new(vein_wgsl())
+            ElementShader::new(vein_wgsl().worn())
                 .live_f32(fill())
                 .live_f32(self.fill.smooth(Spring::new(0.5, 0.0)).rest_within(0.002))
                 .live_f32(self.throb.smooth(Spring::new(0.10, 0.0)).rest(Spring::new(0.60, 0.0)).rest_within(0.002))

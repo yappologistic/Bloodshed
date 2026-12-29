@@ -1,13 +1,16 @@
 //! The heart at the crown: it beats while the engine works, slows when the work is done and
 //! stops a few seconds later, after which the window draws nothing at all.
 
-use rune::{El, ElementShader, Live, Pixels, ShaderSpec, Spring, Tx, WakeKey, el};
+use rune::{El, ElementShader, Live, ShaderSpec, Spring, Tx, WakeKey, el};
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::Look;
+use crate::picture::Picture;
+use crate::skins::{self, dye};
 use crate::smithy::light::to_srgb;
+use crate::smithy::math::v3;
+use crate::{Look, Skin};
 
 /// Two light layers of a garnet in silver, made by `tools/stone.rs`: what the room gives (RGBA),
 /// then what an ember inside would give (RGB).
@@ -40,10 +43,10 @@ pub struct Heart {
     /// Beats still to toll.
     toll: Cell<u32>,
     staked: Cell<bool>,
-    px: Cell<usize>,
-    own: Pixels,
-    ember: Pixels,
-    still: Pixels,
+    px: Cell<(usize, Skin)>,
+    own: Picture,
+    ember: Picture,
+    still: Picture,
 }
 
 impl Default for Heart {
@@ -55,10 +58,10 @@ impl Default for Heart {
 impl Heart {
     pub fn new() -> Heart {
         let h = Heart {
-            px: Cell::new(0),
-            own: Pixels::new(),
-            ember: Pixels::new(),
-            still: Pixels::new(),
+            px: Cell::new((0, Skin::Garnet)),
+            own: Picture::new(),
+            ember: Picture::new(),
+            still: Picture::new(),
             beat: Live::new(0.0),
             working: Cell::new(false),
             until: Cell::new(None),
@@ -75,10 +78,11 @@ impl Heart {
     /// Cuts the stone to `px` device pixels, so that it is never drawn smaller than it is.
     pub(crate) fn prepare(&self, px: usize) {
         let px = px.clamp(16, STONE_PX);
-        if self.px.replace(px) == px {
+        let want = (px, skins::worn());
+        if self.px.replace(want) == want {
             return;
         }
-        let [own, ember, still] = cut(px);
+        let [own, ember, still] = cut(px, want.1);
         for (to, from) in [(&self.own, own), (&self.ember, ember), (&self.still, still)] {
             to.set(px as u32, px as u32, from);
         }
@@ -171,20 +175,25 @@ impl Heart {
         struck
     }
 
+    /// The outline of the stone.
+    pub(crate) fn shape(&self) -> &Picture {
+        &self.still
+    }
+
     pub(crate) fn pulse(&self) -> rune::live::Binding<f32> {
         self.beat.smooth(Spring::new(0.10, 0.0)).rest(Spring::new(0.50, 0.0)).rest_within(0.003)
     }
 
     /// The stone alone, `size` points across.
     pub fn el(&self, look: Look, size: f32) -> El {
-        let base = el().size(size, size).inert().pixels(&self.still);
+        let base = el().size(size, size).inert().pixels(self.still.pixels());
         if !look.shaded() {
             return base;
         }
         base.shader(
             ElementShader::new(heart_wgsl())
-                .texture(&self.own)
-                .texture(&self.ember)
+                .texture(self.own.pixels())
+                .texture(self.ember.pixels())
                 .live_f32(self.pulse())
                 .uniform_f32(if look.reduced { 0.0 } else { 1.0 }),
         )
@@ -192,12 +201,13 @@ impl Heart {
 }
 
 /// The two layers, and a still picture of them together, at `px` pixels.
-fn cut(px: usize) -> [Vec<u8>; 3] {
+fn cut(px: usize, skin: Skin) -> [Vec<u8>; 3] {
     let (own, ember) = STONE.split_at(STONE_PX * STONE_PX * 4);
     let table: [f32; 256] = std::array::from_fn(|i| {
         let v = i as f32 / 255.0;
         if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
     });
+    let m = skin.matter();
     let q = |v: f32| (to_srgb(v) * 255.0 + 0.5) as u8;
     let mut out = [Vec::new(), Vec::new(), Vec::new()];
     let k = STONE_PX as f32 / px as f32;
@@ -221,6 +231,13 @@ fn cut(px: usize) -> [Vec<u8>; 3] {
                         e[n] += table[ember[i * 3 + n] as usize] * a;
                     }
                 }
+            }
+            if skin != Skin::Garnet {
+                // What is grey is the setting; what is red is the stone, or the fire in it.
+                let grey = c[0].min(c[1]).min(c[2]);
+                let g = dye(v3(c[0] - grey, 0.0, 0.0), m.gem) + m.setting * grey;
+                let f = dye(v3(e[0], e[1], e[2]), m.fire);
+                (c, e) = ([g.x, g.y, g.z], [f.x, f.y, f.z]);
             }
             let w = 1.0 / cover.max(1e-4);
             let a = (cover / all * 255.0 + 0.5) as u8;
@@ -262,7 +279,7 @@ mod tests {
     fn stone_ships_whole_and_is_red_inside() {
         assert_eq!(STONE.len(), STONE_PX * STONE_PX * 7);
         for px in [62, 78, 124] {
-            let [own, ember, still] = cut(px);
+            let [own, ember, still] = cut(px, Skin::Garnet);
             let mid = (px * 55 / 100 * px + px / 2) * 4;
             assert_eq!((own[mid + 3], own[3]), (255, 0));
             assert!(ember[mid] > 60 && ember[mid] > 3 * ember[mid + 1], "{:?}", &ember[mid..mid + 3]);

@@ -287,7 +287,7 @@ pub fn draw(p: &HostsPage) -> El {
             );
             continue;
         }
-        let tint = if r.on { ink::BONE } else { look::faint(on) };
+        let tint = if r.on { ink().bone } else { look::faint(on) };
         list = list.child(
             look::cell(
                 row()

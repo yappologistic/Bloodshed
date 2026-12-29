@@ -161,10 +161,10 @@ pub fn draw(p: &ResizePage) -> El {
         .child(
             text("Give one side and the other follows. Give both and each image fits inside.")
                 .font(look::NOTE)
-                .color(ink::ASH)
+                .color(ink().ash)
                 .wrap(),
         )
-        .child(text("Save as").font(look::NOTE).color(ink::ASH))
+        .child(text("Save as").font(look::NOTE).color(ink().ash))
         .child(ui::choices(
             "resize-as",
             "Save as",
@@ -200,12 +200,12 @@ pub fn draw(p: &ResizePage) -> El {
                 .child(
                     text(image.path.file_name().unwrap_or_default().to_string_lossy().into_owned())
                         .font(look::BODY)
-                        .color(ink::BONE)
+                        .color(ink().bone)
                         .shrink()
                         .truncate_middle(),
                 )
                 .child(spacer())
-                .child(text(size).font(look::NOTE).color(ink::ASH).nowrap())
+                .child(text(size).font(look::NOTE).color(ink().ash).nowrap())
                 .child(
                     el().key(format!("drop-{i}"))
                         .role("button")
@@ -214,8 +214,8 @@ pub fn draw(p: &ResizePage) -> El {
                         .size(24.0, 24.0)
                         .radius(6.0)
                         .center()
-                        .hover(ink::IRON)
-                        .child(look::glyph("close", 14.0, ink::ASH))
+                        .hover(ink().iron)
+                        .child(look::glyph("close", 14.0, ink().ash))
                         .on_press(move |s: &mut State, _: &mut Tx| {
                             if let Some(p) = page(s)
                                 && i < p.images.len()

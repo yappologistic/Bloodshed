@@ -45,8 +45,8 @@ pub fn section(n: u8) -> &'static str {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     cx.reduced_motion(s.reduced_motion());
     cx.zoom(scale(s));
-    cx.foreground(ink::BONE);
-    cx.focus_ring(1.5, 2.0, ink::MATCH);
+    cx.foreground(ink().bone);
+    cx.focus_ring(1.5, 2.0, ink().matched);
     look::begin(s);
     let page = crate::views::draw(s, cx);
     let mut content = col()
@@ -104,8 +104,8 @@ fn header(s: &State) -> El {
                 .size(30.0, 30.0)
                 .radius(8.0)
                 .center()
-                .hover(ink::IRON)
-                .child(look::glyph("back", 18.0, ink::BONE))
+                .hover(ink().iron)
+                .child(look::glyph("back", 18.0, ink().bone))
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     s.back(tx);
                     crate::host::settle(s);
@@ -120,7 +120,7 @@ fn header(s: &State) -> El {
     };
     let Some((q, hint)) = edit else {
         return bar
-            .child(text(crate::views::title(s)).font(look::PAGE).color(ink::BONE).truncate().role("heading").level(1))
+            .child(text(crate::views::title(s)).font(look::PAGE).color(ink().bone).truncate().role("heading").level(1))
             .child(spacer());
     };
     bar = bar.child(
@@ -130,8 +130,8 @@ fn header(s: &State) -> El {
             .single_line()
             .grow(1.0)
             .min_w(0.0)
-            .color(ink::BONE)
-            .placeholder(hint, ink::ASH)
+            .color(ink().bone)
+            .placeholder(hint, ink().ash)
             .on_edit_opt(|s: &mut State| match s.page_mut() {
                 Page::List(l) => Some(&mut l.query),
                 Page::Timers(q) => Some(q),
@@ -144,7 +144,7 @@ fn header(s: &State) -> El {
             }),
     );
     if s.stack.len() > 1 {
-        bar = bar.child(text(crate::views::title(s)).font(look::HEAD).color(ink::ASH).nowrap());
+        bar = bar.child(text(crate::views::title(s)).font(look::HEAD).color(ink().ash).nowrap());
     }
     bar
 }
@@ -158,23 +158,23 @@ fn footer(s: &State) -> El {
             .grow(1.0)
             .min_w(0.0)
             .child(look::glyph(icon, 16.0, tint))
-            .child(text(title.to_owned()).font(look::NOTE).color(ink::BONE).nowrap());
+            .child(text(title.to_owned()).font(look::NOTE).color(ink().bone).nowrap());
         if !body.is_empty() {
-            line = line.child(text(body.to_owned()).font(look::NOTE).color(ink::ASH).shrink().truncate());
+            line = line.child(text(body.to_owned()).font(look::NOTE).color(ink().ash).shrink().truncate());
         }
         line
     };
     bar = bar.child(match (&s.toast, &s.hotkey_trouble) {
-        (Some(t), _) if t.bad => say("warning", ink::EMBER, &t.title, &t.body).key("toast").role("alert"),
-        (Some(t), _) => say("check", ink::SILVER, &t.title, &t.body).key("toast").role("status"),
+        (Some(t), _) if t.bad => say("warning", ink().ember, &t.title, &t.body).key("toast").role("alert"),
+        (Some(t), _) => say("check", ink().silver, &t.title, &t.body).key("toast").role("status"),
         (None, Some(why)) if s.stack.len() == 1 => {
-            say("keyboard", ink::EMBER, "The hotkey is not set.", why).key("trouble").role("status")
+            say("keyboard", ink().ember, "The hotkey is not set.", why).key("trouble").role("status")
         }
         _ => row()
             .key("rest")
             .grow(1.0)
             .min_w(0.0)
-            .child(text(crate::views::status(s)).font(look::NOTE).color(ink::ASH).truncate()),
+            .child(text(crate::views::status(s)).font(look::NOTE).color(ink().ash).truncate()),
     });
     // A message gets the whole line while it shows.
     let room = if s.toast.as_ref().is_some_and(|t| !t.body.is_empty()) { 1 } else { 4 };
@@ -198,8 +198,8 @@ fn hint(label: String, chord: &'static str) -> El {
         .gap(6.0)
         .radius(6.0)
         .items_center()
-        .hover(ink::IRON)
-        .child(text(label).font(look::NOTE).color(ink::BONE).nowrap());
+        .hover(ink().iron)
+        .child(text(label).font(look::NOTE).color(ink().bone).nowrap());
     for cap in crate::keys::caps(chord) {
         out = out.child(look::cap(&cap));
     }
@@ -253,7 +253,7 @@ fn actions(s: &State) -> El {
         .max_h(300.0)
         .scroll(ScrollSpec::default());
     if found.is_empty() {
-        menu = menu.child(text("No such action").font(look::BODY).color(ink::ASH).padding(10.0));
+        menu = menu.child(text("No such action").font(look::BODY).color(ink().ash).padding(10.0));
     }
     for (at, &nth) in found.iter().enumerate() {
         let action = &r.actions[nth];
@@ -263,7 +263,7 @@ fn actions(s: &State) -> El {
             .px(10.0)
             .gap(5.0)
             .items_center()
-            .child(text(action.label.clone()).font(look::BODY).color(ink::BONE).grow(1.0).truncate());
+            .child(text(action.label.clone()).font(look::BODY).color(ink().bone).grow(1.0).truncate());
         let chord = if nth == 0 && action.shortcut.is_empty() { "enter" } else { &action.shortcut };
         if !chord.is_empty() {
             for cap in crate::keys::caps(chord) {
@@ -287,8 +287,8 @@ fn actions(s: &State) -> El {
         .label("Find an action")
         .single_line()
         .w_full()
-        .color(ink::BONE)
-        .placeholder("Find an action", ink::ASH)
+        .color(ink().bone)
+        .placeholder("Find an action", ink().ash)
         .on_edit_opt(|s: &mut State| s.actions.as_mut().map(|a| &mut a.query))
         .on_input_change(|s: &mut State, _: &mut Tx| {
             if let Some(a) = &mut s.actions {
@@ -321,10 +321,10 @@ pub fn notice(icon: &str, title: &str, body: &str) -> El {
         .center()
         .gap(6.0)
         .pb(20.0)
-        .child(look::glyph(icon, 44.0, ink::ASH))
+        .child(look::glyph(icon, 44.0, ink().ash))
         .child(el().h(8.0))
-        .child(text(title.to_owned()).font(look::PAGE).color(ink::BONE))
-        .child(text(body.to_owned()).font(look::BODY).color(ink::ASH).align(rune::Align::Center).wrap().max_w(400.0))
+        .child(text(title.to_owned()).font(look::PAGE).color(ink().bone))
+        .child(text(body.to_owned()).font(look::BODY).color(ink().ash).align(rune::Align::Center).wrap().max_w(400.0))
 }
 
 pub fn section_head(name: &str) -> El {
@@ -334,7 +334,7 @@ pub fn section_head(name: &str) -> El {
         .px(14.0)
         .pb(5.0)
         .items_end()
-        .child(text(name.to_owned()).font(look::HEAD).color(ink::ASH).role("heading").level(2))
+        .child(text(name.to_owned()).font(look::HEAD).color(ink().ash).role("heading").level(2))
 }
 
 pub const ICON: f32 = 26.0;
@@ -349,7 +349,7 @@ pub fn row_icon(s: &State, icon: &str, kind: RowKind, on: bool, scale: f32) -> E
 
 /// A row title with the letters that matched picked out.
 pub fn highlighted(title: &str, hits: &[(u16, u16)], on: bool) -> El {
-    let tint = if on { ink::BONE } else { ink::MATCH };
+    let tint = if on { ink().bone } else { ink().matched };
     let spans: Vec<Span> = hits
         .iter()
         .filter_map(|&(start, len)| {
@@ -364,7 +364,7 @@ pub fn highlighted(title: &str, hits: &[(u16, u16)], on: bool) -> El {
             })
         })
         .collect();
-    let line = text(title.to_owned()).color(ink::BONE);
+    let line = text(title.to_owned()).color(ink().bone);
     if spans.is_empty() { line } else { line.spans(spans) }
 }
 
@@ -377,7 +377,7 @@ pub fn hold_hint(s: &State, h: &Hold) -> El {
     row()
         .gap(6.0)
         .items_center()
-        .child(text(words).font(look::NOTE).color(ink::BONE).nowrap())
+        .child(text(words).font(look::NOTE).color(ink().bone).nowrap())
         .child(look::cap("Enter"))
 }
 
@@ -400,7 +400,7 @@ pub fn parse_color(text: &str) -> Option<Color> {
 
 pub fn button(key: impl Into<String>, label: &str, how: Press, run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let label = label.to_owned();
-    look::button(row().child(text(label.clone()).font(look::BODY).color(ink::BONE).nowrap()), how)
+    look::button(row().child(text(label.clone()).font(look::BODY).color(ink().bone).nowrap()), how)
         .key(key.into())
         .role("button")
         .label(label)
@@ -424,7 +424,7 @@ pub fn field(
     col()
         .w_full()
         .gap(6.0)
-        .child(text(name.to_owned()).font(look::NOTE).color(ink::ASH))
+        .child(text(name.to_owned()).font(look::NOTE).color(ink().ash))
         .child(look::field(input(key, name, hint, edit, lens, changed)).w_full())
 }
 
@@ -442,8 +442,8 @@ pub fn input(
         .single_line()
         .grow(1.0)
         .min_w(0.0)
-        .color(ink::BONE)
-        .placeholder(hint.to_owned(), ink::ASH)
+        .color(ink().bone)
+        .placeholder(hint.to_owned(), ink().ash)
         .on_edit_opt(lens)
         .on_input_change(changed)
 }
@@ -466,8 +466,8 @@ pub fn area(
                 .w_full()
                 .grow(1.0)
                 .return_inserts_newline(true)
-                .color(ink::BONE)
-                .placeholder(hint.to_owned(), ink::ASH)
+                .color(ink().bone)
+                .placeholder(hint.to_owned(), ink().ash)
                 .on_edit_opt(lens)
                 .on_input_change(changed),
         ),
@@ -476,9 +476,10 @@ pub fn area(
 
 /// A setting: what it is on the left, its control on the right.
 pub fn setting(name: &str, about: &str, control: El) -> El {
-    let mut words = col().grow(1.0).min_w(0.0).gap(1.0).child(text(name.to_owned()).font(look::TITLE).color(ink::BONE));
+    let mut words =
+        col().grow(1.0).min_w(0.0).gap(1.0).child(text(name.to_owned()).font(look::TITLE).color(ink().bone));
     if !about.is_empty() {
-        words = words.child(text(about.to_owned()).font(look::NOTE).color(ink::ASH).wrap());
+        words = words.child(text(about.to_owned()).font(look::NOTE).color(ink().ash).wrap());
     }
     row().w_full().gap(24.0).py(11.0).items_center().child(words).child(control)
 }
@@ -509,7 +510,7 @@ pub fn choices<T: Copy + PartialEq + 'static>(
     for &(value, label) in all {
         let (on, pick) = (value == now, pick.clone());
         out = out.child(
-            look::tab(text(label).font(look::BODY).color(ink::BONE).nowrap(), on)
+            look::tab(text(label).font(look::BODY).color(ink().bone).nowrap(), on)
                 .key(format!("{key}-{label}"))
                 .role("radio")
                 .checked(on)

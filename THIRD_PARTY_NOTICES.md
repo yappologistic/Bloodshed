@@ -6,6 +6,7 @@ Subset for Bloodshed (fewer glyphs and features, narrower weight range, outlines
 
 | Family | Copyright | Licence text |
 |---|---|---|
+| Commissioner | 2019 The Commissioner Project Authors | `assets/fonts/commissioner-OFL.txt` |
 | Grenze Gotisch | 2020 The Grenze Gotisch Project Authors | `assets/fonts/grenzegotisch-OFL.txt` |
 | Hanken Grotesk | 2021 The Hanken Grotesk Project Authors | `assets/fonts/hankengrotesk-OFL.txt` |
 | Spline Sans Mono | 2022 The Spline Sans Mono Project Authors | `assets/fonts/splinesansmono-OFL.txt` |

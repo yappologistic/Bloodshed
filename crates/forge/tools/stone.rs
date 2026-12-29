@@ -3,6 +3,7 @@
 //!
 //! `cargo run -p bloodshed-forge --example stone -- <out.stone> [preview.ppm]`
 
+use bloodshed_forge::Skin;
 use bloodshed_forge::smithy::light::{KEY, Site, answer, film, room, shade, to_srgb};
 use bloodshed_forge::smithy::math::{V2, V3, mix, sat, step, v2, v3};
 use bloodshed_forge::smithy::noise::Grain;
@@ -269,7 +270,7 @@ fn through(h: &Heart, mut p: V3, mut d: V3, silk: &Grain) -> Two {
             t = t * 0.75;
         } else if let Some(out) = bend(d, n, N) {
             let f = schlick(sat(-out.dot(n)));
-            own = own + t * room(out, 0.10, 1.0) * (0.55 * (1.0 - f));
+            own = own + t * room(Skin::Garnet.matter(), out, 0.10, 1.0) * (0.55 * (1.0 - f));
             t = t * f;
             if t.max_part() < 0.02 {
                 break;
@@ -315,6 +316,8 @@ fn sample(h: &Heart, p: V2, grain: (&Grain, &Grain)) -> Option<Two> {
         let open = (near(0.05) * near(0.12)).sqrt();
         let up = v3(0.0, 1.0, 0.0);
         let s = Site {
+            heat: 0.0,
+            matter: Skin::Garnet.matter(),
             n,
             t: up.cross(n).unit(),
             metal: Metal::Silver,
@@ -338,7 +341,7 @@ fn sample(h: &Heart, p: V2, grain: (&Grain, &Grain)) -> Option<Two> {
     let (_, w) = grain.0.at(v2(hit.x * 24.0 + 7.0, hit.y * 24.0 + hit.z * 9.0));
     let m = v3(n.x - w.x * 1.6, n.y - w.y * 1.6, n.z).unit();
     let back = d + m * (-2.0 * d.dot(m));
-    let shine = room(back, 0.06, 0.6) * (f * 0.80 * leading(back));
+    let shine = room(Skin::Garnet.matter(), back, 0.06, 0.6) * (f * 0.80 * leading(back));
     Some(((own * 1.15 + shine) * seat, ember * seat))
 }
 
@@ -364,7 +367,7 @@ fn main() {
                         for k in 0..AA * AA {
                             let (i, j) = ((k % AA) as f32, (k / AA) as f32);
                             let at = |v: usize, s: f32| ((v as f32 + (s + 0.5) / AA as f32) / SIZE as f32 - 0.5) * 2.24;
-                            if let Some((l, e)) = sample(&h, v2(at(x, i), at(y, j) - 0.10), grain) {
+                            if let Some((l, e)) = sample(&h, v2(at(x, i), at(y, j) - 0.10), (&grain.0, &grain.1)) {
                                 a = a + film(l);
                                 b = b + v3(e.x / (1.0 + e.x), e.y / (1.0 + e.y), e.z / (1.0 + e.z));
                                 n += 1.0;

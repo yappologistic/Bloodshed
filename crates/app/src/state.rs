@@ -123,6 +123,8 @@ pub struct State {
     pub seq: u64,
     pub stage: Option<Box<crate::stage::Stage>>,
     pub displays: Vec<bloodshed_platform::Display>,
+    /// The saved settings have been read.
+    pub read: bool,
     pub keep_awake: bool,
     pub hotkey_trouble: Option<String>,
     pub frame: bloodshed_forge::Frame,
@@ -146,6 +148,10 @@ pub struct State {
     pub touched: f64,
     /// The last page change went back.
     pub back_out: bool,
+    /// What everything is drawn in at the moment.
+    pub dressed: bloodshed_forge::Skin,
+    /// What it was drawn in when the last change was heard.
+    worn: bloodshed_forge::Skin,
     /// The text size the window was last sized for.
     sized: f32,
     /// What the engine could not do when it started, in words.
@@ -190,12 +196,13 @@ impl State {
             timers: Timers::default(),
             icons: crate::icons::Icons::default(),
             visible: false,
-            software: false,
+            software: crate::thrift::driverless(),
             system_reduced_motion: false,
             screen_reader: false,
             seq: 0,
             stage: None,
             displays: vec![],
+            read: false,
             keep_awake: false,
             hotkey_trouble: None,
             frame: bloodshed_forge::Frame::new(),
@@ -216,6 +223,8 @@ impl State {
             leaving: false,
             touched: 0.0,
             back_out: false,
+            dressed: bloodshed_forge::Skin::Garnet,
+            worn: bloodshed_forge::Skin::Garnet,
             sized: 1.0,
         }
     }
@@ -233,20 +242,45 @@ impl State {
         if let Page::List(p) = self.page_mut() { Some(p) } else { None }
     }
 
-    pub fn quality(&self) -> bloodshed_forge::Quality {
-        use api::QualityChoice::*;
-        use bloodshed_forge::Quality;
-        match self.settings.quality {
-            Full => Quality::Full,
-            Potato => Quality::Potato,
-            Auto => {
-                if self.software {
-                    Quality::Potato
-                } else {
-                    Quality::Full
-                }
-            }
+    /// There is a card, but the app started in Low power, and the driver is only loaded then.
+    pub fn full_waits(&self) -> bool {
+        self.software && self.settings.quality != api::QualityChoice::Low && crate::thrift::idle_card()
+    }
+    /// The skin in the settings. A name nobody knows means the first one.
+    pub fn kept_skin(&self) -> bloodshed_forge::Skin {
+        bloodshed_forge::Skin::named(&self.settings.skin).unwrap_or(bloodshed_forge::Skin::Garnet)
+    }
+    /// Puts on the skin being looked at, or else the kept one. True when that changed something.
+    pub fn dress(&mut self, tx: &mut Tx) -> bool {
+        let trying = if let Page::Settings(p) = self.page() { p.trying } else { None };
+        let skin = trying.unwrap_or_else(|| self.kept_skin());
+        if skin == self.dressed {
+            return false;
         }
+        self.dressed = skin;
+        if self.visible {
+            // Everything in one go, once the metal is ready. The door says when.
+            self.door.change(skin, crate::look::of(self), &self.frame, tx);
+        } else {
+            bloodshed_forge::wear(skin);
+            tx.prewarm_shaders(bloodshed_forge::shaders());
+        }
+        true
+    }
+    /// Has the metal forged before anybody asks for the window, and put away until then.
+    pub fn forge_ahead(&mut self) {
+        let Some(screen) = self.displays.iter().find(|d| d.primary).or(self.displays.first()) else { return };
+        if self.read && !self.visible {
+            self.frame.prepare(crate::look::of(self), crate::ui::PANEL, screen.scale as f32);
+            bloodshed_forge::picture::rest();
+            self.desk.trim();
+        }
+    }
+    pub fn quality(&self) -> bloodshed_forge::Quality {
+        use api::QualityChoice::Low;
+        use bloodshed_forge::Quality;
+        // Without a graphics card there are no shaders to ask for, whatever was chosen.
+        if self.software || self.settings.quality == Low { Quality::Low } else { Quality::Full }
     }
     pub fn reduced_motion(&self) -> bool {
         match self.settings.reduced_motion {
@@ -277,7 +311,8 @@ impl State {
         let typed = !list.query.text.is_empty();
         let (scope, text) = (list.scope, list.query.text.clone());
         self.desk.ask(EngineJob::Query { seq, scope, text, limit: if scope == Scope::Emoji { 2000 } else { 200 } });
-        if typed {
+        // On a processor every frame of these is a frame the next key waits behind.
+        if typed && self.quality() == bloodshed_forge::Quality::Full {
             self.heart.work();
             self.vein.run();
         }
@@ -451,6 +486,7 @@ impl State {
         // Pictures and switches are cheap to make again and not worth keeping out of sight.
         self.icons.forget();
         crate::look::rest();
+        bloodshed_forge::picture::rest();
     }
     /// A key was pressed: blood left alone too long is dry, and a touch wets it.
     pub fn touch(&mut self, tx: &mut Tx) {
@@ -515,7 +551,14 @@ pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
         s.desk.ask(EngineJob::Act { row, action, arg: token });
         changed = true;
     }
-    match s.door.tick(now, &s.heart, s.list().map(|l| &l.pool), tx) {
+    match s.door.tick(now, &s.frame, &s.heart, s.list().map(|l| &l.pool), tx) {
+        Knell::Changed => {
+            if bloodshed_forge::worn() == s.dressed && s.worn != s.dressed {
+                s.worn = s.dressed;
+                crate::look::sound(s, crate::look::Sound::Beat);
+            }
+            changed = true;
+        }
         Knell::Landed => crate::look::sound(s, crate::look::Sound::Open),
         Knell::Gone if s.leaving => {
             s.gone();
@@ -531,6 +574,7 @@ pub fn poll(s: &mut State, _seconds: f64, tx: &mut Tx) -> bool {
         tx.resize_window(crate::ui::window(s.sized));
         changed = true;
     }
+    changed |= s.dress(tx);
     changed |= s.heart.tick(now, tx);
     changed |= crate::views::tick(s, now, tx);
     crate::host::settle(s);
@@ -561,7 +605,10 @@ fn hear(s: &mut State, news: News, tx: &mut Tx) {
         }
         News::Failed { what, why } => s.complain(format!("Could not {what}"), why, tx),
         News::Told { title, body } => s.tell(title, body, tx),
-        News::Displays(displays) => s.displays = displays,
+        News::Displays(displays) => {
+            s.displays = displays;
+            s.forge_ahead();
+        }
         News::Shot(shot) => crate::stage::shot(s, *shot, tx),
         News::Files(outcome) => crate::views::files(s, outcome, tx),
         News::Pointer { x, y } => crate::stage::rings(s, x, y, tx),

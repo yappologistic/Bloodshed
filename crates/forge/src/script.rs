@@ -1,4 +1,4 @@
-//! The faces. Three subset files, about 150 KB together, all under the SIL Open Font License
+//! The faces. Four subset files, about 260 KB together, all under the SIL Open Font License
 //! (texts in `assets/fonts`).
 
 use rune::{Family, TextStyle};
@@ -6,11 +6,13 @@ use rune::{Family, TextStyle};
 /// Hand to `AppSpec::fonts`.
 pub const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/HankenGrotesk-Bloodshed.ttf"),
+    include_bytes!("../../../assets/fonts/Commissioner-Bloodshed.ttf"),
     include_bytes!("../../../assets/fonts/GrenzeGotisch-Bloodshed.ttf"),
     include_bytes!("../../../assets/fonts/SplineSansMono-Bloodshed.ttf"),
 ];
-/// Hand to `AppSpec::families`: everything defaults to the text face.
-pub const FAMILIES: (&str, &str) = ("Hanken Grotesk", "Spline Sans Mono");
+/// Hand to `AppSpec::families`: everything defaults to the text face. Commissioner brings the
+/// Cyrillic and Greek the others lack, at the same height and weight.
+pub const FAMILIES: (&str, &str) = ("Hanken Grotesk, Commissioner", "Spline Sans Mono, Commissioner");
 /// The broken-letter serif, for the wordmark and section heads only.
 pub const DISPLAY: Family = Family::Named("Grenze Gotisch");
 

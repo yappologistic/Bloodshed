@@ -8,52 +8,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $App = (Resolve-Path $App).Path
 $Out = (Resolve-Path $Out).Path
 
-Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Collections, System.Runtime, System.Runtime.InteropServices, System.Console -TypeDefinition @'
-using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices; using System.Text;
-public static class Desk {
-  public delegate bool Each(IntPtr w, IntPtr l);
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-  [DllImport("user32")] static extern bool EnumWindows(Each f, IntPtr l);
-  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr w);
-  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint p);
-  [DllImport("user32")] static extern bool GetWindowRect(IntPtr w, out RECT r);
-  [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
-  [DllImport("user32")] static extern int GetSystemMetrics(int i);
-  [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr w, int a, out int v, int n);
-  public static void Init() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
-  // The largest visible window of a process, or an empty rectangle.
-  public static Rectangle Window(int pid) {
-    var best = Rectangle.Empty;
-    EnumWindows((w, l) => {
-      uint p; GetWindowThreadProcessId(w, out p);
-      int cloaked = 0; DwmGetWindowAttribute(w, 14, out cloaked, 4);
-      if (p == pid && IsWindowVisible(w) && cloaked == 0) {
-        RECT r; GetWindowRect(w, out r);
-        var box = Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
-        if (box.Width > 100 && box.Height > 40 && box.Width * box.Height > best.Width * best.Height) best = box;
-      }
-      return true;
-    }, IntPtr.Zero);
-    return best;
-  }
-  public static void Shot(string file) {
-    using (var b = new Bitmap(GetSystemMetrics(78), GetSystemMetrics(79)))
-    using (var g = Graphics.FromImage(b)) {
-      g.CopyFromScreen(GetSystemMetrics(76), GetSystemMetrics(77), 0, 0, b.Size);
-      b.Save(file);
-    }
-  }
-  public static int Colours(string file, Rectangle area) {
-    var seen = new HashSet<int>();
-    using (var b = new Bitmap(file)) {
-      area.Offset(-GetSystemMetrics(76), -GetSystemMetrics(77));
-      area.Intersect(new Rectangle(Point.Empty, b.Size));
-      for (int y = area.Top; y < area.Bottom; y += 2) for (int x = area.Left; x < area.Right; x += 2) seen.Add(b.GetPixel(x, y).ToArgb());
-    }
-    return seen.Count;
-  }
-}
-'@
+. "$PSScriptRoot\desk.ps1"
 [Desk]::Init()
 
 function Say($text) { Write-Host "==> $text" -ForegroundColor White }
@@ -98,15 +53,20 @@ try {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $process = Start-Process $App -PassThru -RedirectStandardError "$Out\app.log" -RedirectStandardOutput "$Out\app.out.log"
   $null = $process.Handle # Without this, PowerShell forgets the exit code.
-  WaitFor -Seconds 40 -What 'the app answers' -Done { (Ctl 'ctl', 'show').Code -eq 0 }
-  WaitFor -Seconds 20 -What 'the window appears' -Done { -not (Window).IsEmpty }
-  Write-Host "window after $($clock.ElapsedMilliseconds) ms"
+  $offset = $clock.ElapsedMilliseconds
+  $shown, $drawn = [Desk]::Appear($process.Id, 24, 40000)
+  if ($shown -lt 0) { throw 'the window never appeared' }
+  if ($drawn -lt 0) { throw "the window appeared after $($shown + $offset) ms and stayed blank" }
+  $blank = $drawn - $shown
+  Write-Host "window after $($shown + $offset) ms, its picture $blank ms later"
+  [Desk]::Shot("$Out\first.png")
+  WaitFor -Seconds 20 -What 'the app answers' -Done { (Ctl 'ctl', 'show').Code -eq 0 }
   Start-Sleep -Milliseconds 1500
   [Desk]::Shot("$Out\start.png")
   $box = Window
-  $colours = [Desk]::Colours("$Out\start.png", $box)
+  $colours = [Desk]::Colours($box)
   Write-Host "$($box.Width)x$($box.Height) window, $colours colours"
-  if ($colours -le 24) { throw 'the window is blank' }
+  if ($blank -gt 500) { throw "the window was blank for $blank ms; 500 is the most" }
 
   Say 'query'
   $answer = Ctl 'ctl', 'query', '2+2'
@@ -130,10 +90,17 @@ try {
   [Desk]::Shot("$Out\again.png")
 
   Say 'quit'
-  $null = Ctl 'ctl', 'quit'
-  if (-not $process.WaitForExit(5000)) { throw 'the app did not quit' }
-  if ($process.ExitCode -ne 0) { throw "the app ended with code $($process.ExitCode)" }
-  if ($env:GITHUB_STEP_SUMMARY) { "**Windows**: $colours colours, $memory MB while hidden, $used ms of CPU in 4 s at rest" >> $env:GITHUB_STEP_SUMMARY }
+  $clock.Restart()
+  $quit = Ctl 'ctl', 'quit'
+  $answered = $clock.ElapsedMilliseconds
+  $gone = $process.WaitForExit(5000)
+  $ended = $clock.ElapsedMilliseconds
+  $code = if ($gone) { $process.ExitCode } else { 'none' }
+  Write-Host "ctl quit: exit code $($quit.Code) after $answered ms. The app: exit code $code after $ended ms. $($quit.Problem)"
+  if (-not $gone) { throw 'the app did not quit' }
+  if ($code -ne 0 -or $quit.Code -ne 0) { throw 'quitting went wrong' }
+  if ($ended -gt 1000) { throw "quitting took $ended ms; 1000 is the most" }
+  if ($env:GITHUB_STEP_SUMMARY) { "**Windows**: window after $($shown + $offset) ms, picture $blank ms later, quit in $ended ms, $memory MB while hidden, $used ms of CPU in 4 s at rest" >> $env:GITHUB_STEP_SUMMARY }
   Say 'passed'
 } catch {
   try { [Desk]::Shot("$Out\failure.png") } catch { Write-Host "no screenshot: $_" }

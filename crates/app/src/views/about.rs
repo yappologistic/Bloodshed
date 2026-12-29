@@ -7,7 +7,7 @@ use rune::{El, row, text};
 pub const SITE: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub fn draw() -> El {
-    let line = |t: String| text(t).font(look::BODY).color(ink::ASH);
+    let line = |t: String| text(t).font(look::BODY).color(ink().ash);
     ui::sheet("about")
         .center()
         .gap(8.0)
@@ -16,7 +16,7 @@ pub fn draw() -> El {
         .child(
             text("A launcher and desktop toolkit. The engine is written in Blood, the window in Rune.")
                 .font(look::BODY)
-                .color(ink::BONE)
+                .color(ink().bone)
                 .align(rune::Align::Center)
                 .wrap()
                 .max_w(420.0)
@@ -25,7 +25,7 @@ pub fn draw() -> El {
         .child(
             text("Everything you search, copy and write stays on this computer.")
                 .font(look::BODY)
-                .color(ink::ASH)
+                .color(ink().ash)
                 .align(rune::Align::Center)
                 .wrap()
                 .max_w(420.0),

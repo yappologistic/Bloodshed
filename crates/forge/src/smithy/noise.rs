@@ -1,7 +1,7 @@
 //! A tileable patch of forged surface, computed once and looked up everywhere.
 
 use super::math::{Dice, V2, mix, v2};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, Weak};
 
 const N: usize = 256;
 
@@ -23,6 +23,16 @@ fn octave(l: &[f32], size: usize, x: f32, y: f32) -> f32 {
     let iy = (fy as i64).rem_euclid(size as i64) as usize;
     let (jx, jy) = ((ix + 1) % size, (iy + 1) % size);
     mix(mix(l[iy * size + ix], l[iy * size + jx], tx), mix(l[jy * size + ix], l[jy * size + jx], tx), ty)
+}
+
+/// One copy for all who are at work, gone when the last is done.
+fn kept(at: &Mutex<Weak<Grain>>, build: impl FnOnce() -> Grain) -> Arc<Grain> {
+    let mut at = at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    at.upgrade().unwrap_or_else(|| {
+        let grain = Arc::new(build());
+        *at = Arc::downgrade(&grain);
+        grain
+    })
 }
 
 impl Grain {
@@ -56,15 +66,15 @@ impl Grain {
     }
 
     /// Broad hammer blows: soft facets a few points wide.
-    pub fn hammer() -> &'static Grain {
-        static G: OnceLock<Grain> = OnceLock::new();
-        G.get_or_init(|| Grain::build(11, &[(16, 1.0), (32, 0.45), (64, 0.18)]))
+    pub fn hammer() -> Arc<Grain> {
+        static G: Mutex<Weak<Grain>> = Mutex::new(Weak::new());
+        kept(&G, || Grain::build(11, &[(16, 1.0), (32, 0.45), (64, 0.18)]))
     }
 
     /// Forge scale: pits and grit.
-    pub fn scale() -> &'static Grain {
-        static G: OnceLock<Grain> = OnceLock::new();
-        G.get_or_init(|| Grain::build(29, &[(32, 0.7), (64, 0.8), (128, 0.6), (256, 0.35)]))
+    pub fn scale() -> Arc<Grain> {
+        static G: Mutex<Weak<Grain>> = Mutex::new(Weak::new());
+        kept(&G, || Grain::build(29, &[(32, 0.7), (64, 0.8), (128, 0.6), (256, 0.35)]))
     }
 
     /// `(height 0..1, slope)` at `p`, one unit per cell, bilinear.

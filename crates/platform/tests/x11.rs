@@ -10,16 +10,16 @@ use x11rb::connection::Connection;
 use x11rb::protocol::{Event, randr, xproto::*};
 use x11rb::wrapper::ConnectionExt as _;
 
-const DISPLAY: &str = ":81";
-
 #[test]
 fn windows_monitors_pixels_and_keys_on_a_real_server() {
     if missing(&["Xvfb", "openbox", "xterm", "xclock", "wmctrl"]) {
         return;
     }
     let home = tempfile::tempdir().unwrap();
-    environment(home.path(), &[("DISPLAY", DISPLAY)]);
-    let _server = run("Xvfb", &[DISPLAY, "-screen", "0", "1280x800x24", "-nolisten", "tcp"]);
+    // A number of our own: any fixed one may belong to another server on this machine.
+    let display = format!(":{}", 1000 + std::process::id() % 50_000);
+    environment(home.path(), &[("DISPLAY", &display)]);
+    let _server = run("Xvfb", &[&display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"]);
     let (conn, screen) = wait("the X server", || x11rb::connect(None).ok());
     let os = current();
     assert!(os.windows().is_err(), "without a window manager there is nothing to ask");

@@ -157,12 +157,12 @@ pub fn draw(p: &TextPage) -> El {
         col().key("text-out-box").w_full().grow(1.0).min_h(0.0).padding(12.0).scroll(ScrollSpec::default()).child(
             match (&p.trouble, p.output.text.is_empty()) {
                 (Some(why), _) => {
-                    text(why.clone()).font(look::BODY).color(ink::EMBER).wrap().w_full().key("text-out").role("alert")
+                    text(why.clone()).font(look::BODY).color(ink().ember).wrap().w_full().key("text-out").role("alert")
                 }
-                (None, true) => text("The result shows up here").font(look::BODY).color(ink::ASH),
+                (None, true) => text("The result shows up here").font(look::BODY).color(ink().ash),
                 _ => text(ui::clip_text(&p.output.text, 20_000))
                     .font(look::MONO)
-                    .color(ink::BONE)
+                    .color(ink().bone)
                     .wrap()
                     .w_full()
                     .key("text-out")
@@ -191,7 +191,7 @@ pub fn draw(p: &TextPage) -> El {
                     .h(32.0)
                     .px(12.0)
                     .items_center()
-                    .child(text(t.label.clone()).font(look::BODY).color(ink::BONE).truncate()),
+                    .child(text(t.label.clone()).font(look::BODY).color(ink().bone).truncate()),
                 i == p.sel,
             )
             .key(format!("tool-{i}"))

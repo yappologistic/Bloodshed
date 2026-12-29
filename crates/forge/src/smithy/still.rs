@@ -3,12 +3,14 @@
 use super::light::to_srgb;
 use super::math::{V3, mix, sat, step, v2, v3};
 use super::noise::Grain;
+use crate::Skin;
+use crate::skins::dye;
 
 /// Brightest the pool may be, in linear luminance. See `ink`'s contrast test.
 const CEILING: f32 = 0.026;
 
 /// A pool filling `w` by `h` points, `scale` device pixels a point: straight-alpha sRGB.
-pub fn pool(w: f32, h: f32, radius: f32, scale: f32) -> (u32, u32, Vec<u8>) {
+pub fn pool(w: f32, h: f32, radius: f32, scale: f32, skin: Skin) -> (u32, u32, Vec<u8>) {
     let (pw, ph) = ((w * scale).round().max(1.0) as usize, (h * scale).round().max(1.0) as usize);
     let grain = Grain::hammer();
     let slow = |x: f32, y: f32| grain.at(v2(x, y)).0;
@@ -43,9 +45,11 @@ pub fn pool(w: f32, h: f32, radius: f32, scale: f32) -> (u32, u32, Vec<u8>) {
             let depth = 1.0 - (1.0 - t) * (1.0 - t);
             let mut c = v3(0.20, 0.0022, 0.0040) * (-(2.2 + 1.3 * low.max(0.35)) * depth).exp();
             c = c + v3(0.010, 0.0004, 0.0008) * (depth * (0.4 + 1.4 * patch));
+            c = dye(c, skin.matter().dye);
             // Ember in the lower lip, the cold line on the upper one, one soft window.
             let lip = (1.0 - t) * t * 4.0;
-            c = c + v3(0.16, 0.006, 0.002) * (lip * low.powi(3) * step(0.30, 0.75, patch));
+            c = c + dye(v3(0.16, 0.006, 0.002), skin.matter().dye)
+                * (skin.matter().shoulder * lip * low.powi(3) * step(0.30, 0.75, patch));
             let rim = (-((d + 1.1) / 0.75).powi(2)).exp() * sat(-g.y).powi(2);
             c = c + v3(0.070, 0.044, 0.052) * (rim * mix(0.4, 1.3, slow(x * 0.5, 30.0)));
             let q = v2((x - w * 0.27) / (w * 0.15), (y - h * 0.17) / 2.3);
@@ -94,12 +98,14 @@ mod tests {
 
     #[test]
     fn baked_pool_stays_under_text_and_inside_its_box() {
-        let (w, h, px) = pool(300.0, 42.0, 15.0, 2.0);
-        assert_eq!((w, h), (600, 84));
-        let lin = |b: u8| (f32::from(b) / 255.0).powf(2.2);
-        let top =
-            px.chunks(4).map(|c| 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])).fold(0.0, f32::max);
-        assert!(top < CEILING * 1.08, "{top}");
-        assert_eq!((px[3], px[(42 * 600 + 300) * 4 + 3]), (0, 255));
+        for skin in Skin::ALL {
+            let (w, h, px) = pool(300.0, 42.0, 15.0, 2.0, skin);
+            assert_eq!((w, h), (600, 84));
+            let lin = |b: u8| (f32::from(b) / 255.0).powf(2.2);
+            let top =
+                px.chunks(4).map(|c| 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])).fold(0.0, f32::max);
+            assert!(top < CEILING * 1.08, "{top}");
+            assert_eq!((px[3], px[(42 * 600 + 300) * 4 + 3]), (0, 255));
+        }
     }
 }

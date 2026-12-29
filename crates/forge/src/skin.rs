@@ -4,14 +4,14 @@
 //! Every plate is lit once by a shader and then left alone, so weak machines get it too. Its
 //! painted twin, underneath, is what the software painter shows.
 
-use rune::{Color, El, ElementShader, Live, ShaderSpec, Shadow, Spring, el, row, text};
-use std::sync::OnceLock;
+use rune::{Color, El, ElementShader, Live, Shadow, Spring, el, row, text};
 
-use crate::{Look, ink, motion, script};
+use crate::shaders::Dressed;
+use crate::{Look, ink, motion, script, skins};
 
-pub(crate) fn plate_wgsl() -> &'static ShaderSpec {
-    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
-    SPEC.get_or_init(|| ShaderSpec::new(concat!(include_str!("wgsl/light.wgsl"), include_str!("wgsl/plate.wgsl"))))
+pub(crate) fn plate_wgsl() -> &'static Dressed {
+    static SPECS: Dressed = Dressed::new(&[include_str!("wgsl/light.wgsl"), include_str!("wgsl/plate.wgsl")]);
+    &SPECS
 }
 
 /// What a surface is made of.
@@ -43,14 +43,12 @@ pub enum Plate {
     Chain,
 }
 
-const fn grey(l: f32) -> Color {
-    Color { r: l, g: l * 0.94, b: l * 1.02, a: 1.0 }
+fn grey(l: f32) -> Color {
+    skins::worn().matter().plated(Color { r: l, g: l * 0.94, b: l * 1.02, a: 1.0 })
 }
-const fn red(l: f32) -> Color {
-    Color { r: l, g: l * 0.02, b: l * 0.05, a: 1.0 }
+fn red(l: f32) -> Color {
+    skins::worn().matter().dyed(Color { r: l, g: l * 0.02, b: l * 0.05, a: 1.0 })
 }
-const RIM: Color = grey(0.16);
-const UNDER: Color = grey(0.012);
 
 /// A bare surface that fills its parent. Put it first in a stack, content after it. `corner` is
 /// the size of the notch in points; negative gives round ends. `seed` varies the wear.
@@ -74,20 +72,21 @@ fn surface(plate: Plate, corner: f32, seed: f32, on: Option<&Live<f32>>) -> El {
 /// The painted twin, and a shader that still wants its level and its seed.
 fn dressed(plate: Plate, corner: f32) -> (El, ElementShader) {
     let base = over(el()).radius(if corner < 0.0 { 99.0 } else { corner * 0.6 });
+    let (rim, under) = (grey(0.16), grey(0.012));
     let base = match plate {
-        Plate::Iron => base.gradient(grey(0.034), grey(0.012)).border_gradient(1.0, RIM, UNDER),
-        Plate::Bled => base.gradient(grey(0.030), grey(0.011)).border_gradient(1.0, RIM, ink::GARNET),
-        Plate::Trough => base.fill(grey(0.0028)).border_gradient(1.0, UNDER, grey(0.075)),
+        Plate::Iron => base.gradient(grey(0.034), grey(0.012)).border_gradient(1.0, rim, under),
+        Plate::Bled => base.gradient(grey(0.030), grey(0.011)).border_gradient(1.0, rim, ink().garnet),
+        Plate::Trough => base.fill(grey(0.0028)).border_gradient(1.0, under, grey(0.075)),
         Plate::Garnet => base.gradient(red(0.075), red(0.17)).border_gradient(1.0, red(0.42), red(0.05)),
-        Plate::Card => base.fill(grey(0.0036)).border_gradient(1.5, RIM, UNDER),
-        Plate::Boss => base.radius(99.0).gradient(grey(0.085), grey(0.020)).border_gradient(1.0, RIM, UNDER),
+        Plate::Card => base.fill(grey(0.0036)).border_gradient(1.5, rim, under),
+        Plate::Boss => base.radius(99.0).gradient(grey(0.085), grey(0.020)).border_gradient(1.0, rim, under),
         Plate::Wax => base.radius(99.0).gradient(red(0.34), red(0.10)),
-        Plate::Socket => base.radius(99.0).fill(grey(0.0028)).border_gradient(3.0, grey(0.11), UNDER),
+        Plate::Socket => base.radius(99.0).fill(grey(0.0028)).border_gradient(3.0, grey(0.11), under),
         Plate::Stone => base.radius(99.0).gradient(red(0.05), red(0.30)),
-        Plate::Channel | Plate::Rail => base.radius(99.0).fill(grey(0.006)).border_gradient(1.0, UNDER, grey(0.075)),
+        Plate::Channel | Plate::Rail => base.radius(99.0).fill(grey(0.006)).border_gradient(1.0, under, grey(0.075)),
         Plate::Chain => base.radius(99.0).border(1.0, grey(0.05)),
     };
-    let s = ElementShader::new(plate_wgsl()).uniform_f32(f32::from(plate as u8)).uniform_f32(corner);
+    let s = ElementShader::new(plate_wgsl().worn()).uniform_f32(f32::from(plate as u8)).uniform_f32(corner);
     (base, s)
 }
 
@@ -106,7 +105,7 @@ pub const CONTROL: f32 = 34.0;
 
 /// The keyboard's ring: a pale line outside the edge.
 pub fn focus(e: El) -> El {
-    e.focus_ring(1.5, 2.0, ink::MATCH).focus_ring_radius(5.0)
+    e.focus_ring(1.5, 2.0, ink().matched).focus_ring_radius(5.0)
 }
 
 pub fn button(look: Look, kind: Button, content: El) -> El {
@@ -130,7 +129,9 @@ pub fn button(look: Look, kind: Button, content: El) -> El {
 }
 
 /// Behind selected text.
-pub const SELECTION: Color = Color { r: 0.22, g: 0.006, b: 0.014, a: 0.85 };
+pub fn selection() -> Color {
+    skins::worn().matter().dyed(Color { r: 0.22, g: 0.006, b: 0.014, a: 0.85 })
+}
 
 /// Around a text input the caller supplies. The caret is fresh blood.
 pub fn field(input: El) -> El {
@@ -139,8 +140,8 @@ pub fn field(input: El) -> El {
         .px(12.0)
         .items_center()
         .child(plate(Plate::Trough, 5.0, 4.0))
-        .child(input.caret(ink::ARTERIAL, SELECTION))
-        .focus_within_ring(1.5, 1.0, Color { a: 0.75, ..ink::MATCH })
+        .child(input.caret(ink().arterial, selection()))
+        .focus_within_ring(1.5, 1.0, Color { a: 0.75, ..ink().matched })
         .focus_ring_radius(5.0)
 }
 
@@ -305,7 +306,7 @@ pub fn key(label: &str) -> El {
         .items_center()
         .justify_center()
         .child(plate(Plate::Iron, 3.0, 10.0))
-        .child(text(label).font(script::SMALL).color(ink::BONE))
+        .child(text(label).font(script::SMALL).color(ink().bone))
 }
 
 const FALL: Shadow =
@@ -314,7 +315,7 @@ const FALL: Shadow =
 /// The shadow is cast by a plain shape under the plate, because a shaded element draws only
 /// inside its own box.
 fn raised(of: Plate, corner: f32, seed: f32) -> El {
-    over(el()).child(over(el()).radius(corner).fill(ink::VOID).box_shadow(FALL)).child(plate(of, corner, seed))
+    over(el()).child(over(el()).radius(corner).fill(ink().void).box_shadow(FALL)).child(plate(of, corner, seed))
 }
 
 /// A menu, a sheet of actions, any raised surface with things on it.
@@ -335,8 +336,8 @@ pub fn toast(bad: bool, content: El) -> El {
 
 /// A hairline that thins to nothing at both ends.
 pub fn divider() -> El {
-    let clear = Color { a: 0.0, ..ink::SILVER };
-    let mid = Color { a: 0.16, ..ink::SILVER };
+    let clear = Color { a: 0.0, ..ink().silver };
+    let mid = Color { a: 0.16, ..ink().silver };
     el().h(1.0)
         .w_full()
         .inert()
@@ -345,7 +346,7 @@ pub fn divider() -> El {
 
 /// The title of a group in a list or a page.
 pub fn head(label: &str) -> El {
-    row().h(30.0).px(14.0).items_center().child(text(label).font(script::HEAD).color(ink::ASH))
+    row().h(30.0).px(14.0).items_center().child(text(label).font(script::HEAD).color(ink().ash))
 }
 
 #[cfg(test)]

@@ -3,10 +3,11 @@
 
 use bloodshed_forge::omens::Now;
 use bloodshed_forge::{
-    Door, Fill, Frame, Heart, Look, Omens, Pool, Quality, Vein, glyph, ink,
+    Crest, Door, Fill, Frame, Heart, Knell, Look, Omens, Pool, Quality, Skin, Vein, glyph, ink,
     motion::{Knock, Move},
     overlay, script, skin,
     skin::{Button, Channel, Check, Slider, Switch},
+    wear,
 };
 use rune::{AppSpec, Color, Cx, El, Tx, col, el, row, text};
 
@@ -26,6 +27,7 @@ struct S {
     omens: Omens,
     door: Door,
     page: usize,
+    crest: Crest,
     channels: [Channel; 2],
 }
 
@@ -46,6 +48,7 @@ fn init() -> S {
         omens: Omens::new(),
         door: Door::new(),
         page: 0,
+        crest: Crest::new(),
         channels: [Channel::new(0.34), Channel::new(1.0)],
     }
 }
@@ -73,7 +76,7 @@ fn list(s: &S, w: f32) -> El {
     // The blood alone, to measure what text has to be read against.
     let rows = if s.scene == "pool-bare" { &[][..] } else { &ROWS[..] };
     for (i, r) in rows.iter().enumerate() {
-        let note = if i == s.sel { ink::ASH_ON_BLOOD } else { ink::ASH };
+        let note = if i == s.sel { ink().ash_on_blood } else { ink().ash };
         c = c.child(
             row()
                 .absolute(0.0, top(i))
@@ -81,8 +84,8 @@ fn list(s: &S, w: f32) -> El {
                 .px(20.0)
                 .gap(14.0)
                 .items_center()
-                .child(el().size(26.0, 26.0).radius(6.0).fill(ink::IRON))
-                .child(col().grow(1.0).child(text(r.0).font(script::ROW).color(ink::BONE)))
+                .child(el().size(26.0, 26.0).radius(6.0).fill(ink().iron))
+                .child(col().grow(1.0).child(text(r.0).font(script::ROW).color(ink().bone)))
                 .child(text(r.1).font(script::NOTE).color(note)),
         );
     }
@@ -94,14 +97,18 @@ const PANEL: (f32, f32) = (780.0, 520.0);
 fn window(s: &S, cx: &mut Cx<S>) -> El {
     let body = col()
         .size(PANEL.0, PANEL.1)
-        .child(row().h(64.0).px(30.0).items_center().child(text("term").font(script::QUERY).color(ink::BONE)))
+        .child(row().h(64.0).px(30.0).items_center().child(text("term").font(script::QUERY).color(ink().bone)))
         .child(s.veins[0].el(s.look, PANEL.0 - 40.0).self_center())
         .child(
             col().w_full().grow(1.0).child(
-                el().key(format!("page-{}", if s.scene == "door" { 0 } else { s.page }))
+                el().key(format!("page-{}", if s.scene == "door" || s.scene == "change" { 0 } else { s.page }))
                     .px(16.0)
                     .pt(8.0)
-                    .child(if s.page == 0 || s.scene == "door" { list(s, PANEL.0 - 32.0) } else { controls(s) })
+                    .child(if s.page == 0 || matches!(s.scene, "door" | "change") {
+                        list(s, PANEL.0 - 32.0)
+                    } else {
+                        controls(s)
+                    })
                     .transition(Move::Push.transition(s.look.reduced)),
             ),
         );
@@ -111,7 +118,7 @@ fn window(s: &S, cx: &mut Cx<S>) -> El {
 }
 
 fn controls(s: &S) -> El {
-    let label = |t: &str| text(t).font(script::BODY).color(ink::BONE);
+    let label = |t: &str| text(t).font(script::BODY).color(ink().bone);
     let line = || row().gap(14.0).items_center();
     let l = s.look;
     let menu = col()
@@ -131,7 +138,7 @@ fn controls(s: &S) -> El {
         )
         .child(
             line()
-                .child(skin::field(text("~/Documents").font(script::BODY).color(ink::BONE)).w(240.0))
+                .child(skin::field(text("~/Documents").font(script::BODY).color(ink().bone)).w(240.0))
                 .child(s.switches[0].el(l))
                 .child(s.switches[1].el(l))
                 .child(
@@ -171,7 +178,7 @@ fn tools(cx: &mut Cx<S>) -> El {
         .h_full()
         .fill(DESK)
         .child(el().absolute(380.0, 0.0).size(380.0, 480.0).fill(pale))
-        .child(el().absolute(40.0, 40.0).size(132.0, 132.0).radius(66.0).fill(ink::GARNET))
+        .child(el().absolute(40.0, 40.0).size(132.0, 132.0).radius(66.0).fill(ink().garnet))
         .child(lens.absolute(20.0, 20.0))
         .child(overlay::wreath(k, 150.0).absolute(200.0, 10.0))
         .child(overlay::wreath(k, 60.0).absolute(245.0, 55.0))
@@ -182,13 +189,21 @@ fn tools(cx: &mut Cx<S>) -> El {
 }
 
 fn view(s: &S, cx: &mut Cx<S>) -> El {
+    // Nothing but the desktop: what a frame of any kind costs, to measure the others against.
+    if s.scene == "bare" {
+        return el().w_full().h_full().fill(DESK);
+    }
+    if s.scene.starts_with("crest") {
+        let mark = s.crest.el(s.look, 150.0, cx.env().scale);
+        return col().w_full().h_full().fill(ink().void).items_center().justify_center().child(mark);
+    }
     if s.scene == "tools" {
         return tools(cx);
     }
-    if matches!(s.scene, "window" | "moon" | "friday" | "nosferatu" | "dried" | "door" | "push") {
+    if matches!(s.scene, "window" | "moon" | "friday" | "nosferatu" | "dried" | "door" | "push" | "change") {
         return el().w_full().h_full().fill(DESK).center().child(window(s, cx));
     }
-    let page = col().w_full().h_full().fill(ink::VOID).padding(30.0).gap(20.0);
+    let page = col().w_full().h_full().fill(ink().void).padding(30.0).gap(20.0);
     match s.scene {
         "glyphs" => {
             let mut p = page.gap(14.0);
@@ -201,9 +216,9 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
                             .w(66.0)
                             .gap(6.0)
                             .items_center()
-                            .child(rune::icon(g, 20.0).color(ink::BONE))
-                            .child(rune::icon(g, 40.0).color(ink::SILVER))
-                            .child(text(g.name).font(script::SMALL).color(ink::ASH)),
+                            .child(rune::icon(g, 20.0).color(ink().bone))
+                            .child(rune::icon(g, 40.0).color(ink().silver))
+                            .child(text(g.name).font(script::SMALL).color(ink().ash)),
                     );
                 }
                 p = p.child(r);
@@ -212,7 +227,7 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
         }
         "skin" => page.child(controls(s)),
         "error" => {
-            let said = text("Could not reach the host").font(script::BODY).color(ink::BONE);
+            let said = text("Could not reach the host").font(script::BODY).color(ink().bone);
             page.child(row().child(skin::toast(true, said).live_offset(s.knock.offset())))
         }
         "pool" | "pool-bare" => page.child(list(s, 700.0)),
@@ -226,7 +241,7 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
                             .size(700.0, 48.0)
                             .px(20.0)
                             .items_center()
-                            .child(text("Hold to empty the trash").font(script::ROW).color(ink::BONE)),
+                            .child(text("Hold to empty the trash").font(script::ROW).color(ink().bone)),
                     ),
                 );
             }
@@ -235,22 +250,22 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
         "vein" => {
             let mut p = page;
             for v in &s.veins {
-                p = p.child(text("calculator").font(script::QUERY).color(ink::BONE)).child(v.el(s.look, 700.0));
+                p = p.child(text("calculator").font(script::QUERY).color(ink().bone)).child(v.el(s.look, 700.0));
             }
             p
         }
         _ => page
-            .child(text("Bloodshed").font(script::WORDMARK).color(ink::BONE))
-            .child(text("Clipboard history").font(script::TITLE).color(ink::BONE))
-            .child(text("Applications").font(script::HEAD).color(ink::ASH))
-            .child(text("Firefox Web Browser").font(script::ROW).color(ink::BONE))
-            .child(text("~/Documents/quarterly-report_v2.pdf").font(script::NOTE).color(ink::ASH))
-            .child(text("1,024.50 € = 1,187.33 $").font(script::ANSWER).color(ink::BONE))
-            .child(text("e3b0c44298fc1c149afbf4c8996fb924").font(script::MONO).color(ink::BONE))
+            .child(text("Bloodshed").font(script::WORDMARK).color(ink().bone))
+            .child(text("Clipboard history").font(script::TITLE).color(ink().bone))
+            .child(text("Applications").font(script::HEAD).color(ink().ash))
+            .child(text("Firefox Web Browser").font(script::ROW).color(ink().bone))
+            .child(text("~/Documents/quarterly-report_v2.pdf").font(script::NOTE).color(ink().ash))
+            .child(text("1,024.50 € = 1,187.33 $").font(script::ANSWER).color(ink().bone))
+            .child(text("e3b0c44298fc1c149afbf4c8996fb924").font(script::MONO).color(ink().bone))
             .child(
                 text("The quick brown fox jumps over the lazy dog, 0123456789. Il1 O0.")
                     .font(script::BODY)
-                    .color(ink::BONE),
+                    .color(ink().bone),
             ),
     }
 }
@@ -306,8 +321,26 @@ fn poll(s: &mut S, t: f64, tx: &mut Tx) -> bool {
                 if open { s.door.open(s.look, tx) } else { s.door.close(s.look, tx) }
             }
         }
-        s.door.tick(t, &s.heart, Some(&s.pool), tx);
+        s.door.tick(t, &s.frame, &s.heart, Some(&s.pool), tx);
         return false;
+    }
+    if s.scene == "crest" {
+        if t == 0.0 {
+            s.crest.arrive(s.look, tx);
+        }
+        s.crest.tick(t, tx);
+        return false;
+    }
+    // Asks at 0.2 for the skin in `TO`.
+    if s.scene == "change" {
+        if t < 0.2 {
+            tx.wake_at(0.2);
+        } else if std::mem::replace(&mut s.page, 1) == 0 {
+            let to = std::env::var("TO").ok().and_then(|key| Skin::named(&key)).unwrap_or(Skin::Reliquary);
+            s.door.change(to, s.look, &s.frame, tx);
+            return true;
+        }
+        return s.door.tick(t, &s.frame, &s.heart, Some(&s.pool), tx) == Knell::Changed;
     }
     if s.scene == "push" {
         tx.wake_at(0.2);
@@ -338,14 +371,22 @@ macro_rules! scenes {
     ($($n:literal),+) => {
         &[
             $(($n, |s| s.scene = $n)),+,
-            ("pool-potato", |s| { s.scene = "pool"; s.look.quality = Quality::Potato }),
-            ("window-potato", |s| { s.scene = "window"; s.look.quality = Quality::Potato }),
+            ("pool-low", |s| { s.scene = "pool"; s.look.quality = Quality::Low }),
+            ("window-low", |s| { s.scene = "window"; s.look.quality = Quality::Low }),
+            ("crest-low", |s| { s.scene = "crest"; s.look.quality = Quality::Low }),
             ("pool-reduced", |s| { s.scene = "pool"; s.look.reduced = true }),
         ]
     };
 }
 
 fn main() {
+    // `SKIN=reliquary gallery --scene window ...`
+    if let Some(skin) = std::env::var("SKIN").ok().and_then(|key| Skin::named(&key)) {
+        wear(skin);
+    }
+    if let Some(dir) = std::env::var_os("CACHE") {
+        bloodshed_forge::keep_in(dir);
+    }
     rune::run(AppSpec::<S> {
         scenes: scenes![
             "window",
@@ -359,11 +400,15 @@ fn main() {
             "dried",
             "door",
             "push",
+            "change",
+            "crest",
+            "crest-still",
             "pool",
             "pool-bare",
             "fill",
             "vein",
-            "type"
+            "type",
+            "bare"
         ],
         fonts: script::FONTS,
         families: script::FAMILIES,

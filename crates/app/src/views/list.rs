@@ -251,7 +251,7 @@ pub fn land(s: &mut State, seq: u64, rows: Result<Results, String>, tx: &mut Tx)
     if s.hold.as_ref().is_some_and(|h| Some(h.row) != on) {
         s.hold = None;
     }
-    if !waiting {
+    if !waiting && s.quality() == bloodshed_forge::Quality::Full {
         s.heart.rest();
         s.vein.arrive();
     }
@@ -518,14 +518,14 @@ fn line(s: &State, list: &ListPage, i: usize, r: &Row, scale: f32) -> El {
     let hold = s.hold.as_ref().filter(|h| on && h.row == r.id);
     let mut words = row().grow(1.0).min_w(0.0).gap(10.0).items_center();
     if let Some(h) = hold {
-        words = words.child(text(h.prompt.clone()).font(look::TITLE).color(ink::BONE).truncate());
+        words = words.child(text(h.prompt.clone()).font(look::TITLE).color(ink().bone).truncate());
     } else if tall > ROW {
         words = words.child(
             col()
                 .min_w(0.0)
                 .shrink()
                 .gap(1.0)
-                .child(text(r.title.clone()).font(look::ANSWER).color(ink::BONE).truncate())
+                .child(text(r.title.clone()).font(look::ANSWER).color(ink().bone).truncate())
                 .child(text(r.subtitle.clone()).font(look::NOTE).color(look::faint(on)).truncate_middle()),
         );
     } else {
@@ -594,7 +594,7 @@ fn grid(list: &ListPage) -> El {
                 el().w_full()
                     .h_full()
                     .padding(3.0)
-                    .child(look::tile(text(face).font(look::EMOJI).color(ink::BONE), on))
+                    .child(look::tile(text(face).font(look::EMOJI).color(ink().bone), on))
                     .key(row_key(r))
                     .role("option")
                     .a11y_selected(on)
@@ -628,7 +628,7 @@ fn preview(s: &State, list: &ListPage, scale: f32) -> El {
     };
     let clip = match &list.detail {
         Some((_, _, Some(Ok(clip)))) => clip,
-        Some((_, _, Some(Err(why)))) => return pane(text(why.clone()).font(look::BODY).color(ink::ASH).wrap()),
+        Some((_, _, Some(Err(why)))) => return pane(text(why.clone()).font(look::BODY).color(ink().ash).wrap()),
         _ => return pane(el()),
     };
     let mut facts: Vec<(&str, String)> = vec![];
@@ -650,7 +650,7 @@ fn preview(s: &State, list: &ListPage, scale: f32) -> El {
                     .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
                     .role("image")
                     .label("Copied image"),
-                None => el().w_full().grow(1.0).center().child(look::glyph("image", 44.0, ink::ASH)),
+                None => el().w_full().grow(1.0).center().child(look::glyph("image", 44.0, ink().ash)),
             }
         }
         "color" => col()
@@ -661,10 +661,10 @@ fn preview(s: &State, list: &ListPage, scale: f32) -> El {
                 el().w_full()
                     .h(140.0)
                     .radius(10.0)
-                    .fill(ui::parse_color(&clip.text).unwrap_or(ink::IRON))
-                    .border(1.0, ink::SILVER.alpha(0.2)),
+                    .fill(ui::parse_color(&clip.text).unwrap_or(ink().iron))
+                    .border(1.0, ink().silver.alpha(0.2)),
             )
-            .child(text(clip.text.clone()).font(look::MONO).color(ink::BONE)),
+            .child(text(clip.text.clone()).font(look::MONO).color(ink().bone)),
         _ => {
             facts.push(("Length", ui::count(clip.text.chars().count(), "character", "characters")));
             col()
@@ -673,7 +673,7 @@ fn preview(s: &State, list: &ListPage, scale: f32) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(text(ui::clip_text(&clip.text, 6000)).font(look::MONO).color(ink::BONE).wrap().w_full())
+                .child(text(ui::clip_text(&clip.text, 6000)).font(look::MONO).color(ink().bone).wrap().w_full())
         }
     };
     let mut table = col().w_full().gap(5.0);
@@ -682,9 +682,9 @@ fn preview(s: &State, list: &ListPage, scale: f32) -> El {
             row()
                 .w_full()
                 .gap(12.0)
-                .child(text(name).font(look::NOTE).color(ink::ASH))
+                .child(text(name).font(look::NOTE).color(ink().ash))
                 .child(spacer())
-                .child(text(value).font(look::NOTE).color(ink::BONE).shrink().truncate()),
+                .child(text(value).font(look::NOTE).color(ink().bone).shrink().truncate()),
         );
     }
     pane(col().w_full().h_full().gap(12.0).child(content).child(look::rule()).child(table))

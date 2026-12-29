@@ -193,7 +193,7 @@ pub fn draw(s: &State, q: &TextEdit) -> El {
                 .h(36.0)
                 .px(14.0)
                 .items_center()
-                .child(text(say).font(look::BODY).color(ink::ASH).role("status")),
+                .child(text(say).font(look::BODY).color(ink().ash).role("status")),
         );
     }
     if t.list.is_empty() && q.text.is_empty() {
@@ -220,7 +220,7 @@ pub fn draw(s: &State, q: &TextEdit) -> El {
                             .w_full()
                             .items_center()
                             .gap(10.0)
-                            .child(text(name.clone()).font(look::TITLE).color(ink::BONE).shrink().truncate())
+                            .child(text(name.clone()).font(look::TITLE).color(ink().bone).shrink().truncate())
                             .child(
                                 text(if timer.ends.is_none() { "Paused" } else { "" })
                                     .font(look::NOTE)
@@ -228,13 +228,13 @@ pub fn draw(s: &State, q: &TextEdit) -> El {
                                     .nowrap(),
                             )
                             .child(spacer())
-                            .child(text(shown.clone()).font(look::PAGE).color(ink::BONE).nowrap()),
+                            .child(text(shown.clone()).font(look::PAGE).color(ink().bone).nowrap()),
                     )
-                    .child(el().w_full().h(3.0).radius(1.5).fill(ink::BONE.alpha(0.16)).child(
+                    .child(el().w_full().h(3.0).radius(1.5).fill(ink().bone.alpha(0.16)).child(
                         el().h(3.0).radius(1.5).w(382.0 * part.clamp(0.0, 1.0)).fill(if on {
-                            ink::BONE
+                            ink().bone
                         } else {
-                            ink::ARTERIAL
+                            ink().arterial
                         }),
                     )),
                 on,
@@ -259,8 +259,8 @@ pub fn draw(s: &State, q: &TextEdit) -> El {
         .padding(20.0)
         .gap(10.0)
         .items_center()
-        .child(text("Stopwatch").font(look::HEAD).color(ink::ASH))
-        .child(text(span(ms, true)).font(look::ANSWER).color(ink::BONE).role("timer").label("Stopwatch"));
+        .child(text("Stopwatch").font(look::HEAD).color(ink().ash))
+        .child(text(span(ms, true)).font(look::ANSWER).color(ink().bone).role("timer").label("Stopwatch"));
     if !t.laps.is_empty() {
         let mut laps = col().key("laps").w_full().grow(1.0).min_h(0.0).gap(6.0).pt(8.0).scroll(ScrollSpec::default());
         for (i, lap) in t.laps.iter().enumerate() {
@@ -268,9 +268,9 @@ pub fn draw(s: &State, q: &TextEdit) -> El {
             laps = laps.child(
                 row()
                     .w_full()
-                    .child(text(format!("Lap {}", t.laps.len() - i)).font(look::BODY).color(ink::ASH))
+                    .child(text(format!("Lap {}", t.laps.len() - i)).font(look::BODY).color(ink().ash))
                     .child(spacer())
-                    .child(text(span(lap - before, true)).font(look::MONO).color(ink::BONE)),
+                    .child(text(span(lap - before, true)).font(look::MONO).color(ink().bone)),
             );
         }
         right = right.child(laps);

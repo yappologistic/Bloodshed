@@ -263,7 +263,7 @@ fn pointer(s: &mut State, x: f32, y: f32) {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let Some(st) = &s.stage else { return el() };
-    cx.foreground(ink::BONE);
+    cx.foreground(ink().bone);
     let (w, h) = cx.window_size();
     let (k, scale) = (w / st.width as f32, cx.env().scale);
     st.k.set(k);
@@ -325,36 +325,40 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .inert()
                         .child(el().absolute(mid - 1.0, mid - 1.0).size(ZOOM as f32 + 2.0, ZOOM as f32 + 2.0).border(
                             1.5,
-                            if u32::from(r) + u32::from(g) + u32::from(b) > 380 { ink::VOID } else { ink::BONE },
+                            if u32::from(r) + u32::from(g) + u32::from(b) > 380 { ink().void } else { ink().bone },
                         )),
                 )
                 .child(
                     overlay::loupe(scale, side).absolute(left - overlay::LOUPE_RIM, top - overlay::LOUPE_RIM).inert(),
                 )
-                .child(
-                    tag(left + side / 2.0 - 62.0, top + side + overlay::LOUPE_RIM + 4.0)
-                        .w(124.0)
+                .child(tag(
+                    left + side / 2.0 - 60.0,
+                    top + side + overlay::LOUPE_RIM + 4.0,
+                    row()
+                        .gap(8.0)
+                        .items_center()
                         .child(
                             el().size(14.0, 14.0)
                                 .radius(4.0)
                                 .fill(Color::srgb(u32::from_be_bytes([0, r, g, b])))
-                                .border(1.0, ink::SILVER.alpha(0.4)),
+                                .border(1.0, ink().silver.alpha(0.4)),
                         )
-                        .child(text(st.hex()).font(look::MONO).color(ink::BONE)),
-                );
+                        .child(text(st.hex()).font(look::MONO).color(ink().bone)),
+                ));
         }
         Tool::Ruler | Tool::Capture => {
             let region = st.region();
-            let shade = ink::VOID.alpha(0.55);
+            let shade = ink().void.alpha(0.55);
             match region {
                 None => {
                     out = out
-                        .child(el().absolute(0.0, py).size(w, 1.0).fill(ink::SILVER.alpha(0.7)).inert())
-                        .child(el().absolute(px, 0.0).size(1.0, h).fill(ink::SILVER.alpha(0.7)).inert())
-                        .child(
-                            tag((px + 14.0).min(w - 110.0), (py + 14.0).min(h - 44.0))
-                                .child(text(format!("{}, {}", st.at.0, st.at.1)).font(look::MONO).color(ink::BONE)),
-                        );
+                        .child(el().absolute(0.0, py).size(w, 1.0).fill(ink().silver.alpha(0.7)).inert())
+                        .child(el().absolute(px, 0.0).size(1.0, h).fill(ink().silver.alpha(0.7)).inert())
+                        .child(tag(
+                            (px + 14.0).min(w - 130.0),
+                            (py + 14.0).min(h - 50.0),
+                            text(format!("{}, {}", st.at.0, st.at.1)).font(look::MONO).color(ink().bone),
+                        ));
                 }
                 Some((l, t, rw, rh)) => {
                     let (l, t, r, b) = (l as f32 * k, t as f32 * k, (l + rw) as f32 * k, (t + rh) as f32 * k);
@@ -367,7 +371,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                             }
                         }
                     }
-                    let y = if b + 44.0 > h { t - 38.0 } else { b + 8.0 };
+                    let y = if b + 58.0 > h { t - 50.0 } else { b + 10.0 };
                     out = out
                         .child(
                             if st.tool == Tool::Ruler {
@@ -378,10 +382,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                             .absolute(l, t)
                             .inert(),
                         )
-                        .child(
-                            tag(l.min(w - 160.0), y.max(8.0))
-                                .child(text(format!("{rw} × {rh}")).font(look::MONO).color(ink::BONE)),
-                        );
+                        .child(tag(
+                            l.min(w - 160.0),
+                            y.max(8.0),
+                            text(format!("{rw} × {rh}")).font(look::MONO).color(ink().bone),
+                        ));
                 }
             }
         }
@@ -393,32 +398,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Tool::Capture, false) => &[("Drag", "Choose a region"), ("Esc", "Close")],
         (Tool::Capture, true) => &[("Enter", "Copy the picture"), ("Ctrl S", "Save it"), ("Esc", "Start over")],
     };
-    let mut bar = look::card(row().h(44.0).px(16.0).gap(18.0).items_center());
+    let mut bar = row().h(26.0).px(10.0).gap(24.0).items_center();
     for (key, what) in help {
         bar = bar.child(
             row()
                 .gap(8.0)
                 .items_center()
                 .child(look::cap(key))
-                .child(text(*what).font(look::NOTE).color(ink::BONE).nowrap()),
+                .child(text(*what).font(look::NOTE).color(ink().bone).nowrap()),
         );
     }
     // Out of the way of whatever is at the top.
     let up = py > h * 0.8;
-    out.child(row().absolute(0.0, if up { 24.0 } else { h - 68.0 }).w(w).center().inert().child(bar))
+    out.child(row().absolute(0.0, if up { 24.0 } else { h - 68.0 }).w(w).center().inert().child(look::card(bar)))
 }
 
-fn tag(x: f32, y: f32) -> El {
-    look::card(row().h(30.0).px(10.0).gap(8.0).center()).absolute(x, y).inert()
+fn tag(x: f32, y: f32, content: El) -> El {
+    look::card(row().h(22.0).px(8.0).items_center().child(content)).absolute(x, y).inert()
 }
 fn cross(x: f32, y: f32) -> El {
     el().absolute(x - 9.0, y - 9.0)
         .size(18.0, 18.0)
         .inert()
-        .child(el().absolute(8.5, 0.0).size(1.0, 6.0).fill(ink::BONE))
-        .child(el().absolute(8.5, 12.0).size(1.0, 6.0).fill(ink::BONE))
-        .child(el().absolute(0.0, 8.5).size(6.0, 1.0).fill(ink::BONE))
-        .child(el().absolute(12.0, 8.5).size(6.0, 1.0).fill(ink::BONE))
+        .child(el().absolute(8.5, 0.0).size(1.0, 6.0).fill(ink().bone))
+        .child(el().absolute(8.5, 12.0).size(1.0, 6.0).fill(ink().bone))
+        .child(el().absolute(0.0, 8.5).size(6.0, 1.0).fill(ink().bone))
+        .child(el().absolute(12.0, 8.5).size(6.0, 1.0).fill(ink().bone))
 }
 
 fn find_pointer(s: &mut State, _: &mut Tx) {

@@ -8,8 +8,14 @@ use crate::scenes::{
     machine::{Diary, with},
 };
 use crate::state::{HOLD_SECONDS, Page, State};
-use bloodshed_engine::Scope;
-use rune::{App, Env, Ime, Key, KeyEvent, Runtime};
+use bloodshed_engine::{Effect, Scope};
+use rune::{App, Env, Ime, Key, KeyEvent, Mods, Runtime};
+
+/// The skin worn is one for the whole program: tests that change it take turns.
+fn dressing_room() -> std::sync::MutexGuard<'static, ()> {
+    static ROOM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ROOM.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 struct Play {
     rt: Runtime<State>,
@@ -173,6 +179,143 @@ fn shown_again_while_it_leaves_it_comes_back_ready() {
 }
 
 #[test]
+fn what_the_engine_saved_itself_is_not_written_over() {
+    let mut p = Play::new();
+    scenes::machine::SAVED_TONE.set(4);
+    p.rt.update(|s, tx| {
+        s.show(None, tx);
+        crate::effects::perform(s, vec![Effect::System("settings-changed".into())], None, false, tx);
+    });
+    p.run(0.2);
+    assert_eq!(p.see(|s| (s.settings.skin_tone, s.visible)), (4, true));
+    p.rt.update(|s, tx| s.change(tx, |set| set.sounds = false));
+    p.run(0.1);
+    let saved = p.diary.take().into_iter().rfind(|l| l.starts_with("call settings.set")).unwrap();
+    assert!(saved.contains("\"skin_tone\":4") && saved.contains("\"sounds\":false"), "{saved}");
+    scenes::machine::SAVED_TONE.set(0);
+}
+
+#[test]
+fn a_skin_is_tried_before_it_is_kept() {
+    let _turn = dressing_room();
+    use bloodshed_forge::Skin;
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        s.open_view("settings", "appearance", tx);
+        tx.focus("skin-garnet", true);
+    });
+    p.run(0.1);
+    p.press("right");
+    assert_eq!(p.see(|s| (s.dressed, s.settings.skin.clone())), (Skin::Reliquary, "garnet".into()));
+    p.press("escape");
+    assert_eq!(p.see(|s| (s.dressed, s.stack.len())), (Skin::Garnet, 2), "back to the old one, still on the page");
+    p.rt.update(|_, tx| tx.focus("skin-garnet", true));
+    p.run(0.05);
+    p.press("right").press("right").press("enter");
+    assert_eq!(p.see(|s| (s.dressed, s.settings.skin.clone())), (Skin::Nightshade, "nightshade".into()));
+    p.press("escape");
+    assert_eq!(p.see(|s| (s.dressed, s.stack.len())), (Skin::Nightshade, 1));
+}
+
+/// Any arrows, Enter and Escape on the skins end where the same keys end when pressed slowly,
+/// which is where a plain reading of the rules says: the look follows the latest choice.
+#[test]
+fn skins_follow_the_keys_at_any_speed() {
+    let _turn = dressing_room();
+    use bloodshed_forge::Skin;
+    const KEYS: [&str; 4] = ["right", "left", "enter", "escape"];
+    let mut p = Play::new();
+    // Where the keys lead: the skin that shows, and the one that is kept. `None`: off the page.
+    let rules = |keys: &[&str]| {
+        let (mut tried, mut kept) = (None::<usize>, 0);
+        for &key in keys {
+            match key {
+                "right" => tried = Some((tried.unwrap_or(kept) + 1) % 6),
+                "left" => tried = Some((tried.unwrap_or(kept) + 5) % 6),
+                "enter" => kept = tried.take().unwrap_or(kept),
+                _ if tried.take().is_none_or(|t| t == kept) => return None,
+                _ => {}
+            }
+        }
+        Some((Skin::ALL[tried.unwrap_or(kept)], Skin::ALL[kept].key().to_owned()))
+    };
+    let mut check = |keys: &[&str], gap: f64, quality: crate::api::QualityChoice, worn: bool| {
+        let Some(want) = rules(keys) else { return };
+        p.rt.update(move |s, tx| {
+            s.start_over();
+            s.settings = crate::api::Settings { first_run_done: true, quality, ..Default::default() };
+            s.show(None, tx);
+            s.open_view("settings", "appearance", tx);
+            tx.focus("skin-garnet", true);
+        });
+        p.run(0.05);
+        for key in keys {
+            p.rt.key(event(key));
+            p.rt.key_up(event(key));
+            p.run(gap);
+        }
+        p.run(0.05);
+        let now = p.see(|s| (s.dressed, s.settings.skin.clone()));
+        assert_eq!(now, want, "{keys:?}, {gap} s apart, {quality:?}");
+        // The metal is forged on a thread of its own, in real time.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while worn && bloodshed_forge::worn() != want.0 {
+            assert!(std::time::Instant::now() < until, "{keys:?}: chosen, and never put on");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            p.run(0.05);
+        }
+    };
+    use crate::api::QualityChoice::{Full, Low};
+    // Shortest first, so the first failure is the simplest one.
+    for n in 1..=3u32 {
+        for code in 0..4usize.pow(n) {
+            let keys: Vec<&str> = (0..n).map(|i| KEYS[code / 4usize.pow(i) % 4]).collect();
+            check(&keys, 0.0, Low, false);
+            check(&keys, 0.05, Low, false);
+        }
+    }
+    let some: [&[&str]; 4] =
+        [&["right"; 3], &["right", "right", "enter", "left"], &["left", "right"], &["left", "escape"]];
+    for keys in some {
+        for gap in [0.0, 0.05, 0.4] {
+            check(keys, gap, Full, true);
+        }
+    }
+}
+
+#[test]
+fn a_skin_only_looked_at_is_gone_when_the_page_is() {
+    let _turn = dressing_room();
+    use bloodshed_forge::Skin;
+    let mut p = Play::new();
+    p.rt.update(|s, tx| {
+        s.show(None, tx);
+        s.open_view("settings", "appearance", tx);
+        tx.focus("skin-garnet", true);
+    });
+    p.run(0.1);
+    p.press("right");
+    assert_eq!(p.see(|s| s.dressed), Skin::Reliquary);
+    p.rt.update(|s, _| s.hide());
+    p.run(0.1);
+    assert_eq!(p.see(|s| s.dressed), Skin::Garnet);
+}
+
+#[test]
+fn every_skin_draws_and_an_unknown_one_is_garnet() {
+    let _turn = dressing_room();
+    use bloodshed_forge::Skin;
+    let mut p = Play::new();
+    let names = Skin::ALL.map(|s| (s.key(), s));
+    for (name, skin) in names.into_iter().chain([("velvet", Skin::Garnet)]) {
+        p.rt.update(move |s, tx| s.change(tx, |set| set.skin = name.into()));
+        p.run(0.1);
+        assert_eq!(p.see(|s| s.dressed), skin);
+        assert_eq!(p.title(), "Firefox");
+    }
+}
+
+#[test]
 fn the_actions_panel_filters_and_runs() {
     let mut p = Play::new();
     p.press("ctrl+k").type_in("copy");
@@ -295,25 +438,45 @@ fn a_timer_starts_from_words() {
     assert!(p.see(|s| s.timers.list[0].ends.is_none()), "Enter pauses it");
 }
 
+/// On every system, and however the one already there is spelled.
 #[test]
 fn a_hotkey_in_use_is_refused_with_a_reason() {
-    let mut p = Play::new();
-    p.rt.update(|s, tx| {
-        s.settings.hotkeys.insert("emoji".into(), "ctrl+shift+e".into());
-        s.open_view("settings", "", tx);
-    });
-    p.run(0.1);
-    p.rt.update(|s, _| {
-        if let Page::Settings(q) = s.page_mut() {
-            q.recording = Some(String::new());
-        }
-    });
-    p.press("ctrl+shift+e");
-    let why = p.see(|s| if let Page::Settings(q) = s.page() { q.trouble.clone() } else { None }).unwrap();
-    assert!(why.contains("already used for “Emoji”"), "{why}");
-    p.press("ctrl+shift+b");
-    assert_eq!(p.see(|s| s.settings.hotkey.clone()), "ctrl+shift+b");
-    assert!(p.see(|s| s.host.log.contains(&Ask::Hotkeys)), "in use at once");
+    use rune::KeyPlatform::{Linux, Mac, Windows};
+    let trouble = |p: &mut Play| p.see(|s| if let Page::Settings(q) = s.page() { q.trouble.clone() } else { None });
+    for (on, there) in [
+        (Linux, "ctrl+shift+e"),
+        (Linux, "Shift+Control+E"),
+        (Windows, "mod+shift+e"),
+        (Mac, "ctrl+shift+e"),
+        (Mac, "shift+control+KeyE"),
+    ] {
+        let press = |key: char, ctrl| {
+            let ctrl_is_primary = on != Mac;
+            let mods = Mods { ctrl, shift: true, logo: !ctrl, cmd: ctrl == ctrl_is_primary, ..Mods::NONE };
+            KeyEvent { key: Key::Command(key), mods }
+        };
+        let mut p = Play::new();
+        p.rt.set_key_platform(on);
+        p.rt.update(|s, tx| {
+            s.settings.hotkeys.insert("emoji".into(), there.into());
+            s.open_view("settings", "", tx);
+        });
+        p.run(0.1);
+        p.rt.update(|s, _| {
+            if let Page::Settings(q) = s.page_mut() {
+                q.recording = Some(String::new());
+            }
+        });
+        p.rt.key(press('e', true));
+        p.run(0.1);
+        let why = trouble(&mut p).unwrap();
+        assert!(why.contains("already used for “Emoji”"), "{why}");
+        // Super is another key, on a Mac as well.
+        p.rt.key(press('e', false));
+        p.run(0.1);
+        assert_eq!(p.see(|s| s.settings.hotkey.clone()), "shift+super+e", "{on:?}");
+        assert!(p.see(|s| s.host.log.contains(&Ask::Hotkeys)), "in use at once");
+    }
 }
 
 #[test]
@@ -342,9 +505,17 @@ fn zones_move_with_the_arrows_and_undo() {
 
 #[test]
 fn every_scene_draws_with_names_for_a_screen_reader() {
+    let _turn = dressing_room();
+    // One window for all of them: the frame is forged once, not once for every scene.
+    let mut rt = App::new(scenes::spec()).headless_runtime(crate::ui::window(1.0), Env::new(true, 1.0));
     for &(name, play) in scenes::SCENES {
-        let mut rt = App::new(scenes::spec()).headless_runtime(crate::ui::window(1.0), Env::new(true, 1.0));
-        rt.update(move |s, _| play(s));
+        rt.update(move |s, _| {
+            bloodshed_forge::wear(bloodshed_forge::Skin::Garnet);
+            let forged = std::mem::take(&mut s.frame);
+            *s = scenes::state();
+            s.frame = forged;
+            play(s);
+        });
         for _ in 0..6 {
             rt.frame(0.1);
         }

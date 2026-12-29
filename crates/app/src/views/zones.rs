@@ -209,18 +209,24 @@ pub fn draw(s: &State, p: &ZonesPage) -> El {
                 .a11y_selected(on)
                 .label(format!("{}: {}% wide, {}% tall", z.name, z.w / 10, z.h / 10))
                 .center()
-                .radius(8.0)
-                .fill(if on { ink::GARNET } else { ink::IRON })
-                .border(1.0, ink::SILVER.alpha(if on { 0.55 } else { 0.25 }))
+                .child(look::slab(on, i as f32))
+                // Enamel this large would shout down the name on it.
                 .child(
-                    text(z.name.clone()).font(look::TITLE).color(ink::BONE).truncate().max_w(at(z.w, CANVAS.0) - 16.0),
+                    el().absolute(4.0, 4.0)
+                        .size(at(z.w, CANVAS.0) - 12.0, at(z.h, CANVAS.1) - 12.0)
+                        .radius(4.0)
+                        .fill(ink().void.alpha(if on { 0.45 } else { 0.25 }))
+                        .inert(),
+                )
+                .child(
+                    text(z.name.clone()).font(look::TITLE).color(ink().bone).truncate().max_w(at(z.w, CANVAS.0) - 16.0),
                 )
                 .child(text(format!("{} × {}%", z.w / 10, z.h / 10)).font(look::NOTE).color(look::faint(on)))
                 .child(
                     el().pin(None, None, Some(4.0), Some(4.0))
                         .size(12.0, 12.0)
                         .radius(3.0)
-                        .border(1.0, ink::SILVER.alpha(0.5))
+                        .border(1.0, ink().silver.alpha(0.5))
                         .inert(),
                 )
                 .on_drag(move |s: &mut State, d, tx| {
@@ -229,7 +235,7 @@ pub fn draw(s: &State, p: &ZonesPage) -> El {
                 }),
         );
     }
-    let mut starts = col().w_full().gap(8.0).child(text("Start from").font(look::NOTE).color(ink::ASH));
+    let mut starts = col().w_full().gap(8.0).child(text("Start from").font(look::NOTE).color(ink().ash));
     for (n, name) in ["Two halves", "Three columns", "One and two", "Four corners"].into_iter().enumerate() {
         starts = starts.child(
             ui::button(format!("preset-{n}"), name, Press::Normal, move |s, tx| {

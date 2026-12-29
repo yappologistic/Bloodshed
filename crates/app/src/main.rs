@@ -21,6 +21,7 @@ mod stage;
 mod state;
 #[cfg(test)]
 mod tests;
+mod thrift;
 mod tray;
 mod ui;
 mod views;
@@ -52,10 +53,13 @@ fn main() {
             std::process::exit(code)
         }
     };
+    let control = args.first().is_some_and(|a| a == "ctl");
+    if !control {
+        thrift::begin();
+    }
     // One name for the desktop entry, the login item and the taskbar.
     rune::set_app_id(ID);
     let platform: Arc<dyn Platform> = Arc::from(bloodshed_platform::current());
-    let control = args.first().is_some_and(|a| a == "ctl");
     if control && cli::token(&args).is_none() {
         std::process::exit(cli::control(&args, &platform.paths().cache));
     }
@@ -69,6 +73,7 @@ fn main() {
     }
     let data = desk::data_dir(platform.as_ref());
     let cache = platform.paths().cache;
+    bloodshed_forge::keep_in(cache.join("skins"));
     let desk = Desk::threads(move || open_engine(&data), platform);
     let app = App::new(spec()).init(move || {
         let mut s = State::new(desk, host::Host::default());
@@ -127,6 +132,7 @@ fn root(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
 
 fn window(app: App<State>) -> App<State> {
     app.keep_running()
+        .release_gpu_when_closed()
         .accessory()
         .window_options(
             WindowOptions::launcher_panel()

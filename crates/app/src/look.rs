@@ -47,7 +47,7 @@ pub fn rest() {
 
 /// The quieter text on a row.
 pub fn faint(on: bool) -> Color {
-    if on { ink::ASH_ON_BLOOD } else { ink::ASH }
+    if on { ink().ash_on_blood } else { ink().ash }
 }
 
 pub use bloodshed_forge::sound::Sound;
@@ -62,7 +62,7 @@ pub fn cell(body: El, on: bool) -> El {
     if on {
         el().w_full().child(skin::plate(Plate::Garnet, 5.0, 3.0)).child(body)
     } else {
-        body.radius(5.0).hover(ink::IRON)
+        body.radius(5.0).hover(ink().iron)
     }
 }
 /// The same for one square of a grid.
@@ -71,14 +71,30 @@ pub fn tile(content: El, on: bool) -> El {
     if on {
         base.child(skin::plate(Plate::Garnet, 5.0, 3.0)).child(content)
     } else {
-        base.radius(5.0).hover(ink::IRON).child(content)
+        base.radius(5.0).hover(ink().iron).child(content)
     }
+}
+/// A piece of a layout: iron, or enamel when it is the one that keys move.
+pub fn slab(on: bool, seed: f32) -> El {
+    skin::plate(if on { Plate::Garnet } else { Plate::Iron }, 7.0, 20.0 + seed)
+}
+/// The hollow that something is set in.
+pub fn trough() -> El {
+    skin::plate(Plate::Trough, 6.0, 6.0)
+}
+/// The heart in its thorns.
+pub fn crest(size: f32) -> El {
+    thread_local!(static ART: rune::Pixels = {
+        let art = image::load_from_memory(include_bytes!("../assets/heart.png")).expect("our own picture").into_rgba8();
+        rune::Pixels::from_rgba(art.width(), art.height(), art.into_raw())
+    });
+    ART.with(|art| el().size(size, size).pixels_fit(art, rune::SurfaceFit::Fit)).inert()
 }
 pub fn rule() -> El {
     skin::divider()
 }
 pub fn upright() -> El {
-    el().w(1.0).h_full().fill(ink::SEAM)
+    el().w(1.0).h_full().fill(ink().seam)
 }
 pub fn cap(label: &str) -> El {
     skin::key(label)
@@ -132,19 +148,11 @@ pub fn switch(key: &str, on: bool) -> El {
 pub fn glyph(name: &str, size: f32, color: Color) -> El {
     match bloodshed_forge::glyph::named(name) {
         Some(sign) => rune::icon(sign, size).color(color).inert(),
-        None => el().size(size, size).center().child(text(sign_of(name)).font(BODY).color(color)).inert(),
-    }
-}
-/// The two signs that are plain letters.
-fn sign_of(name: &str) -> &'static str {
-    match name {
-        "back" => "←",
-        "close" => "×",
-        _ => "",
+        None => el().size(size, size).inert(),
     }
 }
 pub fn wordmark() -> El {
-    text("Bloodshed").font(WORDMARK).color(ink::BONE)
+    text("Bloodshed").font(WORDMARK).color(ink().bone)
 }
 /// Two columns with a seam between.
 pub fn split(left: El, right: El) -> El {

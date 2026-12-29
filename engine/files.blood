@@ -13,10 +13,12 @@ const NONE: u32 = 0xFFFF_FFFF
 const IS_DIR: u8 = 1
 /// A folder that is walked into, not one that is a single thing to its owner.
 const OPEN: u8 = 2
+/// A link directly under a root, such as a Documents folder that was moved to another disk.
+const LINK: u8 = 4
 
 const MAGIC: u32 = 0x31465342
 /// Raise this when the format or the rules below change; old files are then read as nothing.
-const VERSION: u32 = 1
+const VERSION: u32 = 2
 
 /// A folder and the run of items directly inside it.
 priv struct Folder {
@@ -93,11 +95,43 @@ pub fn split(path: str) -> (str, str) {
     ("", path.clone())
 }
 
+/// A root as the walk writes it: one separator on Windows, and none at the end unless it is all
+/// there is.
+pub fn tidy(root: str, windows: bool) -> str {
+    let s = if windows { root.replace("/", "\\") } else { root.clone() }
+    let end = s.len()
+    while end > 1 && (s.byte(end - 1) == '/' || windows && s.byte(end - 1) == '\\') { end -= 1 }
+    let out = s[0..end].clone()
+    if windows && is_drive(out) { out.push("\\") }
+    out
+}
+
+/// `C:`, with or without its separator.
+priv fn is_drive(s: str) -> bool { (s.len() == 2 || s.len() == 3 && s.byte(2) == '\\') && s.byte(1) == ':' }
+
+/// What two spellings of one path have in common.
+priv fn sameness(path: str, windows: bool) -> str { if windows { std.text.lower(path) } else { path.clone() } }
+
+/// Whether `path` is `folder` or lies in it.
+priv fn within(path: str, folder: str) -> bool {
+    if !path.starts_with(folder) { return false }
+    if path.len() == folder.len() { return true }
+    let last = folder.byte(folder.len() - 1)
+    last == '/' || last == '\\' || path.byte(folder.len()) == '/' || path.byte(folder.len()) == '\\'
+}
+
+/// Whether a folder's time can be believed to move when something is put in it. FAT and exFAT on
+/// Windows leave it alone, so a stick would never be looked at again. Their clocks tick in
+/// hundredths of a second or slower and those of NTFS and ReFS in ten-millionths, which tells them apart.
+priv fn keeps_time(stamp: i64, windows: bool) -> bool { stamp > 0 && !(windows && stamp % 10_000_000 == 0) }
+
 // ---- What is worth showing ----
 
 /// Folders of things nobody opens by name, wherever they are.
-const NOISE: [str; 14] = ["node_modules", "__pycache__", "venv", "site-packages", "bower_components", "DerivedData", "AppData",
-    "$$RECYCLE.BIN", "$$Recycle.Bin", "System Volume Information", "lost+found", "CMakeFiles", "Library", "snap"]
+const NOISE: [str; 12] = ["node_modules", "__pycache__", "venv", "site-packages", "bower_components", "DerivedData", "AppData",
+    "$$RECYCLE.BIN", "$$Recycle.Bin", "System Volume Information", "lost+found", "CMakeFiles"]
+/// What Windows keeps at the top of its own drive.
+const SYSTEM: [str; 6] = ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "PerfLogs", "Recovery"]
 
 /// Folders that are only noise beside a file that says a tool made them.
 const MADE: [str; 8] = ["target", "build", "dist", "out", "vendor", "Pods", "obj", "bin"]
@@ -107,10 +141,13 @@ const MAKERS: [str; 15] = ["Cargo.toml", "package.json", "build.gradle", "build.
 /// Folders their owner sees as one thing.
 const BUNDLES: [str; 8] = [".app", ".framework", ".bundle", ".photoslibrary", ".xcodeproj", ".xcworkspace", ".musiclibrary", ".lproj"]
 
-priv fn is_noise(name: str, made_here: bool, d: std.sys.DirEntry) -> bool {
+priv fn is_noise(name: str, made_here: bool, drive: bool, d: std.sys.DirEntry) -> bool {
     if name.is_empty() || name.byte(0) == '.' || d.hidden { return true }
     if d.kind != .Dir { return false }
     for n in NOISE { if name == n { return true } }
+    // Elsewhere these are names a person may well choose.
+    if std.os.macos() && name == "Library" || std.os.linux() && name == "snap" { return true }
+    if drive { for n in SYSTEM { if name == n { return true } } }
     if made_here { for n in MADE { if name == n { return true } } }
     false
 }
@@ -167,8 +204,15 @@ pub fn refresh(old: Files, roots: Vec<str>, now_ms: u64) -> Files needs { std.sy
     let seen: std.Set<str> = Set.new()
     // Breadth first, so that a cap cuts the deepest and least likely.
     let queue: Vec<(str, u32, u32, u8)> = []
-    for r in roots {
-        if !r.is_empty() && seen.insert(r.clone()) { queue.push((r.clone(), NONE, NONE, 0)) }
+    let windows = std.os.windows()
+    // Where each root really is, for telling whether a link leads out of all of them.
+    let real: Vec<str> = []
+    for given in roots {
+        if given.is_empty() { continue }
+        let r = tidy(given, windows)
+        if !seen.insert(sameness(r, windows)) { continue }
+        real.push(sameness(std.sys.Fs.resolve(r) catch { std.sys.IoError { .. } => r.clone() }, windows))
+        queue.push((r, NONE, NONE, 0))
     }
     let next: u64 = 0
     while next < queue.len() && f.len() < MAX_ITEMS {
@@ -178,10 +222,11 @@ pub fn refresh(old: Files, roots: Vec<str>, now_ms: u64) -> Files needs { std.sy
         let depth = queue[next].3
         next += 1
         let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
-        if stat.kind != .Dir && !(parent == NONE && stat.kind == .Symlink) { continue }
+        let linked = stat.kind == .Symlink && (parent == NONE || f.flags[spot.to_u64()] & LINK != 0)
+        if stat.kind != .Dir && !linked { continue }
         let stamp = stat.modified.ns
         // A folder touched within the last seconds may change again without its clock moving.
-        let settled = stat.kind == .Dir && stamp > 0 && stamp / 1_000_000 + 3_000 < now_ms.to_i64()
+        let settled = stat.kind == .Dir && keeps_time(stamp, windows) && stamp / 1_000_000 + 3_000 < now_ms.to_i64()
         let d = if known.get_cloned(path) is .Some(was) {
             let o = was.to_u64()
             if settled && old.folders[o].changed == stamp {
@@ -192,25 +237,43 @@ pub fn refresh(old: Files, roots: Vec<str>, now_ms: u64) -> Files needs { std.sy
         } else { read_folder(mut f, path, parent, spot, if settled { stamp } else { 0 }, depth) }
         if depth >= MAX_DEPTH { continue }
         for i in f.folders[d].from.to_u64()..f.folders[d].to.to_u64() {
-            if f.flags[i] & OPEN == 0 { continue }
             let child = join(path, f.name(i))
-            if seen.insert(child.clone()) { queue.push((child, d.to_u32(), i.to_u32(), depth + 1)) }
+            if f.flags[i] & LINK != 0 {
+                f.flags[i] = LINK
+                if !leads_out(child, windows, mut real) { continue }
+                f.flags[i] = LINK | OPEN | IS_DIR
+            }
+            if f.flags[i] & OPEN == 0 { continue }
+            if seen.insert(sameness(child, windows)) { queue.push((child, d.to_u32(), i.to_u32(), depth + 1)) }
         }
     }
     f.ix.seal()
     f
 }
 
+/// Whether the link `path` leads to a folder that no root reaches and that reaches no root, so that
+/// walking it finds something new and comes to an end. If so it is remembered as reached.
+priv fn leads_out(path: str, windows: bool, mut real: Vec<str>) -> bool needs { std.sys.Fs } {
+    let to = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let stat = std.sys.Fs.stat(to) catch { std.sys.IoError { .. } => return false }
+    if stat.kind != .Dir { return false }
+    let there = sameness(to, windows)
+    for r in real { if within(there, r) || within(r, there) { return false } }
+    real.push(there)
+    true
+}
+
 priv fn read_folder(mut f: Files, path: str, parent: u32, spot: u32, changed: i64, depth: u8) -> u64 needs { std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => [] }
     let d = begin(mut f, path, parent, spot, changed, depth)
     let made = makes_things(entries)
+    let drive = is_drive(path)
     let n: u64 = 0
     for e in entries {
-        if is_noise(e.name, made, e) { continue }
+        if is_noise(e.name, made, drive, e) { continue }
         if n == MAX_IN_FOLDER || f.len() == MAX_ITEMS { break }
         n += 1
-        let flag: u8 = if e.kind != .Dir { 0 } else if is_bundle(e.name) { IS_DIR } else { IS_DIR | OPEN }
+        let flag: u8 = if e.kind == .Symlink && depth == 0 { LINK } else if e.kind != .Dir { 0 } else if is_bundle(e.name) { IS_DIR } else { IS_DIR | OPEN }
         add(mut f, e.name, flag)
     }
     d

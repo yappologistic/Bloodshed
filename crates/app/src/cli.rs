@@ -73,14 +73,16 @@ fn mailbox(cache: &Path, token: &str) -> PathBuf {
 pub fn reply(s: &State, token: String, code: i32, words: String) {
     let path = mailbox(&s.cache, &token);
     // Not behind the work already waiting for the system thread: somebody is looking at a terminal.
-    s.desk.long(move |_, _| {
-        let draft = path.with_extension("part");
-        let Some(folder) = path.parent() else { return };
-        std::fs::create_dir_all(folder)
-            .and_then(|()| std::fs::write(&draft, format!("{code}\n{words}")))
-            .and_then(|()| std::fs::rename(&draft, &path))
-            .ok();
-    });
+    s.desk.long(move |_, _| post(&path, &format!("{code}\n{words}")));
+}
+/// The answer appears whole or not at all: `ctl` may look at any moment.
+fn post(path: &Path, answer: &str) {
+    let draft = path.with_extension("part");
+    let Some(folder) = path.parent() else { return };
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(&draft, answer))
+        .and_then(|()| std::fs::rename(&draft, path))
+        .ok();
 }
 
 /// The `ctl` side: hands the arguments to the running copy, prints its answer, gives the exit code.
@@ -179,20 +181,13 @@ pub fn obey(s: &mut State, order: Order, activation: Option<String>, token: Opti
     }
     if let Some(token) = token {
         if s.host.quitting() {
-            reply_now(s, &token);
+            // Quitting does not wait for the other threads, so its answer is written right here.
+            post(&mailbox(&s.cache, &token), "0\n");
         } else {
             reply(s, token, answer.0, answer.1);
         }
     }
     host::settle(s);
-}
-/// Quitting does not wait for the other threads, so its answer is written right here.
-fn reply_now(s: &State, token: &str) {
-    let path = mailbox(&s.cache, token);
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).ok();
-    }
-    std::fs::write(path, "0\n").ok();
 }
 
 #[cfg(test)]
@@ -214,6 +209,25 @@ mod tests {
         for bad in ["ctl", "ctl run", "ctl dance", "--fast"] {
             assert_eq!(read(bad).unwrap_err().1, 2, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_answer_is_never_seen_half_written() {
+        let dir = std::env::temp_dir().join(format!("bloodshed-post-{}", std::process::id()));
+        let words = format!("0\n{}", "x".repeat(1 << 16));
+        for i in 0..300 {
+            let path = mailbox(&dir, &format!("token{i}"));
+            std::thread::scope(|scope| {
+                scope.spawn(|| post(&path, &words));
+                let answer = loop {
+                    if let Ok(answer) = std::fs::read_to_string(&path) {
+                        break answer;
+                    }
+                };
+                assert_eq!(answer.len(), words.len());
+            });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

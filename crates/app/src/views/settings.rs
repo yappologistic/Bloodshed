@@ -6,6 +6,7 @@ use crate::host::Ask;
 use crate::look::{self, Press, ink};
 use crate::state::{Page, State, field};
 use crate::ui;
+use bloodshed_forge::Skin;
 use rune::{El, FileDialogOptions, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
 use serde_json::{Value, json};
 
@@ -37,6 +38,8 @@ pub struct SettingsPage {
     pub recording: Option<String>,
     pub trouble: Option<String>,
     pub filter: TextEdit,
+    /// The skin being looked at, not yet kept.
+    pub trying: Option<Skin>,
     pub exclude: TextEdit,
     /// The command whose alias is open, and the text in it.
     pub alias: Option<(String, TextEdit)>,
@@ -63,6 +66,9 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
                 }
                 Err(why) => s.complain("Settings could not be read, so the usual ones are in use", why, tx),
             }
+            s.read = true;
+            s.dress(tx);
+            s.forge_ahead();
             crate::welcome_if_new(s, tx);
         }
         (Slot::SettingsSaved, Err(why)) => s.complain("Settings were not saved", why, tx),
@@ -111,12 +117,26 @@ pub fn answer(s: &mut State, slot: Slot, value: Result<Value, String>, tx: &mut 
 }
 
 /// Who already has this hotkey, if anyone but `me`.
-pub fn taken(s: &State, chord: &str, me: &str) -> Option<String> {
-    if !me.is_empty() && s.settings.hotkey == chord {
+fn taken(s: &State, chord: &str, me: &str, on: rune::KeyPlatform) -> Option<String> {
+    let same = |held: &str| crate::keys::same(held, chord, on);
+    if !me.is_empty() && same(&s.settings.hotkey) {
         return Some("showing Bloodshed".into());
     }
-    s.settings.hotkeys.iter().find(|(key, held)| held.as_str() == chord && key.as_str() != me).map(|(key, _)| {
+    s.settings.hotkeys.iter().find(|(key, held)| same(held) && key.as_str() != me).map(|(key, _)| {
         s.commands.iter().find(|c| &c.key == key).map_or_else(|| key.clone(), |c| format!("“{}”", c.title))
+    })
+}
+
+/// The free hotkey this key press spells for the command `me`, or for the window when that is
+/// empty. `Err` says why not.
+pub fn heard(s: &State, ev: &KeyEvent, me: &str, tx: &Tx) -> Option<Result<String, String>> {
+    let on = tx.key_platform();
+    Some(match crate::keys::record(ev, tx.physical_key(), on)? {
+        Ok(chord) => match taken(s, &chord, me, on) {
+            Some(who) => Err(format!("{} is already used for {who}.", crate::keys::hotkey_caps(&chord).join(" + "))),
+            None => Ok(chord),
+        },
+        Err(why) => Err(why.to_owned()),
     })
 }
 
@@ -132,15 +152,9 @@ pub fn record(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let chord = if clear && !me.is_empty() {
         Ok(String::new())
     } else {
-        match crate::keys::record(ev) {
+        match heard(s, ev, &me, tx) {
             None => return true,
-            Some(Ok(chord)) => match taken(s, &chord, &me) {
-                Some(who) => {
-                    Err(format!("{} is already used for {who}.", crate::keys::hotkey_caps(&chord).join(" + ")))
-                }
-                None => Ok(chord),
-            },
-            Some(Err(why)) => Err(why.to_owned()),
+            Some(heard) => heard,
         }
     };
     match chord {
@@ -172,6 +186,18 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let naming = page(s).is_some_and(|p| p.alias.is_some());
     match ev.key {
         Key::Enter if naming => close_alias(s, tx),
+        Key::Enter if page(s).is_some_and(|p| p.trying.is_some()) => return keep_skin(s, tx),
+        // Moved here and not by the focus, which only follows once the page is drawn again: a key
+        // held down must not wait for that.
+        Key::Left | Key::Right if ev.mods == rune::Mods::NONE && on_a_skin(tx) => {
+            let kept = s.kept_skin();
+            let Some(p) = page(s) else { return false };
+            let now = p.trying.unwrap_or(kept);
+            let (at, n) = (Skin::ALL.iter().position(|k| *k == now).unwrap_or(0), Skin::ALL.len());
+            let next = Skin::ALL[(at + if ev.key == Key::Right { 1 } else { n - 1 }) % n];
+            p.trying = Some(next);
+            tx.focus(format!("skin-{}", next.key()), true);
+        }
         Key::PageDown | Key::PageUp if ev.mods.cmd => {
             let Some(p) = page(s) else { return false };
             let (at, n) = (TABS.iter().position(|t| t.0 == p.tab).unwrap_or(0), TABS.len());
@@ -180,6 +206,10 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+fn on_a_skin(tx: &Tx) -> bool {
+    tx.focused().is_some_and(|k| Skin::ALL.iter().any(|skin| k.ends_with(&format!("skin-{}", skin.key()))))
 }
 
 fn close_alias(s: &mut State, tx: &mut Tx) {
@@ -222,9 +252,9 @@ pub fn recorder(
 ) -> El {
     let mut face = look::sunk(row().h(34.0).min_w(96.0).px(10.0).gap(5.0).center());
     if recording {
-        face = face.border(1.0, ink::EMBER).child(text("Press the keys").font(look::NOTE).color(ink::BONE).nowrap());
+        face = face.border(1.0, ink().ember).child(text("Press the keys").font(look::NOTE).color(ink().bone).nowrap());
     } else if chord.is_empty() {
-        face = face.child(text("Set hotkey").font(look::NOTE).color(ink::ASH).nowrap());
+        face = face.child(text("Set hotkey").font(look::NOTE).color(ink().ash).nowrap());
     } else {
         for cap in crate::keys::hotkey_caps(chord) {
             face = face.child(look::cap(&cap));
@@ -267,7 +297,7 @@ pub fn draw(s: &State, p: &SettingsPage) -> El {
                     .gap(10.0)
                     .items_center()
                     .child(look::glyph(icon, 18.0, look::faint(on)))
-                    .child(text(name).font(look::BODY).color(ink::BONE).truncate()),
+                    .child(text(name).font(look::BODY).color(ink().bone).truncate()),
                 on,
             )
             .key(format!("tab-{id}"))
@@ -298,7 +328,7 @@ fn panel(key: &'static str) -> El {
     ui::sheet(key).gap(0.0).role("tabpanel")
 }
 fn trouble(p: &SettingsPage) -> El {
-    p.trouble.as_ref().map_or_else(el, |why| text(why.clone()).font(look::NOTE).color(ink::EMBER).wrap().role("alert"))
+    p.trouble.as_ref().map_or_else(el, |why| text(why.clone()).font(look::NOTE).color(ink().ember).wrap().role("alert"))
 }
 
 fn general(s: &State, p: &SettingsPage) -> El {
@@ -333,9 +363,9 @@ fn general(s: &State, p: &SettingsPage) -> El {
 /// What went wrong when the engine started, until the next start.
 fn problems(all: &[String]) -> El {
     let mut out = col().w_full().py(10.0).gap(4.0).key("problems").role("note");
-    out = out.child(text("Needs a look").font(look::BODY).color(ink::BONE));
+    out = out.child(text("Needs a look").font(look::BODY).color(ink().bone));
     for what in all {
-        out = out.child(text(what.clone()).font(look::NOTE).color(ink::ASH).wrap());
+        out = out.child(text(what.clone()).font(look::NOTE).color(ink().ash).wrap());
     }
     out
 }
@@ -347,11 +377,11 @@ pub fn by_hand(why: &str) -> El {
         .role("note")
         .mt(4.0)
         .mb(12.0)
-        .child(text(format!("The hotkey is not set. {why}")).font(look::BODY).color(ink::BONE).wrap())
+        .child(text(format!("The hotkey is not set. {why}")).font(look::BODY).color(ink().bone).wrap())
         .child(
             text("Your desktop can still do it: in its keyboard settings, add a shortcut that runs this command.")
                 .font(look::NOTE)
-                .color(ink::ASH)
+                .color(ink().ash)
                 .wrap(),
         )
         .child(
@@ -359,7 +389,7 @@ pub fn by_hand(why: &str) -> El {
                 .w_full()
                 .gap(10.0)
                 .items_center()
-                .child(text("bloodshed ctl toggle").font(look::MONO).color(ink::BONE).grow(1.0).selectable(true))
+                .child(text("bloodshed ctl toggle").font(look::MONO).color(ink().bone).grow(1.0).selectable(true))
                 .child(ui::button("copy-command", "Copy", Press::Normal, |s, tx| {
                     tx.copy("bloodshed ctl toggle");
                     s.tell("Copied", "", tx);
@@ -367,13 +397,70 @@ pub fn by_hand(why: &str) -> El {
         )
 }
 
+/// A row of skins. Going over one shows it on everything; Enter keeps it.
+fn skins(s: &State) -> El {
+    let kept = s.kept_skin();
+    let trying = if let Page::Settings(p) = s.page() { p.trying } else { None };
+    let now = trying.unwrap_or(kept);
+    let mut row_of =
+        row().key("skins").role("radiogroup").label("Skin").gap(8.0).items_center().focus_group().no_focus_follows();
+    if trying.is_some_and(|t| t != kept) {
+        row_of = row_of.child(ui::button("keep-skin", "Keep", Press::Normal, |s, tx| {
+            keep_skin(s, tx);
+        }));
+    }
+    for skin in Skin::ALL {
+        row_of = row_of.child(
+            el().key(format!("skin-{}", skin.key()))
+                .role("radio")
+                .checked(skin == now)
+                .label(skin.name())
+                .focusable(true)
+                .padding(5.0)
+                .child(if skin == now { look::slab(false, 3.0) } else { el() })
+                .child(skin.swatch())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    // Pressing the one on show keeps it.
+                    if page(s).is_some_and(|p| p.trying == Some(skin)) {
+                        keep_skin(s, tx);
+                    } else if let Some(p) = page(s) {
+                        p.trying = Some(skin);
+                    }
+                }),
+        );
+    }
+    let note =
+        if now == kept { now.name().to_owned() } else { format!("{}. Enter keeps it, Escape goes back.", now.name()) };
+    ui::setting("Skin", &note, row_of)
+}
+
+/// Keeps the skin being looked at. False when there is none.
+fn keep_skin(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(skin) = page(s).and_then(|p| p.trying.take()) else { return false };
+    if skin != s.kept_skin() {
+        s.change(tx, |set| set.skin = skin.key().into());
+        s.tell(format!("{} it is", skin.name()), "", tx);
+    }
+    true
+}
+
+/// Escape puts the kept skin back on before it does anything else.
+pub fn escape(s: &mut State) -> bool {
+    let kept = s.kept_skin();
+    page(s).is_some_and(|p| p.trying.take().is_some_and(|t| t != kept))
+}
+
 fn appearance(s: &State) -> El {
-    let light = if s.software && s.settings.quality == QualityChoice::Auto {
-        "This computer draws without a graphics card, so Potato is on."
+    let light = if s.full_waits() {
+        "Full starts the next time you open Bloodshed."
+    } else if s.software && s.settings.quality != QualityChoice::Low {
+        "This computer draws without a graphics card, so Low power is on."
     } else {
-        "Potato looks plainer and asks very little of the computer."
+        "Low power looks plainer and asks very little of the computer."
     };
     panel("appearance")
+        .child(skins(s))
+        .child(look::rule())
         .child(ui::setting(
             "Quality",
             light,
@@ -381,7 +468,7 @@ fn appearance(s: &State) -> El {
                 "quality",
                 "Quality",
                 s.settings.quality,
-                &[(QualityChoice::Auto, "Automatic"), (QualityChoice::Full, "Full"), (QualityChoice::Potato, "Potato")],
+                &[(QualityChoice::Auto, "Automatic"), (QualityChoice::Full, "Full"), (QualityChoice::Low, "Low power")],
                 |s, v, tx| s.change(tx, |set| set.quality = v),
             ),
         ))
@@ -454,7 +541,7 @@ fn commands(s: &State, p: &SettingsPage) -> El {
                     row().child(
                         text(word.clone().unwrap_or("Add alias".into()))
                             .font(look::NOTE)
-                            .color(if word.is_some() { ink::BONE } else { ink::ASH })
+                            .color(if word.is_some() { ink().bone } else { ink().ash })
                             .truncate(),
                     ),
                 )
@@ -485,7 +572,7 @@ fn commands(s: &State, p: &SettingsPage) -> El {
                     col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .child(text(c.title.clone()).font(look::BODY).color(ink::BONE).truncate()),
+                        .child(text(c.title.clone()).font(look::BODY).color(ink().bone).truncate()),
                 )
                 .child(alias)
                 .child(recorder(
@@ -505,7 +592,7 @@ fn commands(s: &State, p: &SettingsPage) -> El {
         list = list.child(
             text(if s.commands.is_empty() { "Reading the commands" } else { "No command has that name" })
                 .font(look::BODY)
-                .color(ink::ASH)
+                .color(ink().ash)
                 .py(12.0),
         );
     }
@@ -535,7 +622,7 @@ fn commands(s: &State, p: &SettingsPage) -> El {
                     ))
                     .w_full(),
                 )
-                .child(text(about).font(look::NOTE).color(ink::ASH).wrap())
+                .child(text(about).font(look::NOTE).color(ink().ash).wrap())
                 .child(trouble(p)),
         )
         .child(list)
@@ -576,7 +663,7 @@ fn clipboard(s: &State, p: &SettingsPage) -> El {
             ),
         ))
         .child(look::rule())
-        .child(text("Never keep what is copied in").font(look::TITLE).color(ink::BONE).pt(12.0).pb(6.0));
+        .child(text("Never keep what is copied in").font(look::TITLE).color(ink().bone).pt(12.0).pb(6.0));
     for (i, app) in set.clip_excluded.iter().enumerate() {
         out = out.child(removable(format!("excluded-{i}"), app, move |s, tx| {
             s.change(tx, |set| {
@@ -632,13 +719,13 @@ fn removable(key: String, name: &str, gone: impl Fn(&mut State, &mut Tx) + 'stat
         .h(34.0)
         .gap(10.0)
         .items_center()
-        .child(text(name.to_owned()).font(look::BODY).color(ink::BONE).shrink().truncate_middle())
+        .child(text(name.to_owned()).font(look::BODY).color(ink().bone).shrink().truncate_middle())
         .child(spacer())
         .child(ui::button(key, "Remove", Press::Normal, gone).h(28.0).label(format!("Remove {name}")))
 }
 
 fn folders(s: &State) -> El {
-    let mut out = panel("folders").child(text("Search files in").font(look::TITLE).color(ink::BONE).pt(8.0));
+    let mut out = panel("folders").child(text("Search files in").font(look::TITLE).color(ink().bone).pt(8.0));
     out = out.child(
         text(if s.settings.file_roots.is_empty() {
             "Your usual folders: Desktop, Documents, Downloads, Music, Pictures and Videos."
@@ -646,7 +733,7 @@ fn folders(s: &State) -> El {
             "Only these folders and what is inside them."
         })
         .font(look::NOTE)
-        .color(ink::ASH)
+        .color(ink().ash)
         .wrap()
         .pb(8.0),
     );
@@ -688,9 +775,9 @@ fn folders(s: &State) -> El {
 fn scripts(_: &State) -> El {
     let example = "#!/bin/sh\n# title: Restart the printer\n# about: Turns it off and on again\n# output: show";
     panel("scripts").gap(12.0)
-        .child(text("Any script in the scripts folder becomes a command. Give it a title in its first lines:").font(look::BODY).color(ink::BONE).wrap())
-        .child(look::well(col().w_full().padding(14.0).child(text(example).font(look::MONO).color(ink::BONE).selectable(true).wrap())))
-        .child(text("Output can be “show” to read it here, or “copy” to put it on the clipboard. Leave it out to run quietly.").font(look::NOTE).color(ink::ASH).wrap())
+        .child(text("Any script in the scripts folder becomes a command. Give it a title in its first lines:").font(look::BODY).color(ink().bone).wrap())
+        .child(look::well(col().w_full().padding(14.0).child(text(example).font(look::MONO).color(ink().bone).selectable(true).wrap())))
+        .child(text("Output can be “show” to read it here, or “copy” to put it on the clipboard. Leave it out to run quietly.").font(look::NOTE).color(ink().ash).wrap())
         .child(row().gap(10.0)
             .child(ui::button("scripts-open", "Open the folder", Press::Normal, |s, _| s.desk.os("open the scripts folder", |os| {
                 let folder = crate::scripts::folder(os);

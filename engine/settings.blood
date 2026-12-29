@@ -190,7 +190,7 @@ pub fn set(mut s: Settings, key: str, v: std.json.Value) fails { Invalid } {
             if !is_chord(chord) { fail Invalid { message: "A hotkey needs Ctrl, Alt, Shift or the system key, and one more key" } }
             s.hotkey = chord
         },
-        "quality" => s.quality = want_choice(key, v, ["auto", "full", "potato"])?,
+        "quality" => s.quality = want_choice(key, v, ["auto", "full", "low"])?,
         "reduced_motion" => s.reduced_motion = want_choice(key, v, ["system", "on", "off"])?,
         "sounds" => s.sounds = want_flag(key, v)?,
         "text_scale" => {

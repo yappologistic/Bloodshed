@@ -36,7 +36,9 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let g = vec2<f32>(shore(p + vec2<f32>(e, 0.0), size) - d, shore(p + vec2<f32>(0.0, e), size) - d) / e;
     var w = blood(p, d, g, 6.0, 3.0, 0.0, u_rune.params[0].w);
     // A brighter skin where it is still climbing.
+    // At the walls only: it passes behind the row's text, which has to stay readable.
     let skin = exp(-abs(p.y - surface(p.x, size)) * 0.42) * (1.0 - smoothstep(0.95, 1.0, u_rune.params[0].x));
-    w.color += vec3<f32>(0.14, 0.003, 0.006) * skin;
+    let wall = min(p.x, size.x - p.x);
+    w.color += dye(vec3<f32>(0.14, 0.003, 0.006)) * skin * (0.12 + 0.88 * exp(-wall * wall * 0.004));
     return lay(w);
 }

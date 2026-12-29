@@ -1,0 +1,52 @@
+//! What a hidden window may keep. Alone in its process, so that it can measure it.
+#![cfg(all(target_os = "linux", target_env = "gnu"))]
+
+use bloodshed_forge::{Frame, Heart, Look, picture};
+use std::time::{Duration, Instant};
+
+fn anonymous_kb() -> i64 {
+    let all = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+    let line = all.lines().find(|l| l.starts_with("Anonymous:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+/// Prepares and waits. Milliseconds taken, and the most memory used meanwhile.
+fn prepare(frame: &Frame, scale: f32) -> (f64, i64) {
+    let (since, start, mut peak) = (Instant::now(), anonymous_kb(), 0);
+    frame.prepare(Look::default(), (780.0, 520.0), scale);
+    while !frame.ready() {
+        assert!(since.elapsed() < Duration::from_secs(60), "never finished");
+        peak = peak.max(anonymous_kb() - start);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (since.elapsed().as_secs_f64() * 1000.0, peak)
+}
+
+#[test]
+fn a_window_costs_little_to_forge_to_keep_and_to_bring_back() {
+    picture::lean_heap();
+    let dir = std::env::temp_dir().join(format!("forge-memory-{}", std::process::id()));
+    bloodshed_forge::keep_in(&dir);
+    let before = anonymous_kb();
+    let (frame, _heart) = (Frame::new(), Heart::new());
+    for scale in [1.0, 2.0] {
+        let (ms, peak) = prepare(&frame, scale);
+        println!("forged at {scale} in {ms:.0} ms, peak {peak} KB");
+        assert!(peak < 40_000, "{peak} KB while forging");
+    }
+    picture::rest();
+    std::thread::sleep(Duration::from_millis(300));
+    let kept = anonymous_kb() - before;
+    println!("kept {kept} KB, packed {} KB", picture::held() / 1024);
+    assert!(kept < 10_000, "{kept} KB kept while hidden");
+    let since = Instant::now();
+    picture::wake();
+    println!("awake after {:?}", since.elapsed());
+    assert!(since.elapsed() < Duration::from_millis(250));
+    for scale in [1.0, 2.0] {
+        let best = (0..5).map(|_| prepare(&Frame::new(), scale).0).fold(f64::MAX, f64::min);
+        println!("from disk at {scale} in {best:.1} ms");
+        assert!(best < 250.0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

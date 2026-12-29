@@ -232,7 +232,7 @@ pub fn draw(p: &NotesPage) -> El {
                     .px(12.0)
                     .py(7.0)
                     .gap(1.0)
-                    .child(text(title.clone()).font(look::TITLE).color(ink::BONE).truncate())
+                    .child(text(title.clone()).font(look::TITLE).color(ink().bone).truncate())
                     .child(
                         text(if n.stamp == 0 { "Not saved yet".into() } else { crate::clock::ago(n.stamp, now) })
                             .font(look::NOTE)

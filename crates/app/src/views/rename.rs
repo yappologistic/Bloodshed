@@ -183,6 +183,9 @@ pub fn keys(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// One file: its name now, its name then, and room for what is wrong with that.
+const LINE: f32 = 42.0;
+
 pub fn draw(p: &RenamePage) -> El {
     let page_el = el().key("rename").w_full().h_full().on_drop_files(|s: &mut State, files, _: &mut Tx| add(s, files));
     if p.files.is_empty() {
@@ -197,7 +200,7 @@ pub fn draw(p: &RenamePage) -> El {
     };
     let left = col()
         .key("rules")
-        .w(270.0)
+        .w(300.0)
         .h_full()
         .padding(18.0)
         .gap(12.0)
@@ -242,26 +245,43 @@ pub fn draw(p: &RenamePage) -> El {
             .scroll(ScrollSpec::default())
             .child(col().w_full().key("plan-rows").virtual_rows(
                 n,
-                44.0,
+                LINE,
                 move |_: &State, i| keys.get(i).map_or(String::new(), |r| r.from.clone()).into(),
                 move |_: &State, i| {
                     let Some(r) = plan.get(i) else { return el() };
                     let same = r.from == r.to;
-                    let (tint, note, quiet) = match &r.problem {
-                        Some(why) => (ink::EMBER, why.clone(), ink::EMBER),
-                        None if same => (ink::ASH, "Stays the same".into(), ink::ASH),
-                        None => (ink::BONE, r.from.clone(), ink::ASH),
+                    let tint = match &r.problem {
+                        Some(_) => ink().ember,
+                        None if same => ink().ash,
+                        None => ink().bone,
                     };
-                    col()
+                    let after = if same { "Stays the same".to_owned() } else { r.to.clone() };
+                    let mut to = col()
+                        .grow(1.0)
+                        .flex_basis(0.0)
+                        .min_w(0.0)
+                        .child(text(after).font(look::BODY).color(tint).truncate_middle());
+                    if let Some(why) = &r.problem {
+                        to = to.child(text(why.clone()).font(look::NOTE).color(ink().ember).truncate());
+                    }
+                    row()
                         .w_full()
-                        .h(44.0)
+                        .h(LINE)
                         .px(18.0)
-                        .justify_center()
-                        .items_start()
+                        .gap(14.0)
+                        .items_center()
                         .role("listitem")
                         .label(format!("{} becomes {}. {}", r.from, r.to, r.problem.as_deref().unwrap_or("")))
-                        .child(text(r.to.clone()).font(look::BODY).color(tint).truncate_middle().max_w(480.0))
-                        .child(text(note).font(look::NOTE).color(quiet).truncate_middle().max_w(480.0))
+                        .child(
+                            text(r.from.clone())
+                                .font(look::BODY)
+                                .color(ink().ash)
+                                .truncate_middle()
+                                .grow(1.0)
+                                .flex_basis(0.0)
+                                .min_w(0.0),
+                        )
+                        .child(to)
                 },
             )),
     };
@@ -269,7 +289,7 @@ pub fn draw(p: &RenamePage) -> El {
 }
 
 fn small_switch(key: &'static str, name: &'static str, on: bool, lens: fn(&mut RenamePage) -> &mut bool) -> El {
-    row().w_full().items_center().child(text(name).font(look::BODY).color(ink::BONE).grow(1.0)).child(ui::switch(
+    row().w_full().items_center().child(text(name).font(look::BODY).color(ink().bone).grow(1.0)).child(ui::switch(
         key,
         name,
         on,

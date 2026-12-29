@@ -167,7 +167,7 @@ pub fn draw(p: &FormPage) -> El {
     } else {
         "Link. Put {query} where the words you type should go."
     };
-    out = out.child(text(about).font(look::NOTE).color(ink::ASH).wrap());
+    out = out.child(text(about).font(look::NOTE).color(ink().ash).wrap());
     out = if snippet {
         out.child(ui::area(
             "form-2",
@@ -197,8 +197,8 @@ pub fn draw(p: &FormPage) -> El {
                 .role("alert")
                 .gap(8.0)
                 .items_center()
-                .child(look::glyph("warning", 16.0, ink::EMBER))
-                .child(text(why.clone()).font(look::BODY).color(ink::BONE)),
+                .child(look::glyph("warning", 16.0, ink().ember))
+                .child(text(why.clone()).font(look::BODY).color(ink().bone)),
         );
     }
     out

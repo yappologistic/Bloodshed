@@ -1,0 +1,71 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// What the Windows desktop test needs to see. packaging/lint.ps1 compiles it on every push.
+public static class Desk {
+  delegate bool Each(IntPtr window, IntPtr extra);
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  [DllImport("user32")] static extern bool EnumWindows(Each each, IntPtr extra);
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32")] static extern bool GetWindowRect(IntPtr window, out RECT box);
+  [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+  [DllImport("user32")] static extern int GetSystemMetrics(int what);
+  [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr window, int what, out int value, int size);
+
+  public static void Init() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+
+  // The largest visible window of a process, or an empty rectangle.
+  public static Rectangle Window(int process) {
+    var best = Rectangle.Empty;
+    EnumWindows((window, extra) => {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      int cloaked; DwmGetWindowAttribute(window, 14, out cloaked, 4);
+      if (owner == process && IsWindowVisible(window) && cloaked == 0) {
+        RECT r; GetWindowRect(window, out r);
+        var box = Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
+        if (box.Width > 100 && box.Height > 40 && box.Width * box.Height > best.Width * best.Height) best = box;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return best;
+  }
+
+  static Bitmap Grab(Rectangle area) {
+    var picture = new Bitmap(area.Width, area.Height);
+    using (var g = Graphics.FromImage(picture)) g.CopyFromScreen(area.Left, area.Top, 0, 0, area.Size);
+    return picture;
+  }
+
+  public static void Shot(string file) {
+    using (var picture = Grab(new Rectangle(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)))) picture.Save(file);
+  }
+
+  public static int Colours(Rectangle area) {
+    var seen = new HashSet<int>();
+    using (var picture = Grab(area))
+      for (int y = 0; y < picture.Height; y += 8)
+        for (int x = 0; x < picture.Width; x += 8) seen.Add(picture.GetPixel(x, y).ToArgb());
+    return seen.Count;
+  }
+
+  // Milliseconds until a window appears and until it holds a picture, each -1 when that never came.
+  public static long[] Appear(int process, int enough, int limit) {
+    var clock = Stopwatch.StartNew();
+    long shown = -1;
+    while (clock.ElapsedMilliseconds < limit) {
+      var box = Window(process);
+      if (!box.IsEmpty) {
+        long now = clock.ElapsedMilliseconds;
+        if (shown < 0) shown = now;
+        if (Colours(box) > enough) return new[] { shown, now };
+      }
+      Thread.Sleep(10);
+    }
+    return new long[] { shown, -1 };
+  }
+}

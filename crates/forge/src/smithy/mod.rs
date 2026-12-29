@@ -4,6 +4,8 @@
 //! at the exact device scale, then lit once by one cold window from the upper left and an ember
 //! from below. Nothing here touches the GPU, so weak machines get the same metal.
 
+pub mod crest;
+pub mod growth;
 pub mod jewel;
 pub mod light;
 pub mod math;

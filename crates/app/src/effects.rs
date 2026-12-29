@@ -1,11 +1,13 @@
 //! The one place an engine [`Effect`] becomes something the machine does.
 
-use crate::desk::{EngineJob, News};
+use crate::api;
+use crate::desk::{EngineJob, News, Slot};
 use crate::host::Ask;
 use crate::state::{Hold, HoldStage, State};
 use bloodshed_engine::Effect;
 use bloodshed_platform::System;
 use rune::Tx;
+use serde_json::json;
 
 /// What a held key sends when it was this side that asked.
 const AGREED: &str = "yes";
@@ -146,6 +148,11 @@ fn system(s: &mut State, verb: &str, tx: &mut Tx) {
             });
         }
         "quit" => return s.host.ask(Ask::Quit),
+        // The engine saved one itself. Ours would undo it at the next change.
+        "settings-changed" => {
+            s.call(Slot::Settings, api::name::SETTINGS_GET, json!({}));
+            return;
+        }
         other => return s.complain("This version cannot do that", other, tx),
     };
     if !matches!(what, System::VolumeUp | System::VolumeDown | System::Mute | System::EmptyTrash) {

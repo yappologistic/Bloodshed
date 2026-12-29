@@ -283,6 +283,16 @@ impl Desk {
         }
     }
 
+    /// Hands freed memory back once the hidden window has let go of its own.
+    pub fn trim(&self) {
+        if let Hands::Threads { .. } = self.hands {
+            spawn("trim", || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                crate::thrift::trim();
+            });
+        }
+    }
+
     /// Brings the engine's list of files up to date, on a thread of its own. None chosen means the
     /// usual folders.
     pub fn index_files(&self, chosen: Vec<PathBuf>) {

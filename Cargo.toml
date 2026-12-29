@@ -25,9 +25,28 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# Small first: every megabyte of code is a megabyte in memory. What draws stays fast.
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "thin"
-codegen-units = 4
+codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+[profile.release.package.bloodshed-forge]
+opt-level = 3
+
+[profile.release.package.rune-cpu-boot]
+opt-level = 3
+
+[profile.release.package.rune-image]
+opt-level = 3
+
+[profile.release.package.rune-layout]
+opt-level = 3
+
+[profile.release.package.rune-paint]
+opt-level = 3
+
+[profile.release.package.rune-text]
+opt-level = 3

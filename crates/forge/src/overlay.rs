@@ -9,10 +9,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use crate::ink;
 use crate::smithy::math::{Dice, V2, mix, v2};
 use crate::smithy::relief::{Bench, Cut, Lamp, forge};
 use crate::smithy::stroke::{Metal, Section, Stroke, boss, line, thorn};
+use crate::{Skin, ink, skins};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Piece {
@@ -21,7 +21,7 @@ enum Piece {
     /// Turns clockwise from the upper left.
     Corner(u8),
 }
-type Key = (Piece, u32, u32);
+type Key = (Piece, u32, u32, Skin);
 
 thread_local! {
     static KEPT: RefCell<HashMap<Key, Pixels>> = RefCell::default();
@@ -35,7 +35,8 @@ pub fn forget() {
 /// A picture `size` points square of `piece`, whose own measure is `d`.
 fn picture(piece: Piece, d: f32, size: f32, scale: f32) -> El {
     let px = (size * scale).round().max(1.0) as usize;
-    let key = (piece, (d * 8.0) as u32, (scale * 64.0) as u32);
+    let skin = skins::worn();
+    let key = (piece, (d * 8.0) as u32, (scale * 64.0) as u32, skin);
     let pixels = KEPT.with_borrow_mut(|kept| {
         kept.entry(key)
             .or_insert_with(|| {
@@ -46,7 +47,7 @@ fn picture(piece: Piece, d: f32, size: f32, scale: f32) -> El {
                 let work = move || {
                     let lamp = Lamp { at: v2(-1e4, -1e4), z: 1.0, reach: 1.0 };
                     let cut = Cut { x: 0, y: 0, w: px, h: px };
-                    let p = forge(&Bench { cut, scale, lamp, shadow, threads: 2 }, &strokes(piece, d, size));
+                    let p = forge(&Bench { skin, cut, scale, lamp, shadow, threads: 2 }, &strokes(piece, d, size));
                     to.set(p.w, p.h, p.rgba);
                 };
                 if rune::is_headless() {
@@ -209,8 +210,8 @@ pub fn capture(scale: f32, w: f32, h: f32) -> El {
     let e = el()
         .size(w.max(1.0), h.max(1.0))
         .inert()
-        .child(line(-1.0).border(1.0, ink::VOID.alpha(0.7)))
-        .child(line(0.0).border(1.0, ink::SILVER.alpha(0.85)));
+        .child(line(-1.0).border(1.0, ink().void.alpha(0.7)))
+        .child(line(0.0).border(1.0, ink().silver.alpha(0.85)));
     corners(e, scale, w, h)
 }
 
@@ -219,23 +220,23 @@ pub fn snap(scale: f32, w: f32, h: f32) -> El {
     let pane = el()
         .size(w.max(1.0), h.max(1.0))
         .inert()
-        .fill(ink::VOID.alpha(0.42))
+        .fill(ink().void.alpha(0.42))
         .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).box_shadow(Shadow {
             x: 0.0,
             y: 0.0,
             blur: 30.0,
             spread: 0.0,
-            color: ink::GARNET.alpha(0.6),
+            color: ink().garnet.alpha(0.6),
             inset: true,
         }))
-        .border(1.5, ink::ARTERIAL.alpha(0.85));
+        .border(1.5, ink().arterial.alpha(0.85));
     corners(pane, scale, w, h)
 }
 
 /// A measured box, `w` by `h` points, ticked along its top and left edges every `unit` points:
 /// pass the size of ten pixels. Every fifth tick is longer.
 pub fn ruler(w: f32, h: f32, unit: f32) -> El {
-    let ink = ink::ARTERIAL;
+    let ink = ink().arterial;
     let mut e = el().size(w.max(1.0), h.max(1.0)).inert().border(1.0, ink).fill(Color { a: 0.07, ..ink });
     // Ticks closer than 5 points are noise.
     let step = if unit >= 5.0 { unit } else { unit * 5.0 };
@@ -262,7 +263,10 @@ mod tests {
         let px = size as usize;
         let lamp = Lamp { at: v2(-1e4, -1e4), z: 1.0, reach: 1.0 };
         let cut = Cut { x: 0, y: 0, w: px, h: px };
-        let p = forge(&Bench { cut, scale: 1.0, lamp, shadow: 0.0, threads: 2 }, &strokes(piece, d, size));
+        let p = forge(
+            &Bench { skin: Skin::Garnet, cut, scale: 1.0, lamp, shadow: 0.0, threads: 2 },
+            &strokes(piece, d, size),
+        );
         (px, p.rgba)
     }
 

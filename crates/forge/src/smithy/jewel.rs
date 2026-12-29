@@ -3,6 +3,7 @@
 
 use super::light::room;
 use super::math::{Dice, V2, V3, mix, sat, v2, v3};
+use crate::Skin;
 
 /// How much of each colour a unit of depth leaves.
 const SIGMA: V3 = v3(0.85, 8.5, 7.0);
@@ -164,7 +165,8 @@ impl Jewel {
         let eye = v3(0.0, 0.0, -1.0);
         let c = sat(f.n.z);
         let fresnel = 0.08 + 0.92 * (1.0 - c).powi(5);
-        let mut own = room(eye + f.n * (2.0 * c), 0.30, 0.7) * (fresnel * 0.55) * v3(1.0, 0.50, 0.55);
+        let m = Skin::Garnet.matter();
+        let mut own = room(m, eye + f.n * (2.0 * c), 0.30, 0.7) * (fresnel * 0.55) * v3(1.0, 0.50, 0.55);
         let mut ember = none;
         let mut left = v3(1.0, 1.0, 1.0) * (1.0 - fresnel);
         let mut o = v3(p.x, p.y, f.height(p) - 0.004);
@@ -188,7 +190,7 @@ impl Jewel {
             if let Some(out) = bend(d, n, N) {
                 let f0 = 0.08 + 0.92 * (1.0 - sat(-out.dot(n))).powi(5);
                 // Out through the back there is only the dark setting.
-                let seen = if down { v3(0.012, 0.012, 0.014) } else { room(out, 0.07, 1.0) };
+                let seen = if down { v3(0.012, 0.012, 0.014) } else { room(m, out, 0.07, 1.0) };
                 own = own + left * seen * (1.0 - f0);
                 left = left * f0;
             }

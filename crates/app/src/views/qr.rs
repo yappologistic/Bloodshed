@@ -132,7 +132,7 @@ pub fn draw(p: &QrPage) -> El {
     let right = el().w_full().h_full().center().child(match (&p.code, &p.trouble) {
         (_, Some(why)) => text(why.clone())
             .font(look::BODY)
-            .color(ink::EMBER)
+            .color(ink().ember)
             .align(rune::Align::Center)
             .wrap()
             .max_w(280.0)
@@ -147,8 +147,8 @@ pub fn draw(p: &QrPage) -> El {
         _ => col()
             .center()
             .gap(10.0)
-            .child(look::glyph("qr", 44.0, ink::ASH))
-            .child(text("The code appears as you type").font(look::BODY).color(ink::ASH)),
+            .child(look::glyph("qr", 44.0, ink().ash))
+            .child(text("The code appears as you type").font(look::BODY).color(ink().ash)),
     });
     look::split(left, right)
 }
@@ -156,6 +156,35 @@ pub fn draw(p: &QrPage) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenes::machine::LINK;
+    use bloodshed_engine::{Blood, Engine};
+
+    /// Reads a painted code back, as a phone would.
+    fn read(side: u32, rgba: &[u8]) -> String {
+        let side = side as usize;
+        let mut seen = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| rgba[(y * side + x) * 4]);
+        let found = seen.detect_grids();
+        assert_eq!(found.len(), 1);
+        found[0].decode().unwrap().1
+    }
+
+    #[test]
+    fn a_painted_code_reads_back_as_what_was_typed() {
+        let dir = std::env::temp_dir().join(format!("bloodshed-qr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut engine = Blood::open(&dir).unwrap();
+        let mut draw = |said: &str| -> QrCode {
+            let answer = engine.call("qr", &json!({ "text": said }).to_string(), 0).unwrap();
+            serde_json::from_value(api::unwrap(&answer).unwrap()).unwrap()
+        };
+        for said in [LINK, "Дякую! Побачимося у четвер.", "a"] {
+            let (side, rgba) = paint(&draw(said));
+            assert_eq!(read(side, &rgba), said);
+        }
+        assert_eq!(draw(LINK).rows.join("\n"), include_str!("../scenes/qr.txt").trim_end(), "the scene's code is real");
+        drop(engine);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn a_code_keeps_its_margin_and_its_modules() {

@@ -111,6 +111,10 @@ glyphs! {
     CHECK "check" "M3.250 10.500L7.750 15" "M6.900 15.800L8.300 15.800L17.750 3.500L7.700 13.300Z";
     /// Pinned.
     PIN "pin" "M7 3H13M8 3.250V8.500L5.500 11.250H14.500L12 8.500V3.250" "M9.100 11.500H10.900L10 18.500Z";
+    /// Back.
+    BACK "back" "M9 4.500L3.500 10L9 15.500M3.750 10H12.500" "M12 9.250L18 10L12 10.750Z";
+    /// Close.
+    CLOSE "close" "M5 5L12.500 12.500M15 5L5 15" "M11.700 12.700L12.700 11.700L17.250 17.250Z";
 }
 
 /// The glyph called `name`, for the ones that arrive as data.
@@ -128,7 +132,7 @@ mod tests {
             assert!(ALL[..i].iter().all(|o| o.name != g.name), "{} twice", g.name);
             assert!(std::ptr::eq(named(g.name).unwrap(), *g));
         }
-        assert_eq!(ALL.len(), 43);
+        assert_eq!(ALL.len(), 45);
         assert!(named("nothing").is_none());
     }
 }

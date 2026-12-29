@@ -42,15 +42,15 @@ fn room(d: vec3<f32>, r: f32, coals: f32) -> vec3<f32> {
         let arch = 0.30 - 0.55 * max(-0.28 - v, 0.0);
         let pane = edge(u, max(arch, 0.0), s) * smoothstep(-0.78 - s, -0.78 + s, v) * smoothstep(0.62 + s, 0.62 - s, v);
         let bars = 1.0 - (1.0 - smoothstep(0.012, 0.045, abs(u))) * (1.0 - sat(r * 6.0));
-        c += vec3<f32>(0.86, 0.95, 1.10) * pane * bars * 9.0 / (1.0 + 9.0 * r);
+        c += WINDOW * pane * bars * 9.0 / (1.0 + 9.0 * r);
     }
     // Overcast from the clerestory, a cold line along anything that faces up.
     c += vec3<f32>(0.42, 0.50, 0.62) * smoothstep(-0.30, -0.90, d.y) * 1.5;
     let sky = edge(d.x - 0.84, 0.10, 0.10 + r * 0.6) * smoothstep(0.55, -0.35, d.y) * smoothstep(-0.2, 0.3, d.z + 0.2);
     c += vec3<f32>(0.30, 0.38, 0.52) * sky * 0.9;
     let ember = smoothstep(0.15, 0.95, d.y + r * 0.2);
-    c += vec3<f32>(1.0, 0.26, 0.09) * ember * ember * 0.95 * coals;
-    c += mix(vec3<f32>(0.020, 0.022, 0.028), vec3<f32>(0.040, 0.012, 0.010), sat(d.y * 0.5 + 0.5));
+    c += vec3<f32>(1.0, 0.26, 0.09) * COALS * ember * ember * 0.95 * coals;
+    c += mix(vec3<f32>(0.020, 0.022, 0.028), vec3<f32>(0.040, 0.012, 0.010) * BOUNCE, sat(d.y * 0.5 + 0.5));
     return c;
 }
 

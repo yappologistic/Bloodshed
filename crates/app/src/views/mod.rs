@@ -137,6 +137,7 @@ pub fn escape(s: &mut State, tx: &mut Tx) -> bool {
             welcome::finish(s, tx);
             true
         }
+        Page::Settings(_) => settings::escape(s),
         _ => false,
     }
 }

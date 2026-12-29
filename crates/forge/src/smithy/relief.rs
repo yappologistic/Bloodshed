@@ -3,7 +3,9 @@
 use super::light::{self, KEY, Site};
 use super::math::{V2, V3, mix, sat, step, v2, v3};
 use super::noise::Grain;
+use super::slab::crack;
 use super::stroke::{Metal, Section, Stroke};
+use crate::Skin;
 
 /// A finished picture: straight-alpha sRGB, rows from the top, plus the map a shader needs to
 /// relight it.
@@ -47,6 +49,7 @@ pub struct Cut {
 /// Everything about a job except the strokes. Other lengths in points.
 #[derive(Clone, Copy, Debug)]
 pub struct Bench {
+    pub skin: Skin,
     /// What to make. Pieces of one drawing join without a seam.
     pub cut: Cut,
     /// Device pixels a point.
@@ -80,13 +83,9 @@ fn section(kind: Section, q: f32) -> (f32, f32) {
     }
 }
 
-struct Band {
-    y0: usize,
-    cells: Vec<Cell>,
-}
-
-fn hammer(strokes: &[Stroke], s: f32, o: V2, w: usize, y0: usize, y1: usize) -> Band {
-    let mut cells = vec![EMPTY; w * (y1 - y0)];
+/// Rows `y0..` of the relief, into `cells`.
+fn hammer(strokes: &[Stroke], s: f32, o: V2, w: usize, y0: usize, cells: &mut [Cell]) {
+    let y1 = y0 + cells.len() / w;
     // One stroke at a time in its own layer row by row, so a stroke's own segments join without
     // seams and its weld is against what came before it.
     let mut own: Vec<Cell> = Vec::new();
@@ -178,7 +177,6 @@ fn hammer(strokes: &[Stroke], s: f32, o: V2, w: usize, y0: usize, y1: usize) -> 
             }
         }
     }
-    Band { y0, cells }
 }
 
 /// A cheap wide blur of height (clamped to the ground), for joints and proud edges. Works at a
@@ -190,10 +188,15 @@ struct Soft {
     v: Vec<f32>,
 }
 impl Soft {
-    fn new(src: &[Cell], w: usize, h: usize, k: usize, radius: usize, f: impl Fn(&Cell) -> f32) -> Soft {
+    fn new(w: usize, h: usize, k: usize) -> Soft {
         let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
-        let mut v = vec![0.0f32; sw * sh];
-        for (y, row) in v.chunks_mut(sw).enumerate() {
+        Soft { w: sw, h: sh, k, v: vec![0.0; sw * sh] }
+    }
+    /// Takes in rows `y0..` of a relief `w` wide. `y0` is a multiple of `k`.
+    fn take(&mut self, src: &[Cell], w: usize, y0: usize, f: impl Fn(&Cell) -> f32) {
+        let (k, h) = (self.k, src.len() / w);
+        debug_assert_eq!(y0 % k, 0);
+        for (y, row) in self.v[y0 / k * self.w..].chunks_mut(self.w).take(h.div_ceil(k)).enumerate() {
             for (x, o) in row.iter_mut().enumerate() {
                 let (mut sum, mut n) = (0.0, 0.0);
                 for yy in (y * k..((y + 1) * k).min(h)).step_by(2.min(k)) {
@@ -205,11 +208,13 @@ impl Soft {
                 *o = sum / n;
             }
         }
+    }
+    fn blur(mut self, radius: usize) -> Soft {
         for _ in 0..2 {
-            v = blur_x(&v, sw, radius);
-            v = blur_y(&v, sw, sh, radius);
+            self.v = blur_x(&self.v, self.w, radius);
+            self.v = blur_y(&self.v, self.w, self.h, radius);
         }
-        Soft { w: sw, h: sh, k, v }
+        self
     }
     fn at(&self, x: f32, y: f32) -> f32 {
         let (x, y) = ((x / self.k as f32 - 0.5).max(0.0), (y / self.k as f32 - 0.5).max(0.0));
@@ -257,7 +262,7 @@ fn blur_y(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 /// Runs `f` over `n` jobs on up to `threads` threads, keeping order.
-fn spread<T: Send>(n: usize, threads: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(super) fn spread<T: Send>(n: usize, threads: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     if threads <= 1 {
         return (0..n).map(f).collect();
     }
@@ -282,6 +287,27 @@ fn spread<T: Send>(n: usize, threads: usize, f: impl Fn(usize) -> T + Sync) -> V
     out.into_iter().map(|v| v.unwrap()).collect()
 }
 
+/// Fire showing through cracks in the bars at `p`, 0..1.
+fn heat(p: V2, stain: f32, metal: Metal) -> f32 {
+    if metal != Metal::Iron {
+        return 0.0;
+    }
+    let (wide, _) = crack(p * (1.0 / 8.5) + v2(stain, 1.0 - stain) * 0.9);
+    let (thin, _) = crack(p * (1.0 / 3.6) + v2(4.0, 9.0));
+    let hot = step(0.40, 0.56, stain);
+    let line = 1.0 - step(0.0, 0.070, wide);
+    let hair = (1.0 - step(0.0, 0.10, thin)) * step(0.30, 0.0, wide) * 0.5;
+    line.max(hair) * hot
+}
+
+/// Samples in a band of the relief. A multiple of the coarsest soft map's step.
+const BAND: usize = 96;
+/// Steps a shadow is looked for, towards the window, and how far each is, in points.
+const SHADE: usize = 10;
+fn shade_step(i: usize) -> f32 {
+    0.45 * i as f32 * (1.0 + 0.08 * i as f32)
+}
+
 /// Forges and lights `strokes`, later ones over earlier ones where they are higher.
 pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
     // Work at three to four samples a point, whatever the screen has.
@@ -293,24 +319,37 @@ pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
     let (ow, oh) = (cw + 2 * pad, ch + 2 * pad);
     let origin = v2((bench.cut.x as f32 - pad as f32) / bench.scale, (bench.cut.y as f32 - pad as f32) / bench.scale);
     let (w, h) = (ow * ss, oh * ss);
-    let rows = 64 * ss;
-    let bands =
-        spread(oh.div_ceil(64), bench.threads, |i| hammer(strokes, s, origin, w, i * rows, ((i + 1) * rows).min(h)));
-    let mut cells = Vec::with_capacity(w * h);
-    for b in bands {
-        debug_assert_eq!(b.y0 * w, cells.len());
-        cells.extend(b.cells);
-    }
+    // A relief is large, some 36 bytes a sample. It is hammered twice, a band at a time: first
+    // for the soft maps, which need all of it but little detail, then to be lit.
+    let mut cells: Vec<Cell> = Vec::new();
+    let hammer = |cells: &mut Vec<Cell>, y0: usize, y1: usize| {
+        cells.clear();
+        cells.resize(w * (y1 - y0), EMPTY);
+        let share = (y1 - y0).div_ceil(bench.threads.max(1));
+        std::thread::scope(|sc| {
+            for (i, part) in cells.chunks_mut(share * w).enumerate() {
+                sc.spawn(move || hammer(strokes, s, origin, w, y0 + i * share, part));
+            }
+        });
+    };
     let ground = |c: &Cell| if c.h > 0.0 { c.h } else { 0.0 };
-    let near = Soft::new(&cells, w, h, 2, (0.55 * s / 2.0).round().max(1.0) as usize, ground);
-    let wide = Soft::new(&cells, w, h, 4, (2.2 * s / 4.0).round().max(1.0) as usize, ground);
-    let drop =
-        Soft::new(&cells, w, h, 4, (2.6 * s / 4.0).round().max(1.0) as usize, |c| if c.h > 0.0 { 1.0 } else { 0.0 });
+    let (mut near, mut wide, mut drop) = (Soft::new(w, h, 2), Soft::new(w, h, 4), Soft::new(w, h, 4));
+    for y0 in (0..h).step_by(BAND) {
+        hammer(&mut cells, y0, (y0 + BAND).min(h));
+        near.take(&cells, w, y0, ground);
+        wide.take(&cells, w, y0, ground);
+        drop.take(&cells, w, y0, |c| if c.h > 0.0 { 1.0 } else { 0.0 });
+    }
+    let near = near.blur((0.55 * s / 2.0).round().max(1.0) as usize);
+    let wide = wide.blur((2.2 * s / 4.0).round().max(1.0) as usize);
+    let drop = drop.blur((2.6 * s / 4.0).round().max(1.0) as usize);
     let (hammered, scale) = (Grain::hammer(), Grain::scale());
     let lamp = bench.lamp;
+    let burning = bench.skin.matter().heat.is_some();
 
-    let lit = |x: usize, y: usize| -> (V3, f32) {
-        let c = cells[y * w + x];
+    // `cells` holds the rows from `top` down.
+    let lit = |cells: &[Cell], top: usize, x: usize, y: usize| -> (V3, f32) {
+        let c = cells[(y - top) * w + x];
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let p = v2(fx / s, fy / s) + origin;
         // Hammer blows are longer than they are wide; the file ran along the bar.
@@ -323,7 +362,7 @@ pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
         let gslope = along(g, file * (1.0 / 15.0));
         let (stain, _) = hammered.at(p * 0.55 + v2(91.0, 17.0));
         let (dk, gk) = match c.metal {
-            Metal::Iron => (3.0, 0.85),
+            Metal::Iron => bench.skin.matter().body.marks,
             Metal::Silver | Metal::Gold => (1.1, 0.45),
             Metal::Flesh => (1.6, 1.3),
             Metal::Garnet => (0.0, 0.0),
@@ -333,18 +372,19 @@ pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
         let mut shade = 1.0f32;
         let slope = KEY.z / (KEY.x * KEY.x + KEY.y * KEY.y).sqrt();
         let dir = v2(KEY.x, KEY.y).unit();
-        for i in 1..=10 {
-            let far = 0.45 * i as f32 * (1.0 + 0.08 * i as f32);
+        for i in 1..=SHADE {
+            let far = shade_step(i);
             let (sx, sy) = (fx + dir.x * far * s, fy + dir.y * far * s);
             if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 {
                 break;
             }
-            let o = ground(&cells[sy as usize * w + sx as usize]);
+            let o = ground(&cells[(sy as usize - top) * w + sx as usize]);
             shade = shade.min(1.0 - sat((o - (c.h + far * slope)) / (0.35 + 0.14 * far)));
         }
         let (a, b) = (near.at(fx, fy), wide.at(fx, fy));
         let open = sat(1.0 - (b - c.h).max(0.0) * 0.55 - (a - c.h).max(0.0) * 0.9);
         let site = Site {
+            matter: bench.skin.matter(),
             n,
             t: v3(c.t.x, c.t.y, 0.0),
             metal: c.metal,
@@ -353,13 +393,14 @@ pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
             proud: (c.h - a) * 2.1 + (dent - 0.5) * 0.42 - 0.12,
             grit,
             stain,
+            heat: if burning { heat(p, stain, c.metal) } else { 0.0 },
             coals: step(0.40, 0.72, hammered.at(p * 0.30 + v2(33.0, 140.0)).0),
         };
         let to = v3(lamp.at.x - p.x, lamp.at.y - p.y, lamp.z - c.h);
         (light::shade(&site), light::answer(&site, to, lamp.reach))
     };
 
-    let rows = spread(ch, bench.threads, |cy| {
+    let light_row = |cells: &[Cell], top: usize, cy: usize| {
         let oy = cy + pad;
         let mut px = vec![0u8; cw * 4];
         let mut an = vec![0u8; cw];
@@ -368,8 +409,8 @@ pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
             let (mut c, mut cover, mut ans) = (v3(0.0, 0.0, 0.0), 0.0f32, 0.0f32);
             for y in oy * ss..(oy + 1) * ss {
                 for x in ox * ss..(ox + 1) * ss {
-                    if cells[y * w + x].h > f32::NEG_INFINITY {
-                        let (l, a) = lit(x, y);
+                    if cells[(y - top) * w + x].h > f32::NEG_INFINITY {
+                        let (l, a) = lit(cells, top, x, y);
                         // Average after the film: a lone glint must not eat its neighbours.
                         c = c + light::film(l);
                         ans += a;
@@ -392,16 +433,24 @@ pub fn forge(bench: &Bench, strokes: &[Stroke]) -> Plate {
             an[cx] = (light::to_srgb(ans * k * a) * 255.0 + 0.5) as u8;
         }
         (px, an)
-    });
+    };
     let mut plate = Plate {
         w: cw as u32,
         h: ch as u32,
         rgba: Vec::with_capacity(cw * ch * 4),
         answer: Vec::with_capacity(cw * ch),
     };
-    for (px, an) in rows {
-        plate.rgba.extend(px);
-        plate.answer.extend(an);
+    // Shadows come from above: a band needs that much more than it lights.
+    let above = (shade_step(SHADE) * s).ceil() as usize + 1;
+    let step = (BAND / ss).max(1);
+    for from in (0..ch).step_by(step) {
+        let to = (from + step).min(ch);
+        let top = ((from + pad) * ss).saturating_sub(above);
+        hammer(&mut cells, top, (to + pad) * ss);
+        for (px, an) in spread(to - from, bench.threads, |i| light_row(&cells, top, from + i)) {
+            plate.rgba.extend(px);
+            plate.answer.extend(an);
+        }
     }
     plate
 }

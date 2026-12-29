@@ -1,6 +1,6 @@
 //! Chords: read from a string, matched against a key press, shown as key caps.
 
-use rune::{Key, KeyEvent};
+use rune::{Key, KeyEvent, KeyPlatform, Mods, PhysicalKeyCode, Shortcut};
 
 /// A shortcut inside the window. `primary` is Command on macOS and Control elsewhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,28 +145,34 @@ fn name_of(key: &Key) -> Option<String> {
     )
 }
 
-/// The hotkey a key press spells, for the recorder: `Err` says why it will not do.
-pub fn record(ev: &KeyEvent) -> Option<Result<String, &'static str>> {
-    let key = name_of(&ev.key)?;
-    let mut parts: Vec<&str> = vec![];
-    if ev.mods.ctrl || (ev.mods.cmd && !cfg!(target_os = "macos")) {
-        parts.push("ctrl");
-    }
-    if ev.mods.alt {
-        parts.push("alt");
-    }
-    if ev.mods.shift {
-        parts.push("shift");
-    }
-    if ev.mods.logo || (ev.mods.cmd && cfg!(target_os = "macos")) {
-        parts.push("super");
-    }
-    let alone = parts.is_empty() || parts == ["shift"];
-    if alone {
+/// Whether two hotkeys are the same keys, however they are spelled.
+pub fn same(a: &str, b: &str, on: KeyPlatform) -> bool {
+    matches!((Shortcut::parse_on(a, on), Shortcut::parse_on(b, on)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The hotkey a key press spells, for the recorder: `Err` says why it will not do. Hotkeys belong
+/// to places on the keyboard, so `place` decides where the system tells it, not the letter typed.
+/// Every hotkey has one spelling, and this is it.
+pub fn record(ev: &KeyEvent, place: Option<PhysicalKeyCode>, on: KeyPlatform) -> Option<Result<String, &'static str>> {
+    let key = place
+        .and_then(|p| Shortcut::from_physical_key(p, Mods::NONE).ok())
+        .map(|s| s.to_string())
+        .or_else(|| name_of(&ev.key))?;
+    let mac = on == KeyPlatform::Mac;
+    let held = [
+        (ev.mods.ctrl || (ev.mods.cmd && !mac), "ctrl+"),
+        (ev.mods.alt, "alt+"),
+        (ev.mods.shift, "shift+"),
+        (ev.mods.logo || (ev.mods.cmd && mac), "super+"),
+    ];
+    let mods: String = held.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+    if mods.is_empty() || mods == "shift+" {
         return Some(Err("Add Ctrl, Alt or Super, so typing still works everywhere."));
     }
-    parts.push(&key);
-    let chord = parts.join("+");
+    let Ok(chord) = Shortcut::parse_on(&format!("{mods}{key}"), on) else {
+        return Some(Err("A hotkey cannot use that key. Try a letter, a digit or an F key."));
+    };
+    let chord = chord.to_string();
     if matches!(
         chord.as_str(),
         "alt+tab" | "ctrl+c" | "ctrl+v" | "ctrl+x" | "ctrl+z" | "alt+f4" | "super+c" | "super+v"
@@ -179,7 +185,6 @@ pub fn record(ev: &KeyEvent) -> Option<Result<String, &'static str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::Mods;
 
     #[test]
     fn a_chord_reads_matches_and_shows() {
@@ -194,10 +199,83 @@ mod tests {
 
     #[test]
     fn the_recorder_refuses_what_would_break_typing() {
-        let press = |key, mods| record(&KeyEvent { key, mods });
+        let press = |key, mods| record(&KeyEvent { key, mods }, None, KeyPlatform::Linux);
         assert!(press(Key::Text("a".into()), Mods { shift: true, ..Mods::NONE }).unwrap().is_err());
         assert_eq!(press(Key::Text(" ".into()), Mods { alt: true, ..Mods::NONE }), Some(Ok("alt+space".into())));
-        #[cfg(not(target_os = "macos"))]
         assert!(press(Key::Command('c'), Mods { cmd: true, ctrl: true, ..Mods::NONE }).unwrap().is_err());
+        assert!(press(Key::Text("é".into()), Mods { alt: true, ..Mods::NONE }).unwrap().is_err(), "no such place");
+    }
+
+    const SYSTEMS: [KeyPlatform; 3] = [KeyPlatform::Mac, KeyPlatform::Linux, KeyPlatform::Windows];
+
+    /// Every set of modifiers with a few keys, in every order and by every name: two hotkeys are
+    /// the same exactly when they are the same keys.
+    #[test]
+    fn a_hotkey_is_its_keys_not_its_spelling() {
+        for on in SYSTEMS {
+            let primary = if on == KeyPlatform::Mac { 3 } else { 0 };
+            let names: [Vec<&str>; 4] = std::array::from_fn(|i| {
+                let own: &[&str] =
+                    [&["ctrl", "Control"][..], &["alt", "OPTION"], &["shift"], &["super", "cmd", "win"]][i];
+                own.iter().copied().chain((i == primary).then_some("mod")).collect()
+            });
+            // Each with the keys it stands for.
+            let mut all: Vec<(String, (usize, usize))> = vec![];
+            for held in 1..16usize {
+                for (k, keys) in [&["e", "KeyE"][..], &["space"], &["enter", "return"], &["f5"]].iter().enumerate() {
+                    for spelling in 0..6 {
+                        let mut parts: Vec<&str> = (0..4)
+                            .filter(|i| held >> i & 1 == 1)
+                            .map(|i| names[i][spelling % names[i].len()])
+                            .collect();
+                        let n = parts.len();
+                        parts.rotate_left(spelling % n);
+                        if spelling > 2 {
+                            parts.reverse();
+                        }
+                        parts.push(keys[spelling % keys.len()]);
+                        all.push((parts.join(if spelling == 1 { " + " } else { "+" }), (held, k)));
+                    }
+                }
+            }
+            for (a, keys_a) in &all {
+                for (b, keys_b) in &all {
+                    assert_eq!(same(a, b, on), keys_a == keys_b, "{a} and {b} on {on:?}");
+                }
+            }
+        }
+    }
+
+    /// Recorded, written to disk and read back, a hotkey is still the keys that were pressed, and
+    /// already in the one spelling.
+    #[test]
+    fn a_recorded_hotkey_comes_back_as_pressed() {
+        for on in SYSTEMS {
+            let mac = on == KeyPlatform::Mac;
+            for held in 0..16u8 {
+                let [ctrl, alt, shift, logo] = std::array::from_fn(|i| held >> i & 1 == 1);
+                let mods = Mods { ctrl, alt, shift, logo, cmd: if mac { logo } else { ctrl } };
+                for (typed, place, name) in [
+                    ("k", None, "k"),
+                    (" ", None, "space"),
+                    ("!", Some(PhysicalKeyCode::Digit1), "1"),
+                    ("z", Some(PhysicalKeyCode::KeyY), "y"),
+                    ("+", Some(PhysicalKeyCode::Equal), "equal"),
+                ] {
+                    let press = KeyEvent { key: Key::Text(typed.into()), mods };
+                    let heard = record(&press, place, on).unwrap();
+                    assert_eq!(heard.is_ok(), ctrl || alt || logo, "{held} {typed}");
+                    let Ok(chord) = heard else { continue };
+                    let mut kept = crate::api::Settings { hotkey: chord.clone(), ..Default::default() };
+                    kept = serde_json::from_value(serde_json::to_value(&kept).unwrap()).unwrap();
+                    let read = Shortcut::parse_on(&kept.hotkey, on).unwrap();
+                    assert_eq!(read.to_string(), chord);
+                    for (held, word) in [(ctrl, "ctrl"), (alt, "alt"), (shift, "shift"), (logo, "super")] {
+                        assert_eq!(chord.split('+').any(|p| p == word), held, "{chord} on {on:?}");
+                    }
+                    assert_eq!(chord.rsplit('+').next(), Some(name));
+                }
+            }
+        }
     }
 }

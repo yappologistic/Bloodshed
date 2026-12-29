@@ -66,6 +66,7 @@ ask() { timeout 15 "$app" "$@"; } # An app that ignores its arguments must not h
 say "version"
 version=$(ask --version) || die "--version did not return"
 echo "$version"
+echo "graphics devices: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"
 [[ "$version" == *"$VERSION"* ]] || die "expected $VERSION"
 if ask ctl show >/dev/null 2>&1; then die "ctl claims success while nothing runs"; fi
 
@@ -76,11 +77,21 @@ if command -v ffmpeg >/dev/null; then
 fi
 
 say "start"
-began=$(now)
+start=$(now) began=$(now)
 "$app" >"$out/app.log" 2>&1 & pid=$!
-wait_for 30 "the app answers" ask ctl show
-wait_for 20 "the window appears" window
-echo "window after $(($(now) - began)) ms"
+wait_for 40 "the window appears" window
+shown=$(now) drawn='' id=$(window)
+# A window of one colour is empty, whatever the app is busy with. The time counts from before the look.
+while [ $(($(now) - shown)) -lt 15000 ]; do
+  look=$(now)
+  import -silent -window "$id" "ppm:$work/look.ppm"
+  if [ "$(magick "$work/look.ppm" -format '%k' info:)" -gt 24 ]; then drawn=$look; break; fi
+  kill -0 "$pid" 2>/dev/null || die "the app ended before it drew anything"
+done
+[ -n "$drawn" ] || die "the window appeared after $((shown - began)) ms and stayed blank"
+blank=$((drawn - shown))
+echo "window after $((shown - began)) ms, its picture $blank ms later"
+wait_for 20 "the app answers" ask ctl show
 sleep 1.5
 shot start
 # A window full of one colour is not an interface.
@@ -89,6 +100,7 @@ magick "$out/start.png" -crop "${WIDTH}x$HEIGHT+$X+$Y" +repage "$out/window.png"
 colours=$(magick "$out/window.png" -format '%k' info:)
 echo "${WIDTH}x$HEIGHT window, $colours colours"
 [ "$colours" -gt 24 ] || die "the window is blank"
+[ "$blank" -le 500 ] || die "the window was blank for $blank ms; 500 is the most"
 
 say "query"
 ask ctl query '2+2' | tee "$out/query.txt"
@@ -107,13 +119,19 @@ echo "shown again after $(($(now) - began)) ms, including the command itself"
 sleep 1; shot again
 
 say "quit"
-ask ctl quit
-for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
-if kill -0 "$pid" 2>/dev/null; then die "the app did not quit"; fi
-wait "$pid" || die "the app ended with code $?"
+began=$(now) asked=0 code=0
+ask ctl quit || asked=$?
+answered=$(($(now) - began))
+for _ in $(seq 250); do kill -0 "$pid" 2>/dev/null || break; sleep 0.02; done
+if kill -0 "$pid" 2>/dev/null; then die "ctl quit gave $asked after $answered ms, and the app is still there"; fi
+ended=$(($(now) - began))
+wait "$pid" || code=$?
+echo "ctl quit: exit code $asked after $answered ms. The app: exit code $code after $ended ms"
+[ "$asked$code" = 00 ] || die "quitting went wrong"
+[ "$ended" -le 1000 ] || die "quitting took $ended ms; 1000 is the most"
 pid=
 if [ -n "${video:-}" ]; then kill -INT "$video"; wait "$video" 2>/dev/null || true; fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  echo "**Linux**: $colours colours, $memory MB while hidden, $used CPU ticks in 4 s at rest" >>"$GITHUB_STEP_SUMMARY"
+  echo "**Linux**: window after $((shown - start)) ms, picture $blank ms later, quit in $ended ms, $memory MB while hidden, $used CPU ticks in 4 s at rest" >>"$GITHUB_STEP_SUMMARY"
 fi
 say "passed"

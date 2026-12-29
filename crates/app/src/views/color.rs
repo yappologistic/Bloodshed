@@ -120,11 +120,11 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
             .w_full()
             .grow(1.0)
             .min_h(80.0)
-            .radius(12.0)
-            .fill(ui::parse_color(&p.hex).unwrap_or(ink::IRON))
-            .border(1.0, ink::SILVER.alpha(0.2))
+            .padding(7.0)
             .role("image")
-            .label(p.hex.clone()),
+            .label(p.hex.clone())
+            .child(look::trough())
+            .child(el().w_full().h_full().radius(3.0).fill(ui::parse_color(&p.hex).unwrap_or(ink().iron))),
     );
     if !s.colors.is_empty() {
         let mut kept = row().key("kept").role("listbox").label("Colours picked before").w_full().gap(6.0).wrap();
@@ -137,8 +137,8 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
                     .focusable(true)
                     .size(26.0, 26.0)
                     .radius(6.0)
-                    .fill(ui::parse_color(hex).unwrap_or(ink::IRON))
-                    .border(1.0, ink::SILVER.alpha(0.25))
+                    .fill(ui::parse_color(hex).unwrap_or(ink().iron))
+                    .border(1.0, ink().silver.alpha(0.25))
                     .on_press(move |s: &mut State, _: &mut Tx| {
                         if let Some(p) = page(s) {
                             p.query = field(&pick);
@@ -147,7 +147,7 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
                     }),
             );
         }
-        left = left.child(text("Picked before").font(look::HEAD).color(ink::ASH)).child(kept);
+        left = left.child(text("Picked before").font(look::HEAD).color(ink().ash)).child(kept);
     }
     let mut list = col()
         .key("formats")
@@ -168,7 +168,7 @@ pub fn draw(s: &State, p: &ColorPage) -> El {
                     .gap(12.0)
                     .items_center()
                     .child(text(f.label.clone()).font(look::NOTE).color(look::faint(i == p.sel)).w(70.0))
-                    .child(text(f.value.clone()).font(look::MONO).color(ink::BONE).shrink().truncate())
+                    .child(text(f.value.clone()).font(look::MONO).color(ink().bone).shrink().truncate())
                     .child(spacer()),
                 i == p.sel,
             )

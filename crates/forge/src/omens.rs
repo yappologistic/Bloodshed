@@ -14,12 +14,13 @@
 //! framed panel through [`Omens::around`]. With reduced motion or on weak machines there are no
 //! bats; the rest stays.
 
-use rune::{El, ElementShader, Live, Pixels, ShaderSpec, el};
+use rune::{El, ElementShader, Live, ShaderSpec, el};
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::frame::{HEART_Y, Insets};
+use crate::picture::Picture;
 use crate::smithy::still;
 use crate::{Frame, Heart, Look, Pool, motion};
 
@@ -75,7 +76,7 @@ pub(crate) fn shaders() -> [ShaderSpec; 1] {
 /// Keep one beside the [`Heart`] and the [`Frame`].
 pub struct Omens {
     moon: Cell<bool>,
-    disc: Pixels,
+    disc: Picture,
     cut: Cell<u32>,
     /// How far the flight is along, how many fly, and where their sky hangs.
     flight: Live<f32>,
@@ -100,7 +101,7 @@ impl Omens {
     pub fn new() -> Omens {
         Omens {
             moon: Cell::new(false),
-            disc: Pixels::new(),
+            disc: Picture::new(),
             cut: Cell::new(0),
             flight: Live::new(0.0),
             bats: Live::new(0.0),
@@ -182,7 +183,7 @@ impl Omens {
                 self.disc.set(px, px, still::moon(px));
             }
             let at = (w * 0.5 - MOON * 0.5, HEART_Y - MOON * 0.5 + 2.0);
-            out = out.child(el().absolute(at.0, at.1.max(0.0)).size(MOON, MOON).inert().pixels(&self.disc));
+            out = out.child(el().absolute(at.0, at.1.max(0.0)).size(MOON, MOON).inert().pixels(self.disc.pixels()));
         }
         out = out.child(framed);
         if sky {

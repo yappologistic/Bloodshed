@@ -46,7 +46,7 @@ pub enum QualityChoice {
     #[default]
     Auto,
     Full,
-    Potato,
+    Low,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +89,8 @@ pub struct Settings {
     pub first_run_done: bool,
     /// 0 is the yellow one, 1 to 5 go from light to dark.
     pub skin_tone: u8,
+    /// What everything is made of, by name. Garnet when the name is not known.
+    pub skin: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -109,6 +111,7 @@ impl Default for Settings {
             zones: vec![],
             first_run_done: false,
             skin_tone: 0,
+            skin: "garnet".into(),
         }
     }
 }
