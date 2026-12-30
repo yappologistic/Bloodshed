@@ -1,7 +1,7 @@
 # windows.ps1 -App bloodshed.exe -Out FOLDER: starts the app on the runner's desktop and uses it the
 # way a person would. Fails when its window never appears. Leaves screenshots, a log and, when ffmpeg
 # is there, a video.
-param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Out, [string]$Version = '1.0.0')
+param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Out, [string]$Version = '1.0.1')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null

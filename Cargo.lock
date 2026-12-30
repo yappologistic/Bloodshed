@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "bloodshed"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bloodshed-engine",
  "bloodshed-forge",
@@ -74,21 +74,21 @@ dependencies = [
 
 [[package]]
 name = "bloodshed-engine"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "bloodshed-forge"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "rune",
 ]
 
 [[package]]
 name = "bloodshed-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "block2",
  "bloodshed-engine",
