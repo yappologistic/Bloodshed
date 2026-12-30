@@ -40,7 +40,7 @@ Bloodshed is a launcher and a set of desktop tools in one native program. There 
 | Windows 10 and 11 | `setup.exe`, or the `.zip` to run it without installing |
 | macOS 15 or later, Apple silicon | `.dmg` |
 
-All of them are on the [releases page](https://github.com/yappologistic/Bloodshed/releases/latest), with [install steps for each system](packaging/notes/1.0.0.md). The Windows and macOS files are not signed with a paid certificate, so both systems warn you the first time. The install steps show what to press.
+All of them are on the [releases page](https://github.com/yappologistic/Bloodshed/releases/latest), with [install steps for each system](packaging/notes/1.0.1.md). The Windows and macOS files are not signed with a paid certificate, so both systems warn you the first time. The install steps show what to press.
 
 Then press **Ctrl+Space**, or **Option+Space** on a Mac, and type. You can change the key in Settings.
 

@@ -1,6 +1,6 @@
 # windows-installer.ps1 -Setup setup.exe -Out FOLDER: installs for this user, uses the app, updates in
 # place while it runs, uninstalls, and checks that nothing is left.
-param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Out, [string]$Version = '1.0.0')
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Out, [string]$Version = '1.0.1')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $folder = "$env:LOCALAPPDATA\Programs\Bloodshed"

@@ -1,7 +1,7 @@
 /// Bloodshed's engine: every decision the app makes, and none of its OS calls.
 Package {
     name: "bloodshed"
-    version: "1.0.0"
+    version: "1.0.1"
     ffi: Ffi {
         symbols: ["bs_*"]
         // Puts the part of the C runtime that Windows does not come with inside the DLL.
